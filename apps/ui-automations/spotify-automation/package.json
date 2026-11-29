@@ -9,7 +9,8 @@
     "login": "tsx ./scripts/saveAuth.ts",
     "login:note": "tsx ./scripts/saveNoteAuth.ts",
     "upload": "tsx ./src/cli.ts",
-    "note-draft": "tsx ./src/noteCli.ts"
+    "note-draft": "tsx ./src/noteCli.ts",
+    "notebooklm-audio": "tsx ./src/notebookLmCli.ts"
   },
   "keywords": [
     "playwright",
