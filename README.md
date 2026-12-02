@@ -1,6 +1,6 @@
 # my-apps: AI Agent Monorepo
 
-このリポジトリは、複数の AI エージェント、ブラウザ自動化ツール、およびそれらを支える共有ライブラリを管理する Nx モノレポです。
+このリポジトリは、複数の AI エージェント、ブラウザ自動化ツール、およびそれらを支える共有ライブラリを管理する pnpm workspaces モノレポです。
 
 ## 🧠 Knowledge Layer (Source of Truth)
 
@@ -35,7 +35,7 @@
 
 ## 🛠️ Technology Stack
 
-- **Core**: Nx (Monorepo Management)
+- **Core**: pnpm workspaces (Monorepo Management)
 - **Languages**: TypeScript (pnpm), Python (Poetry)
 - **Automation**: Playwright
 - **CI/CD**: GitHub Actions
@@ -54,10 +54,10 @@ GitHub Issue を作成後、以下のスクリプトを実行して作業ブラ�
 - **TypeScript**: `pnpm install`
 - **Python**: `poetry install`
 
-### 3. タスクの実行 (Nx)
+### 3. タスクの実行
 ```bash
-npx nx run [project-name]:[target]
-# 例: npx nx test spotify-automation
+pnpm --filter @my-apps/spotify-automation test
+# 例: pnpm --filter @my-apps/spotify-automation lint
 ```
 
 ### 4. 監査の実行

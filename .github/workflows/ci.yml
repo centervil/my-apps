@@ -16,8 +16,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # Required for Nx Affected
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v3
@@ -45,9 +43,9 @@ jobs:
           fi
 
       - name: Run lint
-        run: npx nx affected --target=lint --parallel=3 --base=origin/main
+        run: pnpm --filter @my-apps/spotify-automation lint
 
       - name: Run tests
         env:
           SPOTIFY_AUTH_PATH: /tmp/spotify-auth.json
-        run: npx nx affected --target=test --parallel=3 --base=origin/main
+        run: pnpm --filter @my-apps/spotify-automation exec playwright test --config playwright.unit.config.ts
