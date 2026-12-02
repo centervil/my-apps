@@ -32,7 +32,7 @@ These rules are the "Constitution" of the project. AI agents must adhere to them
 - **Strict Dependency Management**: Never use a library not listed in `package.json` or `pyproject.toml`. Propose additions to the user and obtain approval first.
 - **No Silent Failures**: Never ignore errors from shell commands or programs. Analyze, report, and halt if necessary.
 - **Strict Scope Adherence**: Never perform work outside the scope defined in `docs/issues/[ID]/`. Record discoveries as new issues instead of implementing them immediately.
-- **Prefer Automation**: Always prefer automating repetitive tasks (refactoring, file moves, cleanup) via scripts or Nx Executors instead of manual execution.
+- **Prefer Automation**: Always prefer automating repetitive tasks (refactoring, file moves, cleanup) via scripts instead of manual execution.
 - **No Hardcoded Secrets**: Use environment variables or credentials files. Never commit `.env` or API keys.
 
 ### 1.2. Knowledge Architecture
@@ -71,7 +71,7 @@ graph TD
 
 - **Language**: TypeScript (pnpm), Python (Poetry)
 - **UI Automation**: Playwright (`@playwright/test`)
-- **Monorepo**: Nx
+- **Monorepo**: pnpm workspaces
 - **CI/CD**: GitHub Actions
 
 ## 3. Development Workflows
@@ -119,7 +119,7 @@ For every GitHub Issue, detail the implementation plan in `docs/issues/[ID]/`:
 GitHub Actions runs on every push/PR to `main`, performing lint, format, test, and report uploads.
 
 ## 8. Project Architecture & Design Principles (Ideal State)
-This workspace adheres to an Nx "Apps and Libs" structure. **The physical location of files is documented in [README.md](./README.md).** Any deviation from the following principles is considered "Technical Debt."
+This workspace adheres to a pnpm workspaces monorepo structure. **The physical location of files is documented in [README.md](./README.md).** Any deviation from the following principles is considered "Technical Debt."
 
 - **`apps/` (Executables & Deployables)**: Target-specific logic and entry points.
     - **`agents/`**: Autonomous AI agents.
@@ -159,16 +159,3 @@ This workspace adheres to an Nx "Apps and Libs" structure. **The physical locati
 - Agents must critically evaluate their work using internal rubrics and "Chain of Thought" reasoning.
 - Repeat "Plan → Execute → Evaluate → Revise" cycle until quality is met.
 
-<!-- nx configuration start-->
-<!-- Leave the start & end comments to automatically receive updates. -->
-
-# General Guidelines for working with Nx
-
-- When running tasks (for example build, lint, test, e2e, etc.), always prefer running the task through `nx` (i.e. `nx run`, `nx run-many`, `nx affected`) instead of using the underlying tooling directly
-- You have access to the Nx MCP server and its tools, use them to help the user
-- When answering questions about the repository, use the `nx_workspace` tool first to gain an understanding of the workspace architecture where applicable.
-- When working in individual projects, use the `nx_project_details` mcp tool to analyze and understand the specific project structure and dependencies
-- For questions around nx configuration, best practices or if you're unsure, use the `nx_docs` tool to get relevant, up-to-date docs. Always use this instead of assuming things about nx configuration
-- If the user needs help with an Nx configuration or project graph error, use the `nx_workspace` tool to get any errors
-
-<!-- nx configuration end-->
