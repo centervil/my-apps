@@ -32,7 +32,7 @@ jobs:
         run: pnpm install
 
       - name: Install Playwright Browsers
-        run: pnpm exec playwright install --with-deps
+        run: pnpm --filter @my-apps/spotify-automation exec playwright install --with-deps
 
       - name: Create auth file from secret
         run: |
