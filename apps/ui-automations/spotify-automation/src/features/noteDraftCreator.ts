@@ -273,6 +273,48 @@ export function verifyMagazineAppliedFromApi(apiData: Record<string, unknown>): 
   }
 }
 
+/**
+ * note API v3 レスポンスからハッシュタグ名の一覧（先頭の '#' を除いたもの）を抽出する純粋関数
+ */
+export function extractTagsFromApi(apiData: Record<string, unknown>): string[] {
+  try {
+    const data = apiData?.data as Record<string, unknown> | undefined;
+    const hashtagNotes = (data?.hashtag_notes ?? apiData?.hashtag_notes) as Array<Record<string, unknown>> | undefined;
+    if (!Array.isArray(hashtagNotes)) {
+      return [];
+    }
+    const tags: string[] = [];
+    for (const item of hashtagNotes) {
+      const hashtag = (item?.hashtag ?? item) as Record<string, unknown> | undefined;
+      const name = (hashtag?.name ?? item?.name) as string | undefined;
+      if (typeof name === 'string') {
+        const cleanName = name.startsWith('#') ? name.substring(1) : name;
+        if (cleanName && !tags.includes(cleanName)) {
+          tags.push(cleanName);
+        }
+      }
+    }
+    return tags;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 要求されたタグ（先頭の '#' の有無に関わらず）のうち、実際のタグリストに存在しない（不足している）タグを算出する純粋関数
+ */
+export function computeMissingTags(requestedTags: string[], actualTags: string[]): string[] {
+  const cleanActual = actualTags.map(t => (t.startsWith('#') ? t.substring(1) : t));
+  const missing: string[] = [];
+  for (const rawTag of requestedTags) {
+    const cleanReq = rawTag.startsWith('#') ? rawTag.substring(1) : rawTag;
+    if (cleanReq && !cleanActual.includes(cleanReq)) {
+      missing.push(cleanReq);
+    }
+  }
+  return missing;
+}
+
 export interface DraftSavedResult {
   passed: boolean;
   checks: {

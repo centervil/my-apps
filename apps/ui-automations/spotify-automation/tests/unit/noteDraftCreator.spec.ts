@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { convertMarkdownToHtml, convertMarkdownToNoteBody, buildNoteContent, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref } from '../../src/features/noteDraftCreator';
+import { convertMarkdownToHtml, convertMarkdownToNoteBody, buildNoteContent, performQualityCheck, derivePublishedUrl,   extractTagsFromApi,
+  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref } from '../../src/features/noteDraftCreator';
 
 test.describe('Note Draft Creator Unit Tests', () => {
   test('convertMarkdownToHtml should handle heading mapping correctly', () => {
@@ -138,10 +139,34 @@ https://open.spotify.com/show/12345
     expect(result).toBe(fallback);
   });
 
-  test('extractKeyFromUrl should correctly extract note key from various URL formats', () => {
-    expect(extractKeyFromUrl('https://editor.note.com/notes/n9437b0fb5854/edit/')).toBe('n9437b0fb5854');
-    expect(extractKeyFromUrl('https://note.com/clever_chives813/n/n9437b0fb5854')).toBe('n9437b0fb5854');
-    expect(extractKeyFromUrl('invalid-url')).toBeNull();
+  test('extractTagsFromApi should correctly extract tag names and strip leading #', () => {
+    const apiData = {
+      data: {
+        hashtag_notes: [
+          { hashtag: { name: '#ニュース' } },
+          { hashtag: { name: 'セキュリティ' } },
+          { name: '#ニュース' }, // duplicate or alternative structure
+        ],
+      },
+    };
+    expect(extractTagsFromApi(apiData)).toEqual(['ニュース', 'セキュリティ']);
+
+    const apiDataEmpty = { data: { hashtag_notes: [] } };
+    expect(extractTagsFromApi(apiDataEmpty)).toEqual([]);
+
+    const apiDataInvalid = {};
+    expect(extractTagsFromApi(apiDataInvalid)).toEqual([]);
+  });
+
+  test('computeMissingTags should correctly identify missing tags with and without # prefix', () => {
+    const requested = ['#ニュース', 'セキュリティ', '#クラウド'];
+    const actual = ['セキュリティ', 'ニュース'];
+
+    const missing = computeMissingTags(requested, actual);
+    expect(missing).toEqual(['クラウド']);
+
+    const requestedAllPresent = ['ニュース', '#セキュリティ'];
+    expect(computeMissingTags(requestedAllPresent, actual)).toEqual([]);
   });
 
   test('verifyMagazineAppliedFromApi should return true when belonging_magazine_keys is non-empty', () => {

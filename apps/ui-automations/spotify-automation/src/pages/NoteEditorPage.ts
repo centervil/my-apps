@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex } from '../features/noteDraftCreator';
+import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags } from '../features/noteDraftCreator';
 import { assertNoteDeletionAllowed } from '../utils/noteWhitelist';
 import fs from 'fs';
 import path from 'path';
@@ -384,9 +384,35 @@ export class NoteEditorPage {
       }
     }
 
+    let verifiedTagsApplied: string[] = [];
+    if (noteId) {
+      // Fetch initial API tags after initial publish
+      try {
+        const initialApiResp = await this.page.request.get(`https://note.com/api/v3/notes/${noteId}`);
+        if (initialApiResp.ok()) {
+          const initialApiData = await initialApiResp.json();
+          verifiedTagsApplied = extractTagsFromApi(initialApiData);
+        }
+      } catch {}
+    }
+
+    // 4. Post-publish independent tag verification and re-application step
+    if (tags && tags.length > 0 && noteId) {
+      const missing = computeMissingTags(tags, verifiedTagsApplied);
+      if (missing.length > 0) {
+        console.log(`[Tag Verification] Missing tags detected after initial publish:`, missing, `Executing post-publish tag re-application flow (max 2 attempts)...`);
+        const tagResult = await this.applyTagsPostPublish(noteId, tags);
+        verifiedTagsApplied = tagResult.tagsApplied;
+      } else {
+        console.log(`✅ [Tag Verification] All requested tags verified present via note API:`, verifiedTagsApplied);
+      }
+    } else if (tags && tags.length > 0 && !noteId) {
+      console.log('Warning: Cannot execute post-publish tag API verification because noteId could not be extracted.');
+    }
+
     let magazineApplied: string | null = null;
 
-    // 4. Post-publish independent magazine application step
+    // 5. Post-publish independent magazine application step
     if (magazineName && noteId) {
       console.log(`Executing post-publish magazine application for magazine "${magazineName}"...`);
       const success = await this.applyMagazinePostPublish(noteId, magazineName);
@@ -397,7 +423,123 @@ export class NoteEditorPage {
       console.log('Warning: Cannot execute post-publish magazine application because noteId could not be extracted.');
     }
 
-    return { publishedUrl, tagsApplied, magazineApplied };
+    return { publishedUrl, tagsApplied: verifiedTagsApplied, magazineApplied };
+  }
+
+  async applyTagsPostPublish(noteId: string, requestedTags: string[]): Promise<{ success: boolean; tagsApplied: string[] }> {
+    console.log(`Starting post-publish tag application and API verification process for noteId: ${noteId}, requestedTags:`, requestedTags);
+
+    if (!requestedTags || requestedTags.length === 0) {
+      return { success: true, tagsApplied: [] };
+    }
+
+    let actualTags: string[] = [];
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      console.log(`[Tag Apply Attempt ${attempt}/2] Opening edit page: https://editor.note.com/notes/${noteId}/edit`);
+      try {
+        await this.page.goto(`https://editor.note.com/notes/${noteId}/edit`);
+        await this.page.waitForURL(/\/notes\/[a-zA-Z0-9_\-]+\/edit\/?.*/, { timeout: 30000 });
+        await this.page.waitForTimeout(2000);
+
+        // Click "公開に進む" button
+        console.log('[Tag Apply] Clicking "公開に進む"...');
+        const publishBtn = this.page.locator('button:has-text("公開に進む"), button:has-text("公開設定"), .o-noteHeader__publishButton, button.o-button--primary:has-text("公開")').first();
+        await publishBtn.waitFor({ state: 'visible', timeout: 10000 });
+        await publishBtn.click();
+        await this.page.waitForTimeout(3000);
+
+        // Fetch current tags via note API first or check missing tags
+        const preCheckResp = await this.page.request.get(`https://note.com/api/v3/notes/${noteId}`);
+        if (preCheckResp.ok()) {
+          const preData = await preCheckResp.json();
+          actualTags = extractTagsFromApi(preData);
+        }
+
+        const missingTags = computeMissingTags(requestedTags, actualTags);
+        console.log(`[Tag Apply Attempt ${attempt}] Actual tags from API:`, actualTags, `| Missing tags:`, missingTags);
+
+        if (missingTags.length === 0) {
+          console.log(`✅ [Tag Apply Attempt ${attempt}] All requested tags are already verified present via note API.`);
+          return { success: true, tagsApplied: actualTags };
+        }
+
+        // Apply missing tags
+        for (const rawTag of missingTags) {
+          const cleanTag = rawTag.startsWith('#') ? rawTag.substring(1) : rawTag;
+          let applied = false;
+          for (let tagAttempt = 1; tagAttempt <= 3; tagAttempt++) {
+            try {
+              const tagInput = this.page.locator('input[placeholder*="ハッシュタグ"], input[placeholder*="タグ"], .tag-input input, input[aria-label*="タグ"], input[placeholder*="半角スペース"]').first();
+              if (await tagInput.count() > 0) {
+                await tagInput.click();
+                await tagInput.press('Control+A');
+                await tagInput.press('Backspace');
+                await tagInput.fill(cleanTag);
+                await tagInput.press('Enter');
+                await this.page.waitForTimeout(1000);
+
+                const suggestion = this.page.locator(`.suggestion-item, .tag-suggestion, li:has-text("${cleanTag}")`).first();
+                if (await suggestion.count() > 0 && await suggestion.isVisible()) {
+                  await suggestion.click();
+                  await this.page.waitForTimeout(1000);
+                }
+                applied = true;
+                break;
+              }
+            } catch (e) {
+              console.log(`Tag input attempt ${tagAttempt} failed for ${cleanTag}:`, e);
+            }
+            await this.page.waitForTimeout(1000);
+          }
+          if (!applied) {
+            console.log(`Warning: Failed to input tag #${cleanTag} in settings modal.`);
+          }
+        }
+
+        // Click "更新する" / "投稿する" / "公開する" button
+        console.log('[Tag Apply] Clicking "更新する" button...');
+        const updateBtn = this.page.locator('button:has-text("更新する"), button:has-text("投稿する"), button:has-text("公開する")').last();
+        await updateBtn.waitFor({ state: 'visible', timeout: 10000 });
+        await updateBtn.click();
+        await this.page.waitForTimeout(5000);
+
+        // Verify via note API GET https://note.com/api/v3/notes/<noteId>
+        console.log(`[Tag Apply Attempt ${attempt}] Verifying tags via note API (GET https://note.com/api/v3/notes/${noteId})...`);
+        const apiResponse = await this.page.request.get(`https://note.com/api/v3/notes/${noteId}`);
+        if (apiResponse.ok()) {
+          const apiData = await apiResponse.json();
+          actualTags = extractTagsFromApi(apiData);
+          const remainingMissing = computeMissingTags(requestedTags, actualTags);
+          console.log(`[Tag Apply Attempt ${attempt}] API verification result. Actual tags:`, actualTags, `| Remaining missing:`, remainingMissing);
+          if (remainingMissing.length === 0) {
+            console.log(`✅ [Tag Apply Attempt ${attempt}] Verified all tags via note API!`);
+            return { success: true, tagsApplied: actualTags };
+          }
+        } else {
+          console.log(`[Tag Apply Attempt ${attempt}] note API response status: ${apiResponse.status()}`);
+        }
+
+      } catch (err) {
+        console.log(`[Tag Apply Attempt ${attempt}] Error:`, err);
+      }
+    }
+
+    // Final API check after retries
+    try {
+      const finalResp = await this.page.request.get(`https://note.com/api/v3/notes/${noteId}`);
+      if (finalResp.ok()) {
+        const finalData = await finalResp.json();
+        actualTags = extractTagsFromApi(finalData);
+      }
+    } catch {}
+
+    const finalMissing = computeMissingTags(requestedTags, actualTags);
+    const success = finalMissing.length === 0;
+    if (!success) {
+      console.log(`❌ Post-publish tag application failed after retries. Missing tags:`, finalMissing);
+    }
+    return { success, tagsApplied: actualTags };
   }
 
   async applyMagazinePostPublish(noteId: string, magazineName: string): Promise<boolean> {

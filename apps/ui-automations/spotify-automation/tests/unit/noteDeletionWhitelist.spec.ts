@@ -115,7 +115,7 @@ test.describe('Note Deletion Whitelist Unit Tests', () => {
       },
     } as unknown as import('@playwright/test').Page;
 
-    const editorPage = new (await import('../../src/pages/NoteEditorPage')).NoteEditorPage(dummyPage);
+    const editorPage = new (await import('../../src/pages/NoteEditorPage.js')).NoteEditorPage(dummyPage);
 
     // With empty whitelist
     process.env.NOTE_DELETION_WHITELIST = '';

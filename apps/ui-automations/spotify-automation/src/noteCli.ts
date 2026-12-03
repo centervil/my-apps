@@ -350,7 +350,7 @@ export const main = async () => {
       const buttonCount = await draftSaveButton.count();
       if (buttonCount === 0) {
         const error = new Error('Draft save button not found on editor page');
-        (error as Record<string, unknown>).code = 'DRAFT_SAVE_FAILED';
+        (error as unknown as Record<string, unknown>).code = 'DRAFT_SAVE_FAILED';
         throw error;
       }
 
@@ -363,7 +363,7 @@ export const main = async () => {
         await saveResponsePromise;
       } catch (saveErr) {
         const error = new Error(`Draft save failed: ${saveErr instanceof Error ? saveErr.message : String(saveErr)}`);
-        (error as Record<string, unknown>).code = 'DRAFT_SAVE_FAILED';
+        (error as unknown as Record<string, unknown>).code = 'DRAFT_SAVE_FAILED';
         throw error;
       }
 
