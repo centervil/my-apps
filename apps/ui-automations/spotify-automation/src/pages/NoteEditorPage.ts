@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags } from '../features/noteDraftCreator';
+import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags, findExactTagSuggestion } from '../features/noteDraftCreator';
 import { assertNoteDeletionAllowed } from '../utils/noteWhitelist';
 import fs from 'fs';
 import path from 'path';
@@ -316,13 +316,33 @@ export class NoteEditorPage {
               await tagInput.press('Control+A');
               await tagInput.press('Backspace');
               await tagInput.fill(cleanTag);
-              await tagInput.press('Enter');
+              // Wait ~1s for suggestions to appear
               await this.page.waitForTimeout(1000);
 
-              // Also try clicking candidate or suggestion if present
-              const suggestion = this.page.locator(`.suggestion-item, .tag-suggestion, li:has-text("${cleanTag}")`).first();
-              if (await suggestion.count() > 0 && await suggestion.isVisible()) {
-                await suggestion.click();
+              // Collect visible suggestion candidates' trimmed texts
+              const suggestionLocators = this.page.locator('.suggestion-item, .tag-suggestion, li');
+              const suggestionCount = await suggestionLocators.count();
+              const candidateTexts: string[] = [];
+              const visibleSuggestionLocators = [];
+              for (let i = 0; i < suggestionCount; i++) {
+                const sug = suggestionLocators.nth(i);
+                if (await sug.isVisible().catch(() => false)) {
+                  const txt = (await sug.textContent() || '').trim();
+                  if (txt) {
+                    candidateTexts.push(txt);
+                    visibleSuggestionLocators.push(sug);
+                  }
+                }
+              }
+
+              const exactMatchIndex = findExactTagSuggestion(candidateTexts, cleanTag);
+              if (exactMatchIndex !== -1) {
+                console.log(`[Tag Apply] Exact tag suggestion match found at index ${exactMatchIndex} for tag "${cleanTag}": "${candidateTexts[exactMatchIndex]}"`);
+                await visibleSuggestionLocators[exactMatchIndex].click();
+                await this.page.waitForTimeout(1000);
+              } else {
+                console.log(`[Tag Apply] No exact tag suggestion found for "${cleanTag}" (candidates:`, candidateTexts, `). Pressing Enter only.`);
+                await tagInput.press('Enter');
                 await this.page.waitForTimeout(1000);
               }
 
@@ -456,8 +476,9 @@ export class NoteEditorPage {
           actualTags = extractTagsFromApi(preData);
         }
 
+        const preAttemptTags = [...actualTags];
         const missingTags = computeMissingTags(requestedTags, actualTags);
-        console.log(`[Tag Apply Attempt ${attempt}] Actual tags from API:`, actualTags, `| Missing tags:`, missingTags);
+        console.log(`[Tag Apply Attempt ${attempt}] Actual tags from API (pre-attempt):`, preAttemptTags, `| Missing tags:`, missingTags);
 
         if (missingTags.length === 0) {
           console.log(`✅ [Tag Apply Attempt ${attempt}] All requested tags are already verified present via note API.`);
@@ -476,14 +497,37 @@ export class NoteEditorPage {
                 await tagInput.press('Control+A');
                 await tagInput.press('Backspace');
                 await tagInput.fill(cleanTag);
-                await tagInput.press('Enter');
+                // Wait ~1s for suggestions to appear
                 await this.page.waitForTimeout(1000);
 
-                const suggestion = this.page.locator(`.suggestion-item, .tag-suggestion, li:has-text("${cleanTag}")`).first();
-                if (await suggestion.count() > 0 && await suggestion.isVisible()) {
-                  await suggestion.click();
+                const suggestionLocators = this.page.locator('.suggestion-item, .tag-suggestion, li');
+                const suggestionCount = await suggestionLocators.count();
+                const candidateTexts: string[] = [];
+                const visibleSuggestionLocators = [];
+                for (let i = 0; i < suggestionCount; i++) {
+                  const sug = suggestionLocators.nth(i);
+                  if (await sug.isVisible().catch(() => false)) {
+                    const txt = (await sug.textContent() || '').trim();
+                    if (txt) {
+                      candidateTexts.push(txt);
+                      visibleSuggestionLocators.push(sug);
+                    }
+                  }
+                }
+
+                const exactMatchIndex = findExactTagSuggestion(candidateTexts, cleanTag);
+                if (exactMatchIndex !== -1) {
+                  console.log(`[Tag Apply] Exact tag suggestion match found at index ${exactMatchIndex} for tag "${cleanTag}": "${candidateTexts[exactMatchIndex]}"`);
+                  await visibleSuggestionLocators[exactMatchIndex].click();
+                  await this.page.waitForTimeout(1000);
+                } else {
+                  console.log(`[Tag Apply] No exact tag suggestion found for "${cleanTag}" (candidates:`, candidateTexts, `). Pressing Enter twice.`);
+                  await tagInput.press('Enter');
+                  await this.page.waitForTimeout(500);
+                  await tagInput.press('Enter');
                   await this.page.waitForTimeout(1000);
                 }
+
                 applied = true;
                 break;
               }
@@ -510,6 +554,48 @@ export class NoteEditorPage {
         if (apiResponse.ok()) {
           const apiData = await apiResponse.json();
           actualTags = extractTagsFromApi(apiData);
+
+          // Wrong-tag detection & optional removal
+          const addedTags = actualTags.filter(t => !preAttemptTags.includes(t));
+          const requestedClean = requestedTags.map(t => (t.startsWith('#') ? t.substring(1) : t));
+          const unexpectedAdded = addedTags.filter(t => !requestedClean.includes(t));
+          if (unexpectedAdded.length > 0) {
+            console.log(`[Tag Apply] Unexpected tags added:`, unexpectedAdded);
+            // Attempt to remove wrong tag if settings UI affords removing via chip close button
+            for (const wrongTag of unexpectedAdded) {
+              try {
+                // Open publish settings modal again if not already open or navigate back to settings
+                // In settings UI, tags have chips with close button (e.g. .tag-item button, .o-tagItem button, button:has-text("×"))
+                const chipCloseBtn = this.page.locator(`.tag-item:has-text("${wrongTag}") button, .o-tagItem:has-text("${wrongTag}") button, span:has-text("${wrongTag}") button, div:has-text("${wrongTag}") button, button[aria-label*="削除"][aria-label*="${wrongTag}"]`).first();
+                if (await chipCloseBtn.count() > 0 && await chipCloseBtn.isVisible()) {
+                  console.log(`[Tag Apply] Found close button for unexpected wrong tag "${wrongTag}". Removing...`);
+                  await chipCloseBtn.click();
+                  await this.page.waitForTimeout(1000);
+                  // Click update again to save removal
+                  await updateBtn.click({ force: true }).catch(() => {});
+                  await this.page.waitForTimeout(3000);
+
+                  // Re-verify via API
+                  const verifyResp = await this.page.request.get(`https://note.com/api/v3/notes/${noteId}`);
+                  if (verifyResp.ok()) {
+                    const verifyData = await verifyResp.json();
+                    const recheckedTags = extractTagsFromApi(verifyData);
+                    if (!recheckedTags.includes(wrongTag)) {
+                      console.log(`✅ [Tag Apply] Successfully removed unexpected tag "${wrongTag}" and verified via API.`);
+                      actualTags = recheckedTags;
+                    } else {
+                      console.log(`⚠️ [Tag Apply] Failed to remove unexpected tag "${wrongTag}" via UI/API verification.`);
+                    }
+                  }
+                } else {
+                  console.log(`[Tag Apply] UI does not afford chip removal for unexpected tag "${wrongTag}" or button not found. Leaving and reporting.`);
+                }
+              } catch (remErr) {
+                console.log(`[Tag Apply] Error attempting to remove wrong tag "${wrongTag}":`, remErr);
+              }
+            }
+          }
+
           const remainingMissing = computeMissingTags(requestedTags, actualTags);
           console.log(`[Tag Apply Attempt ${attempt}] API verification result. Actual tags:`, actualTags, `| Remaining missing:`, remainingMissing);
           if (remainingMissing.length === 0) {

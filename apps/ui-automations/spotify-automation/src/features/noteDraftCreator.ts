@@ -507,6 +507,34 @@ export function selectMagazineRowIndex(rowTexts: string[], magazineName: string)
 
   return bestIndex;
 }
+
+/**
+ * タグのサジェスト候補リスト（candidateTexts）の中から、指定されたタグ（tag）と完全一致するものがあるかを判定し、そのインデックス（最初の一致）を返す純粋関数。
+ * 双方とも前後の空白をトリムし、先頭の '#' を除外した上で比較する。一致がない場合は -1 を返す。
+ */
+export function findExactTagSuggestion(candidateTexts: string[], tag: string): number {
+  if (!Array.isArray(candidateTexts) || typeof tag !== 'string') {
+    return -1;
+  }
+  const cleanTag = tag.startsWith('#') ? tag.substring(1).trim() : tag.trim();
+  if (!cleanTag) {
+    return -1;
+  }
+
+  for (let i = 0; i < candidateTexts.length; i++) {
+    const candidate = candidateTexts[i];
+    if (typeof candidate !== 'string') {
+      continue;
+    }
+    // Remove counts like '50,200件' or numbers appended to tag suggestions
+    const rawCandidate = candidate.replace(/\d[\d,]*件$/, '').trim();
+    const cleanCandidate = rawCandidate.startsWith('#') ? rawCandidate.substring(1).trim() : rawCandidate.trim();
+    if (cleanCandidate === cleanTag) {
+      return i;
+    }
+  }
+  return -1;
+}
 export function performQualityCheck(
   sourceContent: string,
   renderedBody: string,

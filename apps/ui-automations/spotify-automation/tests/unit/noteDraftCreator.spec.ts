@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { convertMarkdownToHtml, convertMarkdownToNoteBody, buildNoteContent, performQualityCheck, derivePublishedUrl,   extractTagsFromApi,
-  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref } from '../../src/features/noteDraftCreator';
+  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref, findExactTagSuggestion } from '../../src/features/noteDraftCreator';
 
 test.describe('Note Draft Creator Unit Tests', () => {
   test('convertMarkdownToHtml should handle heading mapping correctly', () => {
@@ -343,6 +343,45 @@ https://open.spotify.com/show/12345
     expect(extractUrlnameFromCreatorPageHref('/centerviltest2?query=1')).toBeNull();
     expect(extractUrlnameFromCreatorPageHref('/centerviltest2#hash')).toBeNull();
     expect(extractUrlnameFromCreatorPageHref('/invalid-segment!')).toBeNull();
+  });
+
+  test.describe('findExactTagSuggestion', () => {
+    test('should pick exact match over partial matches (e.g. "ニュース" vs "競艇ニュース" -> picks index of "ニュース")', () => {
+      const candidates = ['競艇ニュース', 'ニュース', 'ニュース速報', '芸能ニュース'];
+      const index = findExactTagSuggestion(candidates, 'ニュース');
+      expect(index).toBe(1);
+    });
+
+    test('should return -1 when no exact match exists among candidates', () => {
+      const candidates = ['競艇ニュース', 'ニュース速報', '芸能ニュース'];
+      const index = findExactTagSuggestion(candidates, 'ニュース');
+      expect(index).toBe(-1);
+    });
+
+    test('should handle # prefix correctly on both candidate and tag', () => {
+      const candidates = ['#競艇ニュース', '#ニュース', 'セキュリティ'];
+      expect(findExactTagSuggestion(candidates, '#ニュース')).toBe(1);
+      expect(findExactTagSuggestion(candidates, 'ニュース')).toBe(1);
+      expect(findExactTagSuggestion(['ニュース'], '#ニュース')).toBe(0);
+    });
+
+    test('should handle tag that is a prefix of another tag correctly', () => {
+      const candidates = ['プログラミングスクール', 'プログラミング入門', 'プログラミング'];
+      const index = findExactTagSuggestion(candidates, 'プログラミング');
+      expect(index).toBe(2);
+    });
+
+    test('should handle whitespace trimming correctly', () => {
+      const candidates = ['  ニュース  ', '競艇ニュース'];
+      expect(findExactTagSuggestion(candidates, ' ニュース ')).toBe(0);
+    });
+
+    test('should return -1 for invalid arguments or empty candidate list', () => {
+      expect(findExactTagSuggestion([], 'ニュース')).toBe(-1);
+      expect(findExactTagSuggestion(['ニュース'], '')).toBe(-1);
+      expect(findExactTagSuggestion(null as unknown as string[], 'ニュース')).toBe(-1);
+      expect(findExactTagSuggestion(['ニュース'], null as unknown as string)).toBe(-1);
+    });
   });
 
   test.describe('verifyDraftSaved', () => {
