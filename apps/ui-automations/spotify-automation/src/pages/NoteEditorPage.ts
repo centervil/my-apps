@@ -335,16 +335,16 @@ export class NoteEditorPage {
                 }
               }
 
-              const exactMatchIndex = findExactTagSuggestion(candidateTexts, cleanTag);
-              if (exactMatchIndex !== -1) {
-                console.log(`[Tag Apply] Exact tag suggestion match found at index ${exactMatchIndex} for tag "${cleanTag}": "${candidateTexts[exactMatchIndex]}"`);
-                await visibleSuggestionLocators[exactMatchIndex].click();
-                await this.page.waitForTimeout(1000);
-              } else {
-                console.log(`[Tag Apply] No exact tag suggestion found for "${cleanTag}" (candidates:`, candidateTexts, `). Pressing Enter only.`);
-                await tagInput.press('Enter');
-                await this.page.waitForTimeout(1000);
-              }
+                const exactMatchIndex = findExactTagSuggestion(candidateTexts, cleanTag);
+                if (exactMatchIndex !== -1) {
+                  console.log(`[Tag Apply] Exact tag suggestion match found at index ${exactMatchIndex} for tag "${cleanTag}": "${candidateTexts[exactMatchIndex]}"`);
+                  await visibleSuggestionLocators[exactMatchIndex].click();
+                  await this.page.waitForTimeout(1000);
+                } else {
+                  console.log(`[Tag Apply] No exact tag suggestion found for "${cleanTag}" (candidates:`, candidateTexts, `). Pressing Enter.`);
+                  await tagInput.press('Enter');
+                  await this.page.waitForTimeout(1000);
+                }
 
               // Verify tag chip appears and matches requested tag
               const chipSelector = `.tag-item, .o-tagItem, span:has-text("${cleanTag}"), div:has-text("${cleanTag}"), .o-tag`;
@@ -485,8 +485,8 @@ export class NoteEditorPage {
           return { success: true, tagsApplied: actualTags };
         }
 
-        // Apply missing tags
-        for (const rawTag of missingTags) {
+        // Apply all requested tags
+        for (const rawTag of requestedTags) {
           const cleanTag = rawTag.startsWith('#') ? rawTag.substring(1) : rawTag;
           let applied = false;
           for (let tagAttempt = 1; tagAttempt <= 3; tagAttempt++) {
@@ -521,9 +521,7 @@ export class NoteEditorPage {
                   await visibleSuggestionLocators[exactMatchIndex].click();
                   await this.page.waitForTimeout(1000);
                 } else {
-                  console.log(`[Tag Apply] No exact tag suggestion found for "${cleanTag}" (candidates:`, candidateTexts, `). Pressing Enter twice.`);
-                  await tagInput.press('Enter');
-                  await this.page.waitForTimeout(500);
+                  console.log(`[Tag Apply] No exact tag suggestion found for "${cleanTag}" (candidates:`, candidateTexts, `). Pressing Enter.`);
                   await tagInput.press('Enter');
                   await this.page.waitForTimeout(1000);
                 }
