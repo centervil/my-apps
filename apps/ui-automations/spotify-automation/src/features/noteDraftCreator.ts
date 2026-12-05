@@ -315,6 +315,54 @@ export function computeMissingTags(requestedTags: string[], actualTags: string[]
   return missing;
 }
 
+export interface TagMagazineVerificationOptions {
+  requestedTags: string[];
+  tagsApplied: string[];
+  requestedMagazine: string | null;
+  magazineApplied: string | null;
+}
+
+export interface TagMagazineVerificationResult {
+  tagsMismatch: boolean;
+  magazineMismatch: boolean;
+  publishFailed: boolean;
+  warnings: string[];
+}
+
+/**
+  * タグおよびマガジンの適用結果を検証し、タグ未適用なら失敗、マガジン未適用は警告扱いとする判定ロジック（純粋関数）
+  */
+export function verifyTagsAndMagazineApplication(options: TagMagazineVerificationOptions): TagMagazineVerificationResult {
+  const { requestedTags, tagsApplied, requestedMagazine, magazineApplied } = options;
+
+  const tagsMismatch = requestedTags.some(t => {
+    const clean = t.startsWith('#') ? t.substring(1) : t;
+    return !tagsApplied.includes(clean);
+  });
+
+  const magazineMismatch = requestedMagazine !== null && magazineApplied !== requestedMagazine;
+
+  const warnings: string[] = [];
+  if (magazineMismatch) {
+    warnings.push(`Warning: Requested magazine "${requestedMagazine}" could not be applied (magazineApplied: ${magazineApplied}). Continuing with exit 0 as warning.`);
+    console.warn(`⚠️ ${warnings[warnings.length - 1]}`);
+  }
+
+  if (tagsMismatch) {
+    console.error('\n❌ Requested tags could not be fully verified as applied.');
+  }
+
+  // tagsMismatch is failure (publishFailed = true), while magazineMismatch is only a warning and does not set publishFailed.
+  const publishFailed = tagsMismatch;
+
+  return {
+    tagsMismatch,
+    magazineMismatch,
+    publishFailed,
+    warnings,
+  };
+}
+
 export interface DraftSavedResult {
   passed: boolean;
   checks: {

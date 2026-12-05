@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { convertMarkdownToHtml, convertMarkdownToNoteBody, buildNoteContent, performQualityCheck, derivePublishedUrl,   extractTagsFromApi,
-  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref } from '../../src/features/noteDraftCreator';
+  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref, verifyTagsAndMagazineApplication } from '../../src/features/noteDraftCreator';
 
 test.describe('Note Draft Creator Unit Tests', () => {
   test('convertMarkdownToHtml should handle heading mapping correctly', () => {
@@ -167,6 +167,41 @@ https://open.spotify.com/show/12345
 
     const requestedAllPresent = ['ニュース', '#セキュリティ'];
     expect(computeMissingTags(requestedAllPresent, actual)).toEqual([]);
+  });
+
+  test('verifyTagsAndMagazineApplication should treat magazine mismatch as warning (publishFailed = false) while tagsMismatch causes failure (publishFailed = true)', () => {
+    // Case 1: Both tags and magazine match
+    const res1 = verifyTagsAndMagazineApplication({
+      requestedTags: ['ニュース'],
+      tagsApplied: ['ニュース'],
+      requestedMagazine: 'SC-300 30日間学習',
+      magazineApplied: 'SC-300 30日間学習',
+    });
+    expect(res1.tagsMismatch).toBe(false);
+    expect(res1.magazineMismatch).toBe(false);
+    expect(res1.publishFailed).toBe(false);
+
+    // Case 2: Magazine application fails (magazineApplied is null), but tags match -> publishFailed should be false (warning only, exit 0)
+    const res2 = verifyTagsAndMagazineApplication({
+      requestedTags: ['ニュース'],
+      tagsApplied: ['ニュース'],
+      requestedMagazine: 'SC-300 30日間学習',
+      magazineApplied: null,
+    });
+    expect(res2.tagsMismatch).toBe(false);
+    expect(res2.magazineMismatch).toBe(true);
+    expect(res2.publishFailed).toBe(false);
+    expect(res2.warnings.length).toBeGreaterThan(0);
+
+    // Case 3: Tags mismatch -> publishFailed should be true (exit 1)
+    const res3 = verifyTagsAndMagazineApplication({
+      requestedTags: ['ニュース'],
+      tagsApplied: [],
+      requestedMagazine: 'SC-300 30日間学習',
+      magazineApplied: null,
+    });
+    expect(res3.tagsMismatch).toBe(true);
+    expect(res3.publishFailed).toBe(true);
   });
 
   test('verifyMagazineAppliedFromApi should return true when belonging_magazine_keys is non-empty', () => {

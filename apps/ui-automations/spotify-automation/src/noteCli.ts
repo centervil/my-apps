@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import * as dotenv from 'dotenv';
 import { firefox } from '@playwright/test';
-import { buildNoteContent, convertMarkdownToNoteBody, TEMPLATE_TEXT, verifyPostPublishGate, PostPublishGateResult, verifyDraftSaved, DraftSavedResult, extractUrlnameFromCreatorPageHref } from './features/noteDraftCreator';
+import { buildNoteContent, convertMarkdownToNoteBody, TEMPLATE_TEXT, verifyPostPublishGate, PostPublishGateResult, verifyDraftSaved, DraftSavedResult, extractUrlnameFromCreatorPageHref, verifyTagsAndMagazineApplication } from './features/noteDraftCreator';
 import { NoteEditorPage } from './pages/NoteEditorPage';
 import { AuthManager } from './auth/authManager';
 import { AuthError } from './auth/authErrors';
@@ -422,18 +422,18 @@ export const main = async () => {
         };
         console.log(`Successfully published note at: ${publishedUrl}`, publishDetails);
 
-        // Verify if requested tags/magazine were successfully applied
+        // Verify if requested tags/magazine were successfully applied using verifyTagsAndMagazineApplication
         const requestedTags = tagList || [];
         const requestedMagazine = magazine || null;
 
-        const tagsMismatch = requestedTags.some(t => {
-          const clean = t.startsWith('#') ? t.substring(1) : t;
-          return !publishDetails!.tagsApplied.includes(clean);
+        const verificationResult = verifyTagsAndMagazineApplication({
+          requestedTags,
+          tagsApplied: publishDetails!.tagsApplied,
+          requestedMagazine,
+          magazineApplied: publishDetails!.magazineApplied,
         });
-        const magazineMismatch = requestedMagazine !== null && publishDetails!.magazineApplied !== requestedMagazine;
 
-        if (tagsMismatch || magazineMismatch) {
-          console.error('\n❌ Requested tags or magazine could not be fully verified as applied.');
+        if (verificationResult.publishFailed) {
           publishFailed = true;
         }
 
