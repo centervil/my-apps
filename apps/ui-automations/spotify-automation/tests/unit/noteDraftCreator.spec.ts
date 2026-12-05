@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { convertMarkdownToHtml, convertMarkdownToNoteBody, buildNoteContent, performQualityCheck, derivePublishedUrl,   extractTagsFromApi,
-  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref } from '../../src/features/noteDraftCreator';
+  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref, isExactTagCandidate } from '../../src/features/noteDraftCreator';
 
 test.describe('Note Draft Creator Unit Tests', () => {
   test('convertMarkdownToHtml should handle heading mapping correctly', () => {
@@ -329,6 +329,15 @@ https://open.spotify.com/show/12345
     ];
     const index = selectMagazineRowIndex(rowTexts, 'CCSP 30日間学習');
     expect(index).toBe(-1);
+  });
+
+  test('isExactTagCandidate should correctly identify exact tag matches and reject partial matches like 競艇ニュース', () => {
+    expect(isExactTagCandidate('ニュース', 'ニュース')).toBe(true);
+    expect(isExactTagCandidate('#ニュース 134,363件', 'ニュース')).toBe(true);
+    expect(isExactTagCandidate('#ニュース', 'ニュース')).toBe(true);
+    expect(isExactTagCandidate('競艇ニュース 5,231件', 'ニュース')).toBe(false);
+    expect(isExactTagCandidate('セキュリティニュース', 'ニュース')).toBe(false);
+    expect(isExactTagCandidate('', 'ニュース')).toBe(false);
   });
 
   test('extractUrlnameFromCreatorPageHref should correctly extract and validate urlname', () => {
