@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags } from '../features/noteDraftCreator';
+import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags, isExactTagCandidate } from '../features/noteDraftCreator';
 import { assertNoteDeletionAllowed } from '../utils/noteWhitelist';
 import fs from 'fs';
 import path from 'path';
@@ -319,11 +319,25 @@ export class NoteEditorPage {
               await tagInput.press('Enter');
               await this.page.waitForTimeout(1000);
 
-              // Also try clicking candidate or suggestion if present
-              const suggestion = this.page.locator(`.suggestion-item, .tag-suggestion, li:has-text("${cleanTag}")`).first();
-              if (await suggestion.count() > 0 && await suggestion.isVisible()) {
-                await suggestion.click();
-                await this.page.waitForTimeout(1000);
+              // Also try clicking candidate or suggestion if present, with exact match verification
+              const suggestions = this.page.locator('.suggestion-item, .tag-suggestion, li');
+              const sugCount = await suggestions.count();
+              let clickedSuggestion = false;
+              for (let s = 0; s < sugCount; s++) {
+                const sug = suggestions.nth(s);
+                if (await sug.isVisible()) {
+                  const sugText = await sug.textContent() || '';
+                  if (isExactTagCandidate(sugText, cleanTag)) {
+                    console.log(`[Tag Exact Match] Found exact match suggestion for "${cleanTag}": "${sugText.trim()}". Clicking...`);
+                    await sug.click();
+                    clickedSuggestion = true;
+                    await this.page.waitForTimeout(1000);
+                    break;
+                  }
+                }
+              }
+              if (!clickedSuggestion) {
+                console.log(`[Tag Exact Match] No exact match suggestion found for "${cleanTag}". Proceeding with Enter key only.`);
               }
 
               // Verify tag chip appears and matches requested tag
@@ -479,10 +493,24 @@ export class NoteEditorPage {
                 await tagInput.press('Enter');
                 await this.page.waitForTimeout(1000);
 
-                const suggestion = this.page.locator(`.suggestion-item, .tag-suggestion, li:has-text("${cleanTag}")`).first();
-                if (await suggestion.count() > 0 && await suggestion.isVisible()) {
-                  await suggestion.click();
-                  await this.page.waitForTimeout(1000);
+                const suggestions = this.page.locator('.suggestion-item, .tag-suggestion, li');
+                const sugCount = await suggestions.count();
+                let clickedSuggestion = false;
+                for (let s = 0; s < sugCount; s++) {
+                  const sug = suggestions.nth(s);
+                  if (await sug.isVisible()) {
+                    const sugText = await sug.textContent() || '';
+                    if (isExactTagCandidate(sugText, cleanTag)) {
+                      console.log(`[Tag Exact Match] Found exact match suggestion for "${cleanTag}": "${sugText.trim()}". Clicking...`);
+                      await sug.click();
+                      clickedSuggestion = true;
+                      await this.page.waitForTimeout(1000);
+                      break;
+                    }
+                  }
+                }
+                if (!clickedSuggestion) {
+                  console.log(`[Tag Exact Match] No exact match suggestion found for "${cleanTag}". Proceeding with Enter key only.`);
                 }
                 applied = true;
                 break;
@@ -510,6 +538,17 @@ export class NoteEditorPage {
         if (apiResponse.ok()) {
           const apiData = await apiResponse.json();
           actualTags = extractTagsFromApi(apiData);
+          
+          // Check if unexpected tags (not requested) were added (e.g. partial match such as '競艇ニュース')
+          const unexpectedTags = actualTags.filter(at => !requestedTags.some(rt => {
+            const cleanRt = rt.startsWith('#') ? rt.substring(1) : rt;
+            const cleanAt = at.startsWith('#') ? at.substring(1) : at;
+            return cleanRt === cleanAt;
+          }));
+          if (unexpectedTags.length > 0) {
+            console.error(`❌ [Tag Validation Error] Detected unexpected tags attached that were not requested:`, unexpectedTags, `Actual tags:`, actualTags);
+          }
+
           const remainingMissing = computeMissingTags(requestedTags, actualTags);
           console.log(`[Tag Apply Attempt ${attempt}] API verification result. Actual tags:`, actualTags, `| Remaining missing:`, remainingMissing);
           if (remainingMissing.length === 0) {
