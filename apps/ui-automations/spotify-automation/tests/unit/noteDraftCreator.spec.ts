@@ -375,6 +375,17 @@ https://open.spotify.com/show/12345
     expect(isExactTagCandidate('', 'ニュース')).toBe(false);
   });
 
+  test('isExactTagCandidate should handle the real suggestion display form where the count is glued to the tag name', () => {
+    // Real DOM textContent of suggestion rows (measured): no whitespace before the count
+    expect(isExactTagCandidate('#ニュース134,644件', 'ニュース')).toBe(true);
+    expect(isExactTagCandidate('#セキュリティ50,200件', 'セキュリティ')).toBe(true);
+    expect(isExactTagCandidate('#ニュース98件', 'ニュース')).toBe(true);
+    expect(isExactTagCandidate('#競艇ニュース98,765件', 'ニュース')).toBe(false);
+    expect(isExactTagCandidate('#ニュースで語る11,549件', 'ニュース')).toBe(false);
+    expect(isExactTagCandidate('#ニュース解説10,676件', 'ニュース')).toBe(false);
+    expect(isExactTagCandidate('#セキュリティニュース155件', 'セキュリティ')).toBe(false);
+  });
+
   test('extractUrlnameFromCreatorPageHref should correctly extract and validate urlname', () => {
     expect(extractUrlnameFromCreatorPageHref('/centerviltest2')).toBe('centerviltest2');
     expect(extractUrlnameFromCreatorPageHref('https://note.com/centerviltest2')).toBe('centerviltest2');
