@@ -312,9 +312,6 @@ export class NoteEditorPage {
             const tagInput = this.page.locator('input[placeholder*="ハッシュタグ"], input[placeholder*="タグ"], .tag-input input, input[aria-label*="タグ"], input[placeholder*="半角スペース"]').first();
             if (await tagInput.count() > 0) {
               await tagInput.click();
-              // Ensure input is empty before typing to avoid residual text/garbage tags
-              await tagInput.press('Control+A');
-              await tagInput.press('Backspace');
               await tagInput.fill(cleanTag);
               await tagInput.press('Enter');
               await this.page.waitForTimeout(1000);
@@ -340,13 +337,22 @@ export class NoteEditorPage {
                 console.log(`[Tag Exact Match] No exact match suggestion found for "${cleanTag}". Proceeding with Enter key only.`);
               }
 
-              // Verify tag chip appears and matches requested tag
-              const chipSelector = `.tag-item, .o-tagItem, span:has-text("${cleanTag}"), div:has-text("${cleanTag}"), .o-tag`;
-              const chipLoc = this.page.locator(chipSelector).first();
+              // Verify tag chip appears and matches requested tag (exact button text check: button inside tag container whose trimmed text is exactly #${cleanTag})
+              const chipLoc = this.page.locator('button').filter({ hasText: new RegExp(`^#${cleanTag}$`) }).first();
               if (await chipLoc.isVisible({ timeout: 2000 })) {
                 tagsApplied.push(cleanTag);
                 success = true;
                 break;
+              } else {
+                // If chip is not immediately visible, check if tag is already present via API or container text
+                const tagAreaText = await this.page.locator('.tag-input, [class*="tag"], [class*="Tag"]').textContent().catch(() => '');
+                if (tagAreaText && tagAreaText.includes(`#${cleanTag}`)) {
+                  console.log(`[Tag Apply] Chip for #${cleanTag} confirmed via tag area text containment.`);
+                  tagsApplied.push(cleanTag);
+                  success = true;
+                  break;
+                }
+                console.log(`[Tag Apply] Chip for #${cleanTag} not found on attempt ${attempt}. Retrying...`);
               }
             }
           } catch (e) {
@@ -487,8 +493,6 @@ export class NoteEditorPage {
               const tagInput = this.page.locator('input[placeholder*="ハッシュタグ"], input[placeholder*="タグ"], .tag-input input, input[aria-label*="タグ"], input[placeholder*="半角スペース"]').first();
               if (await tagInput.count() > 0) {
                 await tagInput.click();
-                await tagInput.press('Control+A');
-                await tagInput.press('Backspace');
                 await tagInput.fill(cleanTag);
                 await tagInput.press('Enter');
                 await this.page.waitForTimeout(1000);
@@ -512,8 +516,20 @@ export class NoteEditorPage {
                 if (!clickedSuggestion) {
                   console.log(`[Tag Exact Match] No exact match suggestion found for "${cleanTag}". Proceeding with Enter key only.`);
                 }
-                applied = true;
-                break;
+                // Verify tag chip appears and matches requested tag (exact button text check: button inside tag container whose trimmed text is exactly #${cleanTag})
+                const chipLoc = this.page.locator('button').filter({ hasText: new RegExp(`^#${cleanTag}$`) }).first();
+                if (await chipLoc.isVisible({ timeout: 2000 })) {
+                  applied = true;
+                  break;
+                } else {
+                  const tagAreaText = await this.page.locator('.tag-input, [class*="tag"], [class*="Tag"]').textContent().catch(() => '');
+                  if (tagAreaText && tagAreaText.includes(`#${cleanTag}`)) {
+                    console.log(`[Tag Apply] Chip for #${cleanTag} confirmed via tag area text containment.`);
+                    applied = true;
+                    break;
+                  }
+                  console.log(`[Tag Apply] Chip for #${cleanTag} not found on tagAttempt ${tagAttempt}. Retrying...`);
+                }
               }
             } catch (e) {
               console.log(`Tag input attempt ${tagAttempt} failed for ${cleanTag}:`, e);

@@ -4,11 +4,13 @@
 export function isExactTagCandidate(candidateText: string, requestedTag: string): boolean {
   if (!candidateText || !requestedTag) return false;
   const cleanReq = requestedTag.startsWith('#') ? requestedTag.substring(1) : requestedTag;
-  // Remove leading # and counts like " 134,363件" or extra whitespace from candidate text
+  // Remove leading # and the article-count suffix from candidate text.
+  // The suggestion list shows the count GLUED to the tag name with no
+  // whitespace (e.g. "#ニュース134,644件"), as well as the spaced form
+  // (e.g. "#ニュース 134,363件"). Strip both before comparing.
   const trimmed = candidateText.trim();
   const withoutHash = trimmed.startsWith('#') ? trimmed.substring(1) : trimmed;
-  // Split by whitespace or count indicators (e.g. "ニュース 134,363件" -> "ニュース")
-  const tagNamePart = withoutHash.split(/\s+/)[0];
+  const tagNamePart = withoutHash.split(/\s+/)[0].replace(/\d{1,3}(,\d{3})*件$/, '');
   return tagNamePart === cleanReq;
 }
 export function extractUrlnameFromCreatorPageHref(href: string | null | undefined): string | null {
