@@ -1,6 +1,16 @@
 /**
- * note のクリエイターページ等の href から urlname を抽出する純粋関数
+ * タグの候補テキスト（例: "#ニュース 134,363件" や "ニュース"）が要求されたタグ名と完全一致するか判定する純粋関数
  */
+export function isExactTagCandidate(candidateText: string, requestedTag: string): boolean {
+  if (!candidateText || !requestedTag) return false;
+  const cleanReq = requestedTag.startsWith('#') ? requestedTag.substring(1) : requestedTag;
+  // Remove leading # and counts like " 134,363件" or extra whitespace from candidate text
+  const trimmed = candidateText.trim();
+  const withoutHash = trimmed.startsWith('#') ? trimmed.substring(1) : trimmed;
+  // Split by whitespace or count indicators (e.g. "ニュース 134,363件" -> "ニュース")
+  const tagNamePart = withoutHash.split(/\s+/)[0];
+  return tagNamePart === cleanReq;
+}
 export function extractUrlnameFromCreatorPageHref(href: string | null | undefined): string | null {
   if (!href || typeof href !== 'string') {
     return null;
