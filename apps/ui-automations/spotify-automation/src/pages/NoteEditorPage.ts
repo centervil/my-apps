@@ -323,7 +323,15 @@ export class NoteEditorPage {
               for (let s = 0; s < sugCount; s++) {
                 const sug = suggestions.nth(s);
                 if (await sug.isVisible()) {
-                  const sugText = await sug.textContent() || '';
+                  // The suggestion row puts the tag name in its first <span>
+                  // and the article count in a separate <span>
+                  // (e.g. <li><span>#SC300</span><div><span>16件</span></div></li>).
+                  // Prefer that exact tag name; fall back to the row's full
+                  // text (tag + glued count) when the row has no spans.
+                  const spanCount = await sug.locator('span').count();
+                  const sugText = spanCount > 0
+                    ? (await sug.locator('span').first().textContent() || '')
+                    : (await sug.textContent() || '');
                   if (isExactTagCandidate(sugText, cleanTag)) {
                     console.log(`[Tag Exact Match] Found exact match suggestion for "${cleanTag}": "${sugText.trim()}". Clicking...`);
                     await sug.click();
@@ -503,7 +511,15 @@ export class NoteEditorPage {
                 for (let s = 0; s < sugCount; s++) {
                   const sug = suggestions.nth(s);
                   if (await sug.isVisible()) {
-                    const sugText = await sug.textContent() || '';
+                    // The suggestion row puts the tag name in its first <span>
+                    // and the article count in a separate <span>
+                    // (e.g. <li><span>#SC300</span><div><span>16件</span></div></li>).
+                    // Prefer that exact tag name; fall back to the row's full
+                    // text (tag + glued count) when the row has no spans.
+                    const spanCount = await sug.locator('span').count();
+                    const sugText = spanCount > 0
+                      ? (await sug.locator('span').first().textContent() || '')
+                      : (await sug.textContent() || '');
                     if (isExactTagCandidate(sugText, cleanTag)) {
                       console.log(`[Tag Exact Match] Found exact match suggestion for "${cleanTag}": "${sugText.trim()}". Clicking...`);
                       await sug.click();
