@@ -4,14 +4,23 @@
 export function isExactTagCandidate(candidateText: string, requestedTag: string): boolean {
   if (!candidateText || !requestedTag) return false;
   const cleanReq = requestedTag.startsWith('#') ? requestedTag.substring(1) : requestedTag;
-  // Remove leading # and the article-count suffix from candidate text.
   // The suggestion list shows the count GLUED to the tag name with no
   // whitespace (e.g. "#ニュース134,644件"), as well as the spaced form
-  // (e.g. "#ニュース 134,363件"). Strip both before comparing.
+  // (e.g. "#ニュース 134,363件").
   const trimmed = candidateText.trim();
   const withoutHash = trimmed.startsWith('#') ? trimmed.substring(1) : trimmed;
-  const tagNamePart = withoutHash.split(/\s+/)[0].replace(/\d{1,3}(,\d{3})*件$/, '');
-  return tagNamePart === cleanReq;
+  const firstToken = withoutHash.split(/\s+/)[0];
+  if (firstToken === cleanReq) return true;
+  // Glued-count form: the remainder after the requested tag must be a
+  // canonically formatted count. Never strip a digit suffix from the
+  // candidate (the old /\d{1,3}(,\d{3})*件$/ strip ate the tag's own
+  // trailing digits: "#SC30016件" became "SC30", so tag SC300 never
+  // matched). Counts render without leading zeros ("16件", "1,234件",
+  // never "04件"), which is what distinguishes "#SC30016件" (tag SC300
+  // + 16) from "#SC30004件" (tag SC3000 + 4).
+  if (!firstToken.startsWith(cleanReq)) return false;
+  const remainder = firstToken.substring(cleanReq.length);
+  return /^(0|[1-9]\d{0,2}(,\d{3})*)件$/.test(remainder);
 }
 export function extractUrlnameFromCreatorPageHref(href: string | null | undefined): string | null {
   if (!href || typeof href !== 'string') {
