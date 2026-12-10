@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags, isExactTagCandidate } from '../features/noteDraftCreator';
+import { QualityCheckResult, performQualityCheck, derivePublishedUrl, extractKeyFromUrl, verifyMagazineAppliedFromApi, selectMagazineRowIndex, extractTagsFromApi, computeMissingTags } from '../features/noteDraftCreator';
 import { assertNoteDeletionAllowed } from '../utils/noteWhitelist';
 import fs from 'fs';
 import path from 'path';
@@ -291,6 +291,56 @@ export class NoteEditorPage {
     }
   }
 
+  /**
+   * Enter one tag into the publish-settings tag field and confirm its chip.
+   *
+   * note's tag field commits a tag on half-width Space, not Enter
+   * (measured 2026-12-10). Only text that reached the field's React
+   * state can be committed: fill()/keyboard.type() with Japanese text
+   * set the DOM value without updating React state, so Space then
+   * commits nothing and a literal space remains in the input. Setting
+   * the value via the native setter and dispatching a real InputEvent
+   * updates the state for any tag (Japanese or ASCII); Space then adds
+   * the chip and clears the input. Entering the tag directly removes
+   * the suggestion-matching failure class (#248/#254), and
+   * re-committing an already-added tag is a no-op (measured), so
+   * retries are safe. Chip presence is judged by exact button text in
+   * the DOM; Playwright visibility checks miss the chip (#257).
+   */
+  private async enterTag(cleanTag: string): Promise<boolean> {
+    const tagInput = this.page.locator('input[placeholder*="ハッシュタグ"], input[placeholder*="タグ"], .tag-input input, input[aria-label*="タグ"], input[placeholder*="半角スペース"]').first();
+    if (await tagInput.count() === 0) {
+      return false;
+    }
+    await tagInput.click();
+    // Clear leftover text without Backspace: Backspace on an empty tag
+    // input deletes the last chip (#248).
+    const currentValue = await tagInput.inputValue().catch(() => '');
+    if (currentValue !== '') {
+      await tagInput.fill('');
+    }
+    await tagInput.evaluate((el: Element, tag: string) => {
+      const input = el as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, tag);
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, data: tag, inputType: 'insertText' }));
+    }, cleanTag);
+    await this.page.waitForTimeout(500);
+    await this.page.keyboard.press('Space');
+    // Poll for the chip (a button whose trimmed text is exactly #<tag>).
+    for (let i = 0; i < 8; i++) {
+      await this.page.waitForTimeout(250);
+      const chipPresent = await this.page.evaluate((tag: string) => {
+        const btns = Array.from(document.querySelectorAll('button'));
+        return btns.some((b) => (b.textContent || '').trim() === `#${tag}`);
+      }, cleanTag);
+      if (chipPresent) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async publishNote(tags?: string[], magazineName?: string): Promise<{ publishedUrl: string; tagsApplied: string[]; magazineApplied: string | null }> {
     const editorUrl = this.page.url();
     let noteId = this.extractNoteId();
@@ -309,60 +359,12 @@ export class NoteEditorPage {
         let success = false;
         for (let attempt = 1; attempt <= 3; attempt++) {
           try {
-            const tagInput = this.page.locator('input[placeholder*="ハッシュタグ"], input[placeholder*="タグ"], .tag-input input, input[aria-label*="タグ"], input[placeholder*="半角スペース"]').first();
-            if (await tagInput.count() > 0) {
-              await tagInput.click();
-              await tagInput.fill(cleanTag);
-              await tagInput.press('Enter');
-              await this.page.waitForTimeout(1000);
-
-              // Also try clicking candidate or suggestion if present, with exact match verification
-              const suggestions = this.page.locator('.suggestion-item, .tag-suggestion, li');
-              const sugCount = await suggestions.count();
-              let clickedSuggestion = false;
-              for (let s = 0; s < sugCount; s++) {
-                const sug = suggestions.nth(s);
-                if (await sug.isVisible()) {
-                  // The suggestion row puts the tag name in its first <span>
-                  // and the article count in a separate <span>
-                  // (e.g. <li><span>#SC300</span><div><span>16件</span></div></li>).
-                  // Prefer that exact tag name; fall back to the row's full
-                  // text (tag + glued count) when the row has no spans.
-                  const spanCount = await sug.locator('span').count();
-                  const sugText = spanCount > 0
-                    ? (await sug.locator('span').first().textContent() || '')
-                    : (await sug.textContent() || '');
-                  if (isExactTagCandidate(sugText, cleanTag)) {
-                    console.log(`[Tag Exact Match] Found exact match suggestion for "${cleanTag}": "${sugText.trim()}". Clicking...`);
-                    await sug.click();
-                    clickedSuggestion = true;
-                    await this.page.waitForTimeout(1000);
-                    break;
-                  }
-                }
-              }
-              if (!clickedSuggestion) {
-                console.log(`[Tag Exact Match] No exact match suggestion found for "${cleanTag}". Proceeding with Enter key only.`);
-              }
-
-              // Verify tag chip appears and matches requested tag (exact button text check: button inside tag container whose trimmed text is exactly #${cleanTag})
-              const chipLoc = this.page.locator('button').filter({ hasText: new RegExp(`^#${cleanTag}$`) }).first();
-              if (await chipLoc.isVisible({ timeout: 2000 })) {
-                tagsApplied.push(cleanTag);
-                success = true;
-                break;
-              } else {
-                // If chip is not immediately visible, check if tag is already present via API or container text
-                const tagAreaText = await this.page.locator('.tag-input, [class*="tag"], [class*="Tag"]').textContent().catch(() => '');
-                if (tagAreaText && tagAreaText.includes(`#${cleanTag}`)) {
-                  console.log(`[Tag Apply] Chip for #${cleanTag} confirmed via tag area text containment.`);
-                  tagsApplied.push(cleanTag);
-                  success = true;
-                  break;
-                }
-                console.log(`[Tag Apply] Chip for #${cleanTag} not found on attempt ${attempt}. Retrying...`);
-              }
+            if (await this.enterTag(cleanTag)) {
+              tagsApplied.push(cleanTag);
+              success = true;
+              break;
             }
+            console.log(`[Tag Apply] Chip for #${cleanTag} not found on attempt ${attempt}. Retrying...`);
           } catch (e) {
             console.log(`Attempt ${attempt} failed to apply tag ${cleanTag}:`, e);
           }
@@ -498,55 +500,11 @@ export class NoteEditorPage {
           let applied = false;
           for (let tagAttempt = 1; tagAttempt <= 3; tagAttempt++) {
             try {
-              const tagInput = this.page.locator('input[placeholder*="ハッシュタグ"], input[placeholder*="タグ"], .tag-input input, input[aria-label*="タグ"], input[placeholder*="半角スペース"]').first();
-              if (await tagInput.count() > 0) {
-                await tagInput.click();
-                await tagInput.fill(cleanTag);
-                await tagInput.press('Enter');
-                await this.page.waitForTimeout(1000);
-
-                const suggestions = this.page.locator('.suggestion-item, .tag-suggestion, li');
-                const sugCount = await suggestions.count();
-                let clickedSuggestion = false;
-                for (let s = 0; s < sugCount; s++) {
-                  const sug = suggestions.nth(s);
-                  if (await sug.isVisible()) {
-                    // The suggestion row puts the tag name in its first <span>
-                    // and the article count in a separate <span>
-                    // (e.g. <li><span>#SC300</span><div><span>16件</span></div></li>).
-                    // Prefer that exact tag name; fall back to the row's full
-                    // text (tag + glued count) when the row has no spans.
-                    const spanCount = await sug.locator('span').count();
-                    const sugText = spanCount > 0
-                      ? (await sug.locator('span').first().textContent() || '')
-                      : (await sug.textContent() || '');
-                    if (isExactTagCandidate(sugText, cleanTag)) {
-                      console.log(`[Tag Exact Match] Found exact match suggestion for "${cleanTag}": "${sugText.trim()}". Clicking...`);
-                      await sug.click();
-                      clickedSuggestion = true;
-                      await this.page.waitForTimeout(1000);
-                      break;
-                    }
-                  }
-                }
-                if (!clickedSuggestion) {
-                  console.log(`[Tag Exact Match] No exact match suggestion found for "${cleanTag}". Proceeding with Enter key only.`);
-                }
-                // Verify tag chip appears and matches requested tag (exact button text check: button inside tag container whose trimmed text is exactly #${cleanTag})
-                const chipLoc = this.page.locator('button').filter({ hasText: new RegExp(`^#${cleanTag}$`) }).first();
-                if (await chipLoc.isVisible({ timeout: 2000 })) {
-                  applied = true;
-                  break;
-                } else {
-                  const tagAreaText = await this.page.locator('.tag-input, [class*="tag"], [class*="Tag"]').textContent().catch(() => '');
-                  if (tagAreaText && tagAreaText.includes(`#${cleanTag}`)) {
-                    console.log(`[Tag Apply] Chip for #${cleanTag} confirmed via tag area text containment.`);
-                    applied = true;
-                    break;
-                  }
-                  console.log(`[Tag Apply] Chip for #${cleanTag} not found on tagAttempt ${tagAttempt}. Retrying...`);
-                }
+              if (await this.enterTag(cleanTag)) {
+                applied = true;
+                break;
               }
+              console.log(`[Tag Apply] Chip for #${cleanTag} not found on tagAttempt ${tagAttempt}. Retrying...`);
             } catch (e) {
               console.log(`Tag input attempt ${tagAttempt} failed for ${cleanTag}:`, e);
             }

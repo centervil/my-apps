@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { convertMarkdownToHtml, convertMarkdownToNoteBody, buildNoteContent, performQualityCheck, derivePublishedUrl,   extractTagsFromApi,
-  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref, verifyTagsAndMagazineApplication, isExactTagCandidate } from '../../src/features/noteDraftCreator';
+  computeMissingTags, verifyMagazineAppliedFromApi, verifyPostPublishGate, verifyDraftSaved, selectMagazineRowIndex, extractUrlnameFromCreatorPageHref, verifyTagsAndMagazineApplication } from '../../src/features/noteDraftCreator';
 
 test.describe('Note Draft Creator Unit Tests', () => {
   test('convertMarkdownToHtml should handle heading mapping correctly', () => {
@@ -366,45 +366,8 @@ https://open.spotify.com/show/12345
     expect(index).toBe(-1);
   });
 
-  test('isExactTagCandidate should correctly identify exact tag matches and reject partial matches like 競艇ニュース', () => {
-    expect(isExactTagCandidate('ニュース', 'ニュース')).toBe(true);
-    expect(isExactTagCandidate('#ニュース 134,363件', 'ニュース')).toBe(true);
-    expect(isExactTagCandidate('#ニュース', 'ニュース')).toBe(true);
-    expect(isExactTagCandidate('競艇ニュース 5,231件', 'ニュース')).toBe(false);
-    expect(isExactTagCandidate('セキュリティニュース', 'ニュース')).toBe(false);
-    expect(isExactTagCandidate('', 'ニュース')).toBe(false);
-  });
 
-  test('isExactTagCandidate should handle tags ending in digits (SC300)', () => {
-    // Real display forms measured on note.com (2026-12-09, #254).
-    expect(isExactTagCandidate('#SC30016件', 'SC300')).toBe(true);
-    expect(isExactTagCandidate('#SC300', 'SC300')).toBe(true);
-    expect(isExactTagCandidate('SC300', 'SC300')).toBe(true);
-    // "#SC30004件" is tag SC3000 + count 4, not SC300 + count 04
-    // (counts never render with a leading zero).
-    expect(isExactTagCandidate('#SC30004件', 'SC300')).toBe(false);
-    expect(isExactTagCandidate('#SC30004件', 'SC3000')).toBe(true);
-    expect(isExactTagCandidate('#SC300問題集2件', 'SC300')).toBe(false);
-    expect(isExactTagCandidate('#SC300過去問2件', 'SC300')).toBe(false);
-    expect(isExactTagCandidate('#SC3000H1件', 'SC300')).toBe(false);
-    expect(isExactTagCandidate('#SC300R1件', 'SC300')).toBe(false);
-    expect(isExactTagCandidate('#MicrosoftSC3001件', 'SC300')).toBe(false);
-    expect(isExactTagCandidate('#カーポートSC30001件', 'SC300')).toBe(false);
-    // Regression: ニュース / セキュリティ keep working (#248).
-    expect(isExactTagCandidate('#ニュース135,192件', 'ニュース')).toBe(true);
-    expect(isExactTagCandidate('#競艇ニュース177,570件', 'ニュース')).toBe(false);
-  });
 
-  test('isExactTagCandidate should handle the real suggestion display form where the count is glued to the tag name', () => {
-    // Real DOM textContent of suggestion rows (measured): no whitespace before the count
-    expect(isExactTagCandidate('#ニュース134,644件', 'ニュース')).toBe(true);
-    expect(isExactTagCandidate('#セキュリティ50,200件', 'セキュリティ')).toBe(true);
-    expect(isExactTagCandidate('#ニュース98件', 'ニュース')).toBe(true);
-    expect(isExactTagCandidate('#競艇ニュース98,765件', 'ニュース')).toBe(false);
-    expect(isExactTagCandidate('#ニュースで語る11,549件', 'ニュース')).toBe(false);
-    expect(isExactTagCandidate('#ニュース解説10,676件', 'ニュース')).toBe(false);
-    expect(isExactTagCandidate('#セキュリティニュース155件', 'セキュリティ')).toBe(false);
-  });
 
   test('extractUrlnameFromCreatorPageHref should correctly extract and validate urlname', () => {
     expect(extractUrlnameFromCreatorPageHref('/centerviltest2')).toBe('centerviltest2');
