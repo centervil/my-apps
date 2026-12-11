@@ -199,7 +199,9 @@ export function convertMarkdownToNoteBody(contentType: 'study' | 'news', rawMark
 export function buildNoteContent(options: NoteDraftOptions): { title: string; body: string } {
   let title = '';
   if (options.contentType === 'study') {
-    const dayStr = options.dayNumber !== undefined ? String(options.dayNumber).padStart(2, '0') : '';
+    // Canonical title is "Day<N>" with no zero padding (Day8, Day10);
+    // padding here forced a manual title fix after every publish.
+    const dayStr = options.dayNumber !== undefined ? String(options.dayNumber) : '';
     title = `${options.seriesName} 30日間学習Day${dayStr}`;
   } else {
     title = `${options.targetDate} サイバーセキュリティニュースまとめ`;
