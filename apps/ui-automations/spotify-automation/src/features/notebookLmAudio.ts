@@ -176,6 +176,127 @@ async function deleteNotebookByTitle(page: Page, title: string): Promise<boolean
   return (await countNotebookCardsByTitle(page, title)) === 0;
 }
 
+type Point = { x: number; y: number };
+
+export interface DownloadAudioOptions {
+  attempts?: number;
+  downloadTimeoutMs?: number;
+  menuOpenWaitMs?: number;
+  retryWaitMs?: number;
+}
+
+// Visible "more_vert" menu buttons, rightmost first. The Studio panel sits
+// on the right side of the notebook page, so its audio-player menu is
+// usually the rightmost one — but other panels have identical buttons, and
+// picking only the rightmost one was how the 2026-12-11 runs opened the
+// wrong menu (or none) and missed the download entirely (#260). Callers
+// therefore try every candidate until a menu actually shows a download item.
+async function findMenuButtonPoints(page: Page): Promise<Point[]> {
+  return page.evaluate(() => {
+    return Array.from(document.querySelectorAll('button'))
+      .filter(
+        (e) =>
+          (e.textContent ?? '').trim() === 'more_vert' &&
+          (e as HTMLElement).offsetParent !== null,
+      )
+      .map((b) => {
+        const r = (b as HTMLElement).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      })
+      .sort((a, b) => b.x - a.x);
+  });
+}
+
+// Point of a visible download menu item, or null. Menu items in this app are
+// SPANs (not buttons), sometimes with an icon ligature glued to the label,
+// so match on contained label text and prefer the smallest element.
+async function findDownloadItemPoint(page: Page): Promise<Point | null> {
+  return page.evaluate(() => {
+    const candidates = Array.from(document.querySelectorAll('*')).filter((e) => {
+      const t = (e.textContent ?? '').trim();
+      if (!/(^|\s)(ダウンロード|Download)(\s|$)/.test(t)) return false;
+      if ((e as HTMLElement).offsetParent === null) return false;
+      const r = (e as HTMLElement).getBoundingClientRect();
+      return r.width > 0 && r.width < 480 && r.height > 0 && r.height < 96;
+    });
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      const ra = (a as HTMLElement).getBoundingClientRect();
+      const rb = (b as HTMLElement).getBoundingClientRect();
+      return ra.width * ra.height - rb.width * rb.height;
+    });
+    const r = (candidates[0] as HTMLElement).getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+}
+
+/**
+ * Download the generated audio, retrying the whole menu interaction.
+ *
+ * The download-event wait is registered BEFORE the download item is
+ * clicked (registering it after the click races the browser and loses the
+ * event). Each attempt walks every visible menu button until one reveals a
+ * download item; between attempts the page is reloaded, which re-renders
+ * the Studio panel with the finished audio. The notebook is left untouched
+ * here — cleanup/retention is the caller's decision.
+ */
+export async function downloadGeneratedAudio(
+  page: Page,
+  targetPath: string,
+  options: DownloadAudioOptions = {},
+): Promise<number> {
+  const attempts = options.attempts ?? 3;
+  const downloadTimeoutMs = options.downloadTimeoutMs ?? 60000;
+  const menuOpenWaitMs = options.menuOpenWaitMs ?? 1800;
+  const retryWaitMs = options.retryWaitMs ?? 3000;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const menuPoints = await findMenuButtonPoints(page);
+    // null candidate = a download item already visible without any menu.
+    const candidates: Array<Point | null> = menuPoints.length > 0 ? menuPoints : [null];
+
+    for (const menuPoint of candidates) {
+      if (menuPoint) {
+        await page.mouse.click(menuPoint.x, menuPoint.y);
+        await sleep(menuOpenWaitMs);
+      }
+      const downloadPoint = await findDownloadItemPoint(page);
+      if (!downloadPoint) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        continue;
+      }
+      const downloadPromise = page
+        .waitForEvent('download', { timeout: downloadTimeoutMs })
+        .catch(() => null);
+      await page.mouse.click(downloadPoint.x, downloadPoint.y);
+      const download = await downloadPromise;
+      if (!download) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        continue;
+      }
+      await download.saveAs(targetPath);
+      if (!fs.existsSync(targetPath)) {
+        throw new DownloadFailedError(`Downloaded file not found at ${targetPath}.`);
+      }
+      const st = fs.statSync(targetPath);
+      if (st.size <= 0) {
+        throw new DownloadFailedError(`Downloaded file size is 0 bytes: ${targetPath}`);
+      }
+      return st.size;
+    }
+
+    if (attempt < attempts) {
+      await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
+      await page.waitForLoadState('networkidle').catch(() => undefined);
+      await sleep(retryWaitMs);
+    }
+  }
+
+  throw new DownloadFailedError(
+    `Download event was not captured after ${attempts} attempt(s).`,
+  );
+}
+
 export function mapLengthLabel(length: 'short' | 'default' | 'long'): string {
   switch (length) {
     case 'short':
@@ -388,43 +509,9 @@ export async function runNotebookLmAudio(options: NotebookLmAudioOptions): Promi
       throw new GenerationTimeoutError(`Audio generation timed out after ${options.timeoutMinutes ?? 25} minutes.`);
     }
 
-    // 6. Download audio
-    const downloadPromise = page.waitForEvent('download', { timeout: 90000 }).catch(() => null);
-    const menuPoint = await page.evaluate(() => {
-      const btns = Array.from(document.querySelectorAll('button')).filter(
-        (e) => (e.textContent ?? '').trim() === 'more_vert' && (e as HTMLElement).offsetParent !== null,
-      );
-      if (btns.length === 0) return null;
-      let best: { x: number; y: number } | null = null;
-      for (const b of btns) {
-        const r = (b as HTMLElement).getBoundingClientRect();
-        if (!best || r.x > best.x) best = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-      }
-      return best;
-    });
-
-    if (menuPoint) {
-      await page.mouse.click(menuPoint.x, menuPoint.y);
-      await sleep(1800);
-      await clickByText(page, ['Download', 'ダウンロード']);
-    }
-
-    const download = await downloadPromise;
-    if (!download) {
-      throw new DownloadFailedError('Download event was not captured.');
-    }
-
+    // 6. Download audio (retries + candidate-menu walk; see #260)
     const targetPath = path.resolve(options.outputPath);
-    await download.saveAs(targetPath);
-
-    if (!fs.existsSync(targetPath)) {
-      throw new DownloadFailedError(`Downloaded file not found at ${targetPath}.`);
-    }
-
-    const st = fs.statSync(targetPath);
-    if (st.size <= 0) {
-      throw new DownloadFailedError(`Downloaded file size is 0 bytes: ${targetPath}`);
-    }
+    const fileSizeBytes = await downloadGeneratedAudio(page, targetPath);
 
     // 7. Cleanup Notebook unless keepNotebook is true.
     // notebookDeleted is reported only when the card is verified gone from
@@ -447,7 +534,7 @@ export async function runNotebookLmAudio(options: NotebookLmAudioOptions): Promi
       notebookTitle: options.title,
       outputPath: targetPath,
       generationSeconds,
-      fileSizeBytes: st.size,
+      fileSizeBytes,
       notebookDeleted,
     };
   } catch (error: unknown) {

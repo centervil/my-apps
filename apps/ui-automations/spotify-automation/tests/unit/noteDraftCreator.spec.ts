@@ -63,7 +63,7 @@ test.describe('Note Draft Creator Unit Tests', () => {
       spotifyShowUrl: 'https://open.spotify.com/show/12345',
     });
 
-    expect(result.title).toBe('CRISC 30日間学習Day03');
+    expect(result.title).toBe('CRISC 30日間学習Day3');
     expect(result.body.startsWith('この記事の内容はPodCastとしても配信しています')).toBe(true);
     expect(result.body).toContain('https://open.spotify.com/show/12345');
     expect(result.body).toContain('目次');
@@ -235,7 +235,7 @@ https://open.spotify.com/show/12345
   test('verifyPostPublishGate should pass for normal case (embedded contents match oembed, iframe exists, title exact match)', () => {
     const apiResponse = {
       data: {
-        name: 'CRISC 30日間学習Day03',
+        name: 'CRISC 30日間学習Day3',
         body: '<p>intro</p><figure contenteditable="false" data-block-type="embed" embedded-service="oembed" embedded-content-key="key_spotify_123"></figure>',
         embedded_contents: [
           {
@@ -249,7 +249,7 @@ https://open.spotify.com/show/12345
     const result = verifyPostPublishGate({
       apiResponse,
       publicPageHtml,
-      expectedTitle: 'CRISC 30日間学習Day03',
+      expectedTitle: 'CRISC 30日間学習Day3',
       spotifyShowUrl: 'https://open.spotify.com/show/3433QOS89EV5rgkbeV4HWj',
     });
 
@@ -263,7 +263,7 @@ https://open.spotify.com/show/12345
   test('verifyPostPublishGate should fail for Symptom A (figure exists but embedded_contents empty or null attributes)', () => {
     const apiResponse = {
       data: {
-        name: 'CRISC 30日間学習Day03',
+        name: 'CRISC 30日間学習Day3',
         body: '<p>intro</p><figure contenteditable="false" data-block-type="embed" embedded-service="null" embedded-content-key="null"></figure>',
         embedded_contents: [],
       },
@@ -272,7 +272,7 @@ https://open.spotify.com/show/12345
     const result = verifyPostPublishGate({
       apiResponse,
       publicPageHtml,
-      expectedTitle: 'CRISC 30日間学習Day03',
+      expectedTitle: 'CRISC 30日間学習Day3',
       spotifyShowUrl: 'https://open.spotify.com/show/3433QOS89EV5rgkbeV4HWj',
     });
 
@@ -285,7 +285,7 @@ https://open.spotify.com/show/12345
   test('verifyPostPublishGate should fail for Symptom B (link paragraph only, no embedded figure or embedded_contents)', () => {
     const apiResponse = {
       data: {
-        name: 'CRISC 30日間学習Day03',
+        name: 'CRISC 30日間学習Day3',
         body: '<p>https://open.spotify.com/show/3433QOS89EV5rgkbeV4HWj</p>',
         embedded_contents: [],
       },
@@ -294,7 +294,7 @@ https://open.spotify.com/show/12345
     const result = verifyPostPublishGate({
       apiResponse,
       publicPageHtml,
-      expectedTitle: 'CRISC 30日間学習Day03',
+      expectedTitle: 'CRISC 30日間学習Day3',
       spotifyShowUrl: 'https://open.spotify.com/show/3433QOS89EV5rgkbeV4HWj',
     });
 
@@ -321,7 +321,7 @@ https://open.spotify.com/show/12345
     const result = verifyPostPublishGate({
       apiResponse,
       publicPageHtml,
-      expectedTitle: 'CRISC 30日間学習Day03',
+      expectedTitle: 'CRISC 30日間学習Day3',
       spotifyShowUrl: 'https://open.spotify.com/show/3433QOS89EV5rgkbeV4HWj',
     });
 
@@ -385,14 +385,14 @@ https://open.spotify.com/show/12345
 
   test.describe('verifyDraftSaved', () => {
     const validExpected = {
-      title: 'CRISC 30日間学習Day03',
+      title: 'CRISC 30日間学習Day3',
       spotifyShowUrl: 'https://open.spotify.com/show/3433QOS89EV5rgkbeV4HWj',
     };
 
     const validApiResponse = {
       data: {
         status: 'draft',
-        name: 'CRISC 30日間学習Day03',
+        name: 'CRISC 30日間学習Day3',
         body: '<p>draft body content</p>',
         embedded_contents: [
           {
@@ -416,7 +416,7 @@ https://open.spotify.com/show/12345
     test('should pass without wrapped data property (direct object)', () => {
       const directResponse = {
         status: 'draft',
-        name: 'CRISC 30日間学習Day03',
+        name: 'CRISC 30日間学習Day3',
         body: '<p>draft body content</p>',
         embedded_contents: [
           {
@@ -434,12 +434,12 @@ https://open.spotify.com/show/12345
       const responseWithoutEmbed = {
         data: {
           status: 'draft',
-          name: 'CRISC 30日間学習Day03',
+          name: 'CRISC 30日間学習Day3',
           body: '<p>draft body content</p>',
           embedded_contents: [],
         },
       };
-      const result = verifyDraftSaved(responseWithoutEmbed, { title: 'CRISC 30日間学習Day03', spotifyShowUrl: '' });
+      const result = verifyDraftSaved(responseWithoutEmbed, { title: 'CRISC 30日間学習Day3', spotifyShowUrl: '' });
       expect(result.passed).toBe(true);
       expect(result.checks.embedRegistered).toBe(true);
     });
