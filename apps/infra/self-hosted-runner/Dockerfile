@@ -39,19 +39,13 @@ RUN apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Install desktop environment (Fluxbox), VNC and noVNC
+# Install Xvfb, X11 utilities and SSH server
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    tigervnc-standalone-server \
-    tigervnc-common \
-    fluxbox \
     xvfb \
     dbus-x11 \
     x11-utils \
     x11-xserver-utils \
     xdg-utils \
-    xterm \
-    novnc \
-    websockify \
     openssh-server \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
@@ -134,13 +128,11 @@ RUN mkdir /home/devuser/actions-runner && cd /home/devuser/actions-runner \
 
 # ==> 7. Prepare scripts
 COPY entrypoint.sh /home/devuser/entrypoint.sh
-RUN mkdir -p /home/devuser/.vnc
-COPY xstartup /home/devuser/.vnc/xstartup
-RUN chmod +x /home/devuser/entrypoint.sh /home/devuser/.vnc/xstartup \
-    && chown -R devuser:devuser /home/devuser/entrypoint.sh /home/devuser/.vnc
+RUN chmod +x /home/devuser/entrypoint.sh \
+    && chown devuser:devuser /home/devuser/entrypoint.sh
 
-# Expose VNC, noVNC, and SSH ports
-EXPOSE 5901 6080 22
+# Expose SSH port
+EXPOSE 22
 
 USER devuser
 WORKDIR /home/devuser

@@ -11,11 +11,6 @@ services:
     container_name: dev-container
     # 共有メモリサイズを増やします (Chromiumの安定動作のため)
     shm_size: 2gb
-    # .envファイルから環境変数を読み込みます
-    env_file:
-      - ./.env.example
-    environment:
-      START_VNC_SERVER: "true"
     # ボリュームをマウントします
     volumes:
       # Tailscaleの状態を永続化するための名前付きボリューム

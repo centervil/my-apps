@@ -25,7 +25,6 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/focal.gpg | gpg --dearmo
 RUN apt-get install -y --no-install-recommends \
     sudo \
     git \
-    git-secret \
     build-essential \
     gh \
     tmux \
@@ -43,17 +42,13 @@ RUN apt-get install -y --no-install-recommends \
     nodejs \
     tailscale
 
-# Install desktop environment (Fluxbox) and VNC
+# Install Xvfb and X11 utilities (headless browser support)
 RUN apt-get install -y --no-install-recommends \
-    tigervnc-standalone-server \
-    tigervnc-common \
-    fluxbox \
     xvfb \
     dbus-x11 \
     x11-utils \
     x11-xserver-utils \
     xdg-utils \
-    xterm \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -165,21 +160,14 @@ RUN git clone https://github.com/awslabs/git-secrets.git /tmp/git-secrets \
     && cd / \
     && rm -rf /tmp/git-secrets
 
-# ==> 8. Copy and prepare entrypoint and VNC startup scripts
+# ==> 8. Copy and prepare entrypoint script
 COPY .devcontainer/entrypoint.sh /home/devuser/entrypoint.sh
-COPY .devcontainer/xstartup /home/devuser/.vnc/xstartup
 COPY .devcontainer/.tmux.conf /home/devuser/.tmux.conf
-RUN chmod +x /home/devuser/entrypoint.sh /home/devuser/.vnc/xstartup \
-    && chown devuser:devuser /home/devuser/entrypoint.sh /home/devuser/.vnc/xstartup /home/devuser/.tmux.conf
+RUN chmod +x /home/devuser/entrypoint.sh \
+    && chown devuser:devuser /home/devuser/entrypoint.sh /home/devuser/.tmux.conf
 
 # Set USER to root so entrypoint.sh can run privileged commands
 USER root
-
-# Set VNC password environment variable
-ENV VNC_PASSWORD=password
-
-# Expose VNC port
-EXPOSE 5901
 
 # Set entrypoint
 
