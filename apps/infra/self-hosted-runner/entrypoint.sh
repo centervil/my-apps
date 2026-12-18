@@ -2,7 +2,6 @@
 set -e
 
 # --- Configuration ---
-VNC_PASSWORD=${VNC_PASSWORD:-password}
 RUNNER_TOKEN=${RUNNER_TOKEN}
 REPO_URL=${REPO_URL:-"https://github.com/centervil/my-apps"}
 RUNNER_NAME=${RUNNER_NAME:-"docker-self-hosted-runner"}
@@ -35,24 +34,6 @@ fi
 echo "Starting SSH server..."
 sudo mkdir -p /var/run/sshd
 sudo /usr/sbin/sshd
-
-# --- VNC Setup ---
-mkdir -p /home/devuser/.vnc
-echo "$VNC_PASSWORD" | vncpasswd -f > /home/devuser/.vnc/passwd
-chmod 600 /home/devuser/.vnc/passwd
-
-# Clean up stale VNC locks (Force remove all X locks)
-echo "Cleaning up VNC locks..."
-rm -rf /tmp/.X1-lock /tmp/.X11-unix /tmp/.X* || true
-mkdir -p /tmp/.X11-unix
-chmod 1777 /tmp/.X11-unix
-
-# Start VNC server
-echo "Starting VNC server..."
-vncserver :1 -localhost no -geometry 1280x800 -depth 24
-
-# Start noVNC
-/usr/share/novnc/utils/launch.sh --vnc localhost:5901 --listen 6080 &
 
 # --- GitHub Runner Setup ---
 cd /home/devuser/actions-runner
