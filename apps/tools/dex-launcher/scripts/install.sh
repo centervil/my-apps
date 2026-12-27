@@ -16,7 +16,10 @@ exec python3 -m dex_launcher "\$@"
 EOF
 chmod +x "$HOME_DIR/bin/dex-launcher"
 "$HOME_DIR/bin/dex-launcher-update" --check-and-apply || [ $? -eq 10 ]
-sed "s|@DEX_LAUNCHER_BIN@|$HOME_DIR/bin/dex-launcher|" \
+mkdir -p "$HOME/.local/share/icons"
+cp "$HOME_DIR/current/dex-xreal.png" "$HOME/.local/share/icons/dex-xreal.png"
+sed -e "s|@DEX_LAUNCHER_BIN@|$HOME_DIR/bin/dex-launcher|" \
+    -e "s|@DEX_LAUNCHER_ICON@|$HOME/.local/share/icons/dex-xreal.png|" \
   "$HOME_DIR/current/dex-xreal.desktop" \
   > "$HOME/.local/share/applications/dex-xreal.desktop"
 echo "installed: $("$HOME_DIR/bin/dex-launcher" version)"
