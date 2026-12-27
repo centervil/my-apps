@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DeX (XREAL)
+Comment=スマホのDeX画面をscrcpyで表示し、再接続監視も行う。窓を閉じると監視も止まる
+Exec=@DEX_LAUNCHER_BIN@ run
+Icon=video-display
+Terminal=false
+Categories=Utility;

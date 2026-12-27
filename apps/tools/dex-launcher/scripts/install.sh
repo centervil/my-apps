@@ -1,0 +1,22 @@
+#!/bin/bash
+# 初回配置（1回だけ手動。以後は自動更新）。
+# ~/.local/share/dex-launcher に更新スクリプトと起動ラッパーを置き、
+# 最新版を取得して desktop ファイルを配置する。
+set -eu
+HOME_DIR="${DEX_LAUNCHER_HOME:-$HOME/.local/share/dex-launcher}"
+SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$HOME_DIR/bin" "$HOME/.local/share/applications"
+cp "$SRC_DIR/scripts/dex-launcher-update.sh" "$HOME_DIR/bin/dex-launcher-update"
+chmod +x "$HOME_DIR/bin/dex-launcher-update"
+# current 配下でモジュールが見つかるよう PYTHONPATH を通す
+cat > "$HOME_DIR/bin/dex-launcher" <<EOF
+#!/bin/bash
+export PYTHONPATH="$HOME_DIR/current:\${PYTHONPATH:-}"
+exec python3 -m dex_launcher "\$@"
+EOF
+chmod +x "$HOME_DIR/bin/dex-launcher"
+"$HOME_DIR/bin/dex-launcher-update" --check-and-apply || [ $? -eq 10 ]
+sed "s|@DEX_LAUNCHER_BIN@|$HOME_DIR/bin/dex-launcher|" \
+  "$HOME_DIR/current/dex-xreal.desktop" \
+  > "$HOME/.local/share/applications/dex-xreal.desktop"
+echo "installed: $("$HOME_DIR/bin/dex-launcher" version)"
