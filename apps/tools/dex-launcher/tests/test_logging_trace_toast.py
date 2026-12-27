@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dex_launcher import core
 from dex_launcher.logging_ import EventLogger
-from dex_launcher.toast import Toast
+from dex_launcher.toast import Toast, choose_backend
 from dex_launcher.trace import collect_trace, format_sections, parse_sections
 
 
@@ -41,10 +41,29 @@ class TestEventLogger(unittest.TestCase):
         logger.log("start")  # 例外にならないこと
 
 
+class FakeWindow:
+    def __init__(self):
+        self.messages = []
+        self.closed = False
+
+    def show(self, message):
+        self.messages.append(message)
+        return True
+
+    def close(self):
+        self.closed = True
+
+
 class TestToast(unittest.TestCase):
     def test_shows_once_per_message(self):
         calls = []
-        toast = Toast(runner=calls.append, which=lambda _: "/usr/bin/notify-send")
+
+        def runner(args):
+            calls.append(args)
+            return True
+
+        toast = Toast(runner=runner, which=lambda _: "/usr/bin/notify-send",
+                      tk_available=False)
         self.assertTrue(toast.show("スマホを探しています…"))
         self.assertFalse(toast.show("スマホを探しています…"))
         self.assertTrue(toast.show("XREAL接続待ち…"))
@@ -53,9 +72,49 @@ class TestToast(unittest.TestCase):
 
     def test_unavailable_is_noop(self):
         calls = []
-        toast = Toast(runner=calls.append, which=lambda _: None)
+        toast = Toast(runner=lambda a: calls.append(a) or True,
+                      which=lambda _: None, tk_available=False)
         self.assertFalse(toast.show("スマホを探しています…"))
         self.assertEqual(calls, [])
+
+    def test_choose_backend(self):
+        self.assertEqual(choose_backend(True, True), "notify")
+        self.assertEqual(choose_backend(True, False), "notify")
+        self.assertEqual(choose_backend(False, True), "window")
+        self.assertEqual(choose_backend(False, False), "none")
+
+    def test_window_fallback_when_no_notify(self):
+        window = FakeWindow()
+        toast = Toast(which=lambda _: None, tk_available=True,
+                      window_factory=lambda: window)
+        self.assertEqual(toast.backend, "window")
+        self.assertTrue(toast.show("スマホを探しています…"))
+        self.assertFalse(toast.show("スマホを探しています…"))
+        self.assertTrue(toast.show("XREAL接続待ち…"))
+        self.assertEqual(window.messages,
+                         ["スマホを探しています…", "XREAL接続待ち…"])
+
+    def test_notify_failure_falls_back_to_window(self):
+        window = FakeWindow()
+        toast = Toast(runner=lambda a: False,
+                      which=lambda _: "/usr/bin/notify-send",
+                      tk_available=True, window_factory=lambda: window)
+        self.assertTrue(toast.show("スマホを探しています…"))
+        self.assertEqual(toast.backend, "window")
+        self.assertEqual(window.messages, ["スマホを探しています…"])
+        # 以後は小窓のみで文言更新
+        self.assertTrue(toast.show("XREAL接続待ち…"))
+        self.assertEqual(window.messages[-1], "XREAL接続待ち…")
+
+    def test_reset_closes_window(self):
+        window = FakeWindow()
+        toast = Toast(which=lambda _: None, tk_available=True,
+                      window_factory=lambda: window)
+        toast.show("スマホを探しています…")
+        toast.reset()
+        self.assertTrue(window.closed)
+        # reset 後は同じ文言でも再表示できる
+        self.assertTrue(toast.show("スマホを探しています…"))
 
 
 class TestTrace(unittest.TestCase):

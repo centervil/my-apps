@@ -24,6 +24,11 @@ bash scripts/install.sh
 
 以後は起動時に自動更新される。実機のファイルを直接編集しない。
 
+依存: `fonts-ipafont-gothic`（待機トーストの日本語表示。
+Duet 3 の Crostini には通知サービスが無いため、トーストは
+tkinter 小窓で出す）。`libnotify-bin` は任意（通知サービスのある
+環境ではそちらを使う）。
+
 ## テスト
 
 ```bash
