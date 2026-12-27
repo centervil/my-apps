@@ -1,4 +1,4 @@
-"""CLI: dex-launcher [run|version|update]"""
+"""CLI: dex-launcher [run|version|update|trace]"""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,8 @@ from pathlib import Path
 
 from . import __version__
 from .app import DexLauncher
+from .logging_ import EventLogger
+from .trace import write_trace
 
 
 def _maybe_auto_update() -> None:
@@ -28,6 +30,7 @@ def _maybe_auto_update() -> None:
             [str(updater), "--check-and-apply"], timeout=60,
             capture_output=True, text=True,
         )
+        EventLogger().log("update_check", returncode=result.returncode)
     except (OSError, subprocess.TimeoutExpired):
         return
     if result.returncode == 10:  # 更新が適用された
@@ -51,6 +54,11 @@ def main(argv: list[str] | None = None) -> int:
             print("更新スクリプトが配置されていません", file=sys.stderr)
             return 1
         return subprocess.run([str(updater), *args[1:]]).returncode
+    if command == "trace":
+        addr = os.environ.get("XREAL_PHONE_ADDR") or None
+        path = write_trace(phone_addr=addr)
+        print(path)
+        return 0
     if command == "run":
         _maybe_auto_update()
         return DexLauncher().run()

@@ -13,6 +13,8 @@ from typing import Callable, Optional
 
 from . import core
 from .adapters import AdbAdapter, ScrcpyAdapter, scan_open_ports
+from .logging_ import EventLogger
+from .toast import Toast
 
 STATE_FILE = Path("/tmp/xreal-dex-state")
 REOPEN_FILE = Path("/tmp/xreal-dex-reopen")
@@ -45,6 +47,8 @@ class DexLauncher:
         on_phase: Optional[Callable[[core.Phase], None]] = None,
         sleep: Callable[[float], None] = time.sleep,
         scan_ports: Callable[[str], list[int]] = scan_open_ports,
+        logger: Optional[EventLogger] = None,
+        toast: Optional[Toast] = None,
     ):
         self.config = config or Config.from_env()
         self.adb = adb or AdbAdapter()
@@ -52,8 +56,21 @@ class DexLauncher:
         self.on_phase = on_phase or self._write_state_file
         self.sleep = sleep
         self.scan_ports = scan_ports
+        self.logger = logger or EventLogger()
+        self.toast = toast or Toast()
+        self._phase: Optional[core.Phase] = None
         self.tracker = core.DisplayTracker()
         self.state = core.LauncherState()
+
+    def _set_phase(self, phase: core.Phase) -> None:
+        if phase is not self._phase:
+            self._phase = phase
+            self.logger.log("phase", phase=phase.name)
+            if phase is not core.Phase.RUNNING:
+                self.toast.show(phase.value)
+            else:
+                self.toast.reset()
+        self.on_phase(phase)
 
     @staticmethod
     def _write_state_file(phase: core.Phase) -> None:
@@ -78,11 +95,12 @@ class DexLauncher:
         if self.config.phone_addr:
             return self.config.phone_addr
         while True:
-            self.on_phase(core.Phase.WAITING_PHONE)
+            self._set_phase(core.Phase.WAITING_PHONE)
             addr = self.adb.discover(
                 self.config.phone_ip, self._saved_addr(), self.scan_ports
             )
             if addr:
+                self.logger.log("phone_discovered", addr=addr)
                 self._save_addr(addr)
                 return addr
             self.sleep(self.config.poll_seconds)
@@ -91,11 +109,12 @@ class DexLauncher:
         """表示監視と音声切り戻し。窓が閉じたら FINISH、再押下なら REOPEN、
         スマホを見失ったら REDISCOVER を返す。"""
         failures = 0
-        self.on_phase(core.Phase.WAITING_DISPLAY)
+        self._set_phase(core.Phase.WAITING_DISPLAY)
         while True:
             if not self.adb.shell_ok(addr):
                 failures += 1
                 if core.phone_lost(failures):
+                    self.logger.log("phone_lost", addr=addr, failures=failures)
                     return core.Action.REDISCOVER
                 self.adb.disconnect(addr)
                 self.adb.connect(addr)
@@ -103,21 +122,33 @@ class DexLauncher:
                 continue
             failures = 0
 
-            display = core.select_display(self.scrcpy.list_displays(addr))
+            displays = self.scrcpy.list_displays(addr)
+            display = core.select_display(displays)
+            if display is not None and display.display_id != self.tracker.current_id:
+                self.logger.log(
+                    "display_observed",
+                    displays=[f"{d.display_id}:{d.width}x{d.height}" for d in displays],
+                    selected=display.display_id,
+                )
             start_id = self.tracker.observe(display, self.scrcpy.running())
             if start_id is not None:
+                self.logger.log("scrcpy_start", addr=addr, display_id=start_id,
+                                keyboard=self.config.keyboard)
                 self.scrcpy.start(addr, start_id, self.config.keyboard)
                 self.sleep(2)
                 self.scrcpy.raise_window()
-                self.on_phase(core.Phase.RUNNING)
+                self._set_phase(core.Phase.RUNNING)
 
             audio = self.adb.shell(addr, "dumpsys", "audio")
             if core.audio_needs_switch(audio):
+                self.logger.log("audio_switch_to_buds")
                 self.adb.switch_audio_to_buds(addr, self.sleep)
 
             action = self.state.tick(
                 self.scrcpy.running(), REOPEN_FILE.exists(), self.config.poll_seconds
             )
+            if action in (core.Action.REOPEN, core.Action.FINISH):
+                self.logger.log("watch_end", action=action.value)
             if action is core.Action.REOPEN:
                 REOPEN_FILE.unlink(missing_ok=True)
                 return action
@@ -127,9 +158,10 @@ class DexLauncher:
 
     def run(self) -> int:
         """二重起動なら再押下の合図だけ送って戻る。"""
+        self.logger.log("start", keyboard=self.config.keyboard)
         if LOCK_FILE.exists() and self._lock_alive():
             REOPEN_FILE.touch()
-            self.on_phase(core.Phase.ALREADY_RUNNING)
+            self._set_phase(core.Phase.ALREADY_RUNNING)
             return 0
         LOCK_FILE.write_text(str(os.getpid()) + "\n")
         try:
@@ -141,11 +173,15 @@ class DexLauncher:
                 # REOPEN / REDISCOVER: 発見からやり直す
                 self.tracker.reset()
                 self.config.phone_addr = None
+            self.logger.log("finish")
             return 0
+        except Exception as exc:  # ログに残してから再送出
+            self.logger.log("error", error=repr(exc))
+            raise
         finally:
             self.scrcpy.stop()
             LOCK_FILE.unlink(missing_ok=True)
-            self.on_phase(core.Phase.RUNNING)  # 状態表示を閉じる合図 ("done")
+            self._set_phase(core.Phase.RUNNING)  # 状態表示を閉じる合図 ("done")
 
     @staticmethod
     def _lock_alive() -> bool:
