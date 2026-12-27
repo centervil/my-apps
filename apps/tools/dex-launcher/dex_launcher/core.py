@@ -125,6 +125,7 @@ def find_tap_center(ui_xml: str, text_pattern: str) -> Optional[tuple[int, int]]
 
 class Phase(Enum):
     WAITING_PHONE = "スマホを探しています…"
+    REDISCOVERING = "スマホを探し直しています…"
     WAITING_DISPLAY = "XREAL接続待ち…"
     RUNNING = "done"
     ALREADY_RUNNING = "既に起動しています"
@@ -192,3 +193,59 @@ def version_is_newer(candidate: str, current: str) -> bool:
     a, b = parse(candidate), parse(current)
     length = max(len(a), len(b))
     return a + (0,) * (length - len(a)) > b + (0,) * (length - len(b))
+
+
+# --- スマホ再発見（LAN IP 変更対応） ---
+
+def parse_identity(text: str) -> Optional[str]:
+    """getprop 出力から端末識別子を取り出す。
+
+    空・"unknown" は識別子として使えないため None。
+    複数行（ro.serialno と ro.boot.serialno 等）なら最初の有効値。
+    """
+    for line in (text or "").splitlines():
+        value = line.strip()
+        if value and value.lower() != "unknown" and not value.lower().startswith("error"):
+            return value
+    return None
+
+
+def identity_matches(expected: Optional[str], observed: Optional[str]) -> bool:
+    """記録済み識別子と観測値が一致するか。
+
+    どちらか欠けていれば一致とはみなさない（未ペアリング端末は
+    shell が通らず識別子が取れないため、ここで弾かれる）。
+    """
+    if not expected or not observed:
+        return False
+    return expected.strip() == observed.strip()
+
+
+def choose_rediscovered(
+    candidates: Iterable[tuple[str, Optional[str]]],
+    expected_identity: Optional[str],
+) -> Optional[str]:
+    """走査候補 (addr, 識別子) から、記録済み識別子に一致する addr を選ぶ。"""
+    for addr, observed in candidates:
+        if identity_matches(expected_identity, observed):
+            return addr
+    return None
+
+
+def subnet_hosts(phone_ip: str, prefix: int = 24) -> list[str]:
+    """phone_ip と同一サブネットのホスト一覧（ネットワーク/ブロードキャスト除く）。
+
+    家庭内 LAN の /24 を既定とする。不正な IP なら空。
+    """
+    import ipaddress
+
+    try:
+        network = ipaddress.ip_network(f"{phone_ip}/{prefix}", strict=False)
+    except ValueError:
+        return []
+    return [str(host) for host in network.hosts()]
+
+
+def ip_of_addr(addr: str) -> str:
+    """'192.0.2.10:41001' -> '192.0.2.10'"""
+    return (addr or "").rsplit(":", 1)[0]

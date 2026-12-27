@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .adapters import AdbAdapter, scan_open_ports
 from .app import DexLauncher
 from .config import load_config, save_config
 from .logging_ import EventLogger
@@ -70,6 +71,19 @@ def _setup() -> int:
             print(result.stdout.strip() or result.stderr.strip())
             if result.returncode != 0:
                 print("ペアリングに失敗しました。設定は保存します。", file=sys.stderr)
+    # IP が変わっても探し直せるよう、端末識別子を記録する
+    # （ローカル設定ファイルにだけ保存。リポジトリには入れない）
+    print("スマホへ接続して識別子を記録します…")
+    adb = AdbAdapter()
+    addr = adb.discover(phone_ip, saved.get("phone_addr"), scan_open_ports)
+    identity = adb.identity(addr) if addr else None
+    if addr and identity:
+        saved["phone_addr"] = addr
+        saved["phone_identity"] = identity
+        print("識別子を記録しました。以後 IP が変わっても探し直せます。")
+    else:
+        print("接続できなかったため識別子は未記録です。"
+              "次回接続成功時に自動で記録します。", file=sys.stderr)
     path = save_config(saved)
     print(f"保存しました: {path}")
     print("以後は dex-launcher run（ランチャーのアイコン）で起動できます。")

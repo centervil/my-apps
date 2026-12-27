@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import core
-from .adapters import AdbAdapter, ScrcpyAdapter, scan_open_ports
-from .config import load_config
+from .adapters import AdbAdapter, ScrcpyAdapter, ping_alive_hosts, scan_open_ports
+from .config import config_path, load_config, save_config
 from .logging_ import EventLogger
 from .toast import Toast
 
@@ -28,6 +28,10 @@ class Config:
     # (~/.config/dex-launcher/config.json) か環境変数で与える。
     phone_ip: Optional[str] = None
     phone_addr: Optional[str] = None
+    # 端末識別子（ro.serialno）。IP 変更時の再発見で照合する。
+    # ローカル設定ファイルにだけ保存し、リポジトリには入れない。
+    phone_identity: Optional[str] = None
+    config_file: Optional[Path] = None
     keyboard: str = "uhid"  # sdk+prefer-text は実機検証後に切り替える
     state_dir: Path = Path.home() / ".config" / "dex-launcher"
     poll_seconds: float = 5.0
@@ -38,6 +42,8 @@ class Config:
         return cls(
             phone_ip=os.environ.get("XREAL_PHONE_IP") or saved.get("phone_ip"),
             phone_addr=os.environ.get("XREAL_PHONE_ADDR") or saved.get("phone_addr"),
+            phone_identity=saved.get("phone_identity"),
+            config_file=config_path(),
             keyboard=os.environ.get("DEX_KEYBOARD") or saved.get("keyboard") or cls.keyboard,
         )
 
@@ -55,6 +61,7 @@ class DexLauncher:
         on_phase: Optional[Callable[[core.Phase], None]] = None,
         sleep: Callable[[float], None] = time.sleep,
         scan_ports: Callable[[str], list[int]] = scan_open_ports,
+        find_alive: Callable[[list[str]], list[str]] = ping_alive_hosts,
         logger: Optional[EventLogger] = None,
         toast: Optional[Toast] = None,
     ):
@@ -64,6 +71,7 @@ class DexLauncher:
         self.on_phase = on_phase or self._write_state_file
         self.sleep = sleep
         self.scan_ports = scan_ports
+        self.find_alive = find_alive
         self.logger = logger or EventLogger()
         self.toast = toast or Toast()
         self._phase: Optional[core.Phase] = None
@@ -98,19 +106,68 @@ class DexLauncher:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
         (self.config.state_dir / "phone_addr").write_text(addr + "\n")
 
+    # サブネット走査は重いので、失敗が続く間は間引く（初回 + 12回ごと）
+    REDISCOVER_EVERY = 12
+
+    def _update_config_file(self, **updates) -> None:
+        path = self.config.config_file or (self.config.state_dir / "config.json")
+        data = load_config(path)
+        data.update(updates)
+        save_config(data, path)
+
+    def _verify_identity(self, addr: str) -> bool:
+        """接続先が記録済みスマホか照合する。未記録なら記録して True。
+
+        識別子が取れない（未ペアリング等）・不一致なら False。
+        識別子の値自体はログに書かない。
+        """
+        observed = self.adb.identity(addr)
+        if not self.config.phone_identity:
+            if observed:
+                self.config.phone_identity = observed
+                self._update_config_file(phone_identity=observed)
+                self.logger.log("identity_recorded")
+            return True
+        return core.identity_matches(self.config.phone_identity, observed)
+
     def discover_phone(self) -> str:
-        """発見できるまで待ち続ける（ワイヤレスデバッグ後オンに対応）。"""
-        if self.config.phone_addr:
+        """発見できるまで待ち続ける（ワイヤレスデバッグ後オンに対応）。
+
+        設定 IP で繋がらなければ、識別子が記録済みの場合に限り
+        同一サブネットを走査して IP 変更先を探し直し、設定を更新する。
+        """
+        if self.config.phone_addr and self._verify_identity(self.config.phone_addr):
             return self.config.phone_addr
+        attempts = 0
         while True:
+            attempts += 1
             self._set_phase(core.Phase.WAITING_PHONE)
             addr = self.adb.discover(
                 self.config.phone_ip or "", self._saved_addr(), self.scan_ports
             )
-            if addr:
+            if addr and self._verify_identity(addr):
                 self.logger.log("phone_discovered", addr=addr)
                 self._save_addr(addr)
                 return addr
+            if addr:
+                # 設定 IP が別端末に割り当てられている等。掴まない
+                self.logger.log("identity_mismatch", addr=addr)
+                self.adb.disconnect(addr)
+            if (self.config.phone_ip and self.config.phone_identity
+                    and (attempts == 1 or attempts % self.REDISCOVER_EVERY == 0)):
+                self._set_phase(core.Phase.REDISCOVERING)
+                self.logger.log("rediscover_start")
+                addr = self.adb.rediscover(
+                    self.config.phone_ip, self.config.phone_identity,
+                    self.scan_ports, self.find_alive)
+                if addr:
+                    new_ip = core.ip_of_addr(addr)
+                    self.logger.log("rediscovered", addr=addr)
+                    self.config.phone_ip = new_ip
+                    self._update_config_file(phone_ip=new_ip, phone_addr=addr)
+                    self._save_addr(addr)
+                    return addr
+                self.logger.log("rediscover_not_found")
             self.sleep(self.config.poll_seconds)
 
     def watch(self, addr: str) -> core.Action:
