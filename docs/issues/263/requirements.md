@@ -33,3 +33,6 @@ shell スクリプト（my-environment `nodes/chromebook-duet3/`）から、成�
 - 追加費用なし。実名・PII・シリアルを入れない
 - my-environment のノードは「Duet 3 に何が入っているか」の宣言と
   デプロイ手順だけを持つ（後段で書き換える）
+
+
+接続先情報は個人環境の情報のため、コードにハードコードせず、実機の `~/.config/dex-launcher/config.json` にだけ保存する（リポジトリに入れない）。初回は `dex-launcher setup` で登録する。

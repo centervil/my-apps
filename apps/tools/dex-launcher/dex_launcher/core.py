@@ -128,6 +128,7 @@ class Phase(Enum):
     WAITING_DISPLAY = "XREAL接続待ち…"
     RUNNING = "done"
     ALREADY_RUNNING = "既に起動しています"
+    UNCONFIGURED = "未設定です。dex-launcher setup を実行してください"
 
 
 class Action(Enum):

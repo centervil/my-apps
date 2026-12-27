@@ -96,14 +96,14 @@ class TestDiscoveryAndAudio(unittest.TestCase):
     def test_choose_phone_addr(self):
         devices = core.parse_adb_devices(
             "List of devices attached\n"
-            "192.168.11.4:41179\tdevice\n"
-            "192.168.11.9:5555\toffline\n"
+            "192.0.2.10:41001\tdevice\n"
+            "192.0.2.20:5555\toffline\n"
         )
         self.assertEqual(
-            core.choose_phone_addr(devices, "192.168.11.4"),
-            "192.168.11.4:41179",
+            core.choose_phone_addr(devices, "192.0.2.10"),
+            "192.0.2.10:41001",
         )
-        self.assertEqual(core.offline_serials(devices), ["192.168.11.9:5555"])
+        self.assertEqual(core.offline_serials(devices), ["192.0.2.20:5555"])
 
     def test_audio_switch_only_when_on_usb_headset(self):
         self.assertTrue(core.audio_needs_switch(

@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from . import core
 from .adapters import AdbAdapter, ScrcpyAdapter, scan_open_ports
+from .config import load_config
 from .logging_ import EventLogger
 from .toast import Toast
 
@@ -23,19 +24,26 @@ LOCK_FILE = Path("/tmp/xreal-dex.lock")
 
 @dataclass
 class Config:
-    phone_ip: str = "192.168.11.4"
+    # 接続先は個人環境の情報。既定値は持たず、ローカル設定ファイル
+    # (~/.config/dex-launcher/config.json) か環境変数で与える。
+    phone_ip: Optional[str] = None
     phone_addr: Optional[str] = None
     keyboard: str = "uhid"  # sdk+prefer-text は実機検証後に切り替える
-    state_dir: Path = Path.home() / ".config" / "xreal-dex"
+    state_dir: Path = Path.home() / ".config" / "dex-launcher"
     poll_seconds: float = 5.0
 
     @classmethod
     def from_env(cls) -> "Config":
+        saved = load_config()
         return cls(
-            phone_ip=os.environ.get("XREAL_PHONE_IP", cls.phone_ip),
-            phone_addr=os.environ.get("XREAL_PHONE_ADDR") or None,
-            keyboard=os.environ.get("DEX_KEYBOARD", cls.keyboard),
+            phone_ip=os.environ.get("XREAL_PHONE_IP") or saved.get("phone_ip"),
+            phone_addr=os.environ.get("XREAL_PHONE_ADDR") or saved.get("phone_addr"),
+            keyboard=os.environ.get("DEX_KEYBOARD") or saved.get("keyboard") or cls.keyboard,
         )
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.phone_ip or self.phone_addr)
 
 
 class DexLauncher:
@@ -97,7 +105,7 @@ class DexLauncher:
         while True:
             self._set_phase(core.Phase.WAITING_PHONE)
             addr = self.adb.discover(
-                self.config.phone_ip, self._saved_addr(), self.scan_ports
+                self.config.phone_ip or "", self._saved_addr(), self.scan_ports
             )
             if addr:
                 self.logger.log("phone_discovered", addr=addr)
@@ -159,6 +167,10 @@ class DexLauncher:
     def run(self) -> int:
         """二重起動なら再押下の合図だけ送って戻る。"""
         self.logger.log("start", keyboard=self.config.keyboard)
+        if not self.config.configured:
+            self.logger.log("unconfigured")
+            self._set_phase(core.Phase.UNCONFIGURED)
+            return 1
         if LOCK_FILE.exists() and self._lock_alive():
             REOPEN_FILE.touch()
             self._set_phase(core.Phase.ALREADY_RUNNING)
