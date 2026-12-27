@@ -12,7 +12,7 @@
 #   VERSION                    現行バージョン記録
 set -u
 HOME_DIR="${DEX_LAUNCHER_HOME:-$HOME/.local/share/dex-launcher}"
-REPO="${DEX_LAUNCHER_REPO:-git@github.com:centervil/my-apps.git}"
+REPO="${DEX_LAUNCHER_REPO:-https://github.com/centervil/my-apps.git}"
 APP_PATH="apps/tools/dex-launcher"
 mkdir -p "$HOME_DIR/versions" "$HOME_DIR/bin"
 
