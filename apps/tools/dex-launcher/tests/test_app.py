@@ -73,7 +73,7 @@ class TestWatch(unittest.TestCase):
             return original_tick(window_running, reopen, elapsed)
 
         launcher.state.tick = tick
-        action = launcher.watch("192.168.11.4:41179")
+        action = launcher.watch("192.0.2.10:41001")
         self.assertIs(action, core.Action.FINISH)
         self.assertEqual(scrcpy.started, [5])
         self.assertIn(core.Phase.RUNNING, phases)
@@ -96,7 +96,7 @@ class TestWatch(unittest.TestCase):
             return original_tick(window_running, reopen, elapsed)
 
         launcher.state.tick = tick
-        action = launcher.watch("192.168.11.4:41179")
+        action = launcher.watch("192.0.2.10:41001")
         self.assertIs(action, core.Action.FINISH)
         self.assertEqual(scrcpy.started, [3])
 

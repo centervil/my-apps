@@ -1,4 +1,4 @@
-"""CLI: dex-launcher [run|version|update|trace]"""
+"""CLI: dex-launcher [run|setup|version|update|trace]"""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .app import DexLauncher
+from .config import load_config, save_config
 from .logging_ import EventLogger
 from .trace import write_trace
 
@@ -40,6 +41,41 @@ def _maybe_auto_update() -> None:
             os.execv(str(current), [str(current), *sys.argv[1:]])
 
 
+
+def _setup() -> int:
+    """初回セットアップ。接続先をローカル設定ファイルに保存する。
+
+    設定ファイル (~/.config/dex-launcher/config.json) は個人環境の情報
+    なのでリポジトリには入れない。
+    """
+    saved = load_config()
+    print("スマホのワイヤレスデバッグをオンにしてください。")
+    print("スマホの設定 > 開発者向けオプション > ワイヤレスデバッグ で")
+    print("IP アドレスとポートが確認できます。")
+    current = saved.get("phone_ip", "")
+    prompt = f"スマホの IP アドレス [{current}]: " if current else "スマホの IP アドレス: "
+    phone_ip = input(prompt).strip() or current
+    if not phone_ip:
+        print("IP アドレスが未入力のため中止しました", file=sys.stderr)
+        return 1
+    saved["phone_ip"] = phone_ip
+    pair = input("adb ペアリングを行いますか? [y/N]: ").strip().lower()
+    if pair == "y":
+        print("スマホの「ペア設定コードによるデバイスのペア設定」を開いてください。")
+        pair_addr = input("ペアリング用 IP:ポート: ").strip()
+        code = input("ペアリングコード (6桁): ").strip()
+        if pair_addr and code:
+            result = subprocess.run(
+                ["adb", "pair", pair_addr, code], capture_output=True, text=True)
+            print(result.stdout.strip() or result.stderr.strip())
+            if result.returncode != 0:
+                print("ペアリングに失敗しました。設定は保存します。", file=sys.stderr)
+    path = save_config(saved)
+    print(f"保存しました: {path}")
+    print("以後は dex-launcher run（ランチャーのアイコン）で起動できます。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     command = args[0] if args else "run"
@@ -59,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         path = write_trace(phone_addr=addr)
         print(path)
         return 0
+    if command == "setup":
+        return _setup()
     if command == "run":
         _maybe_auto_update()
         return DexLauncher().run()

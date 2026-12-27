@@ -7,14 +7,21 @@ Duet 3 + スマホ + XREAL 1S の DeX 操作画面ランチャー。UI なし、
 ## 使い方
 
 ```bash
+dex-launcher setup     # 初回セットアップ（接続先をローカル設定に保存）
 dex-launcher run       # 起動（自動更新チェック付き）
 dex-launcher version
 dex-launcher update    # 手動更新
 dex-launcher update --rollback
 ```
 
-環境変数: `XREAL_PHONE_IP`（既定 192.168.11.4）、`XREAL_PHONE_ADDR`、
-`DEX_KEYBOARD`（uhid / sdk）、`DEX_LAUNCHER_NO_AUTO_UPDATE=1`。
+接続先情報（スマホの LAN IP 等）は個人環境の情報なので、コードには
+書かず、実機の `~/.config/dex-launcher/config.json` にだけ保存する。
+この設定ファイルはリポジトリに入れない。未設定のまま起動すると
+「未設定です」と表示して終了する。
+
+環境変数での上書きも可能: `XREAL_PHONE_IP`、`XREAL_PHONE_ADDR`、
+`DEX_KEYBOARD`（uhid / sdk）、`DEX_LAUNCHER_NO_AUTO_UPDATE=1`、
+`DEX_LAUNCHER_CONFIG`（設定ファイルのパス）。
 
 ## 初回配置（実機）
 
@@ -23,6 +30,8 @@ bash scripts/install.sh
 ```
 
 以後は起動時に自動更新される。実機のファイルを直接編集しない。
+配置後は一度だけ `dex-launcher setup` でスマホの IP を登録し、
+必要なら adb ペアリングを行う。
 
 依存: `fonts-ipafont-gothic`（待機トーストの日本語表示。
 Duet 3 の Crostini には通知サービスが無いため、トーストは
