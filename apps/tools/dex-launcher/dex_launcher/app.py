@@ -35,6 +35,8 @@ class Config:
     keyboard: str = "uhid"  # sdk+prefer-text は実機検証後に切り替える
     state_dir: Path = Path.home() / ".config" / "dex-launcher"
     poll_seconds: float = 5.0
+    # 待機（スマホ待ち・表示待ち）の上限。既定10分。0以下で無効。
+    wait_timeout_seconds: float = 600.0
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -45,11 +47,22 @@ class Config:
             phone_identity=saved.get("phone_identity"),
             config_file=config_path(),
             keyboard=os.environ.get("DEX_KEYBOARD") or saved.get("keyboard") or cls.keyboard,
+            wait_timeout_seconds=_timeout_from_env_or(saved),
         )
 
     @property
     def configured(self) -> bool:
         return bool(self.phone_ip or self.phone_addr)
+
+
+def _timeout_from_env_or(saved: dict) -> float:
+    raw = os.environ.get("DEX_WAIT_TIMEOUT_SECONDS")
+    if raw is None:
+        raw = saved.get("wait_timeout_seconds")
+    try:
+        return float(raw) if raw is not None else 600.0
+    except (TypeError, ValueError):
+        return 600.0
 
 
 class DexLauncher:
@@ -64,6 +77,7 @@ class DexLauncher:
         find_alive: Callable[[list[str]], list[str]] = ping_alive_hosts,
         logger: Optional[EventLogger] = None,
         toast: Optional[Toast] = None,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.config = config or Config.from_env()
         self.adb = adb or AdbAdapter()
@@ -77,6 +91,8 @@ class DexLauncher:
         self._phase: Optional[core.Phase] = None
         self.tracker = core.DisplayTracker()
         self.state = core.LauncherState()
+        self.clock = clock
+        self._wait_started: Optional[float] = None
 
     def _set_phase(self, phase: core.Phase) -> None:
         if phase is not self._phase:
@@ -87,6 +103,26 @@ class DexLauncher:
             else:
                 self.toast.reset()
         self.on_phase(phase)
+
+    def _check_wait_end(self) -> Optional[core.Action]:
+        """待機中の終了判定。再押下=キャンセル、期限超過=タイムアウト。
+
+        窓表示中は呼ばない（再押下は従来通り、閉じた後の開き直し用に残す）。
+        """
+        if REOPEN_FILE.exists():
+            REOPEN_FILE.unlink(missing_ok=True)
+            self.logger.log("cancel", phase=self._phase.name if self._phase else None)
+            self._set_phase(core.Phase.CANCELLED)
+            return core.Action.CANCEL
+        if self._wait_started is None:
+            self._wait_started = self.clock()
+        elapsed = self.clock() - self._wait_started
+        if core.wait_timed_out(elapsed, self.config.wait_timeout_seconds):
+            self.logger.log("timeout", elapsed_seconds=round(elapsed, 1),
+                            timeout_seconds=self.config.wait_timeout_seconds)
+            self._set_phase(core.Phase.TIMED_OUT)
+            return core.Action.TIMEOUT
+        return None
 
     @staticmethod
     def _write_state_file(phase: core.Phase) -> None:
@@ -130,7 +166,7 @@ class DexLauncher:
             return True
         return core.identity_matches(self.config.phone_identity, observed)
 
-    def discover_phone(self) -> str:
+    def discover_phone(self) -> Optional[str]:
         """発見できるまで待ち続ける（ワイヤレスデバッグ後オンに対応）。
 
         設定 IP で繋がらなければ、識別子が記録済みの場合に限り
@@ -142,6 +178,8 @@ class DexLauncher:
         while True:
             attempts += 1
             self._set_phase(core.Phase.WAITING_PHONE)
+            if self._check_wait_end() is not None:
+                return None
             addr = self.adb.discover(
                 self.config.phone_ip or "", self._saved_addr(), self.scan_ports
             )
@@ -176,6 +214,10 @@ class DexLauncher:
         failures = 0
         self._set_phase(core.Phase.WAITING_DISPLAY)
         while True:
+            if not self.scrcpy.running() and not self.state.seen_window:
+                end = self._check_wait_end()
+                if end is not None:
+                    return end
             if not self.adb.shell_ok(addr):
                 failures += 1
                 if core.phone_lost(failures):
@@ -202,6 +244,7 @@ class DexLauncher:
                 self.scrcpy.start(addr, start_id, self.config.keyboard)
                 self.sleep(2)
                 self.scrcpy.raise_window()
+                self._wait_started = None  # 窓が出たら待機期限をリセット
                 self._set_phase(core.Phase.RUNNING)
 
             audio = self.adb.shell(addr, "dumpsys", "audio")
@@ -233,11 +276,15 @@ class DexLauncher:
             self._set_phase(core.Phase.ALREADY_RUNNING)
             return 0
         LOCK_FILE.write_text(str(os.getpid()) + "\n")
+        REOPEN_FILE.unlink(missing_ok=True)  # 前回の残りをキャンセルと誤認しない
         try:
             while True:
                 addr = self.discover_phone()
+                if addr is None:  # キャンセル / タイムアウト
+                    break
                 action = self.watch(addr)
-                if action is core.Action.FINISH:
+                if action in (core.Action.FINISH, core.Action.CANCEL,
+                              core.Action.TIMEOUT):
                     break
                 # REOPEN / REDISCOVER: 発見からやり直す
                 self.tracker.reset()
