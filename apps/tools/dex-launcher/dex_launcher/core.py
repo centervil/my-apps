@@ -124,12 +124,14 @@ def find_tap_center(ui_xml: str, text_pattern: str) -> Optional[tuple[int, int]]
 
 
 class Phase(Enum):
-    WAITING_PHONE = "スマホを探しています…"
-    REDISCOVERING = "スマホを探し直しています…"
-    WAITING_DISPLAY = "XREAL接続待ち…"
+    WAITING_PHONE = "スマホを探しています…（もう一度押すと終了）"
+    REDISCOVERING = "スマホを探し直しています…（もう一度押すと終了）"
+    WAITING_DISPLAY = "XREAL接続待ち…（もう一度押すと終了）"
     RUNNING = "done"
     ALREADY_RUNNING = "既に起動しています"
     UNCONFIGURED = "未設定です。dex-launcher setup を実行してください"
+    CANCELLED = "終了しました"
+    TIMED_OUT = "スマホが見つからないため終了しました"
 
 
 class Action(Enum):
@@ -137,6 +139,8 @@ class Action(Enum):
     FINISH = "finish"            # 窓が閉じられた。監視も止めて終了
     REOPEN = "reopen"            # 閉じた直後の再押下。発見からやり直す
     REDISCOVER = "rediscover"    # スマホを見失った。発見からやり直す
+    CANCEL = "cancel"            # 待機中の再押下。能動的に終了
+    TIMEOUT = "timeout"          # 待機タイムアウト。終了
 
 
 @dataclass
@@ -249,3 +253,16 @@ def subnet_hosts(phone_ip: str, prefix: int = 24) -> list[str]:
 def ip_of_addr(addr: str) -> str:
     """'192.0.2.10:41001' -> '192.0.2.10'"""
     return (addr or "").rsplit(":", 1)[0]
+
+
+WAITING_PHASES = (Phase.WAITING_PHONE, Phase.REDISCOVERING, Phase.WAITING_DISPLAY)
+
+
+def is_waiting_phase(phase) -> bool:
+    """再押下がキャンセルとして効く待機フェーズか。"""
+    return phase in WAITING_PHASES
+
+
+def wait_timed_out(elapsed_seconds: float, timeout_seconds: float) -> bool:
+    """待機タイムアウト判定。timeout が 0 以下なら無効（無期限）。"""
+    return timeout_seconds > 0 and elapsed_seconds >= timeout_seconds

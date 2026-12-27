@@ -25,9 +25,16 @@ dex-launcher update --rollback
 adb shell が通らず識別子が取れないため掴まない。見つけたら設定
 ファイルの IP を新しいものに更新する。
 
+待機中（スマホ待ち・表示待ち）にアイコンをもう一度押すとキャンセル
+して終了する。窓表示中の再押下は従来通り、閉じた後の開き直しに使う。
+待機が10分を超えたらトーストで知らせて終了する（設定ファイルの
+`wait_timeout_seconds` か環境変数 `DEX_WAIT_TIMEOUT_SECONDS` で変更可能、
+0以下で無効）。
+
 環境変数での上書きも可能: `XREAL_PHONE_IP`、`XREAL_PHONE_ADDR`、
 `DEX_KEYBOARD`（uhid / sdk）、`DEX_LAUNCHER_NO_AUTO_UPDATE=1`、
-`DEX_LAUNCHER_CONFIG`（設定ファイルのパス）。
+`DEX_LAUNCHER_CONFIG`（設定ファイルのパス）、
+`DEX_WAIT_TIMEOUT_SECONDS`（待機タイムアウト秒）。
 
 ## 初回配置（実機）
 
