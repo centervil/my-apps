@@ -62,6 +62,40 @@ class AdbAdapter:
             self.disconnect(serial)
         return addr
 
+    def identity(self, addr: str) -> Optional[str]:
+        """端末識別子（ro.serialno）。未ペアリングでは shell が通らず None。"""
+        out = self.shell(
+            addr, "getprop ro.serialno; getprop ro.boot.serialno", timeout=5)
+        return core.parse_identity(out)
+
+    def rediscover(self, phone_ip: str, expected_identity: Optional[str],
+                   scan_ports: Callable[[str], list[int]],
+                   find_alive: Optional[Callable[[list[str]], list[str]]] = None
+                   ) -> Optional[str]:
+        """IP が変わったスマホを同一サブネットから探し直す。
+
+        生存ホストだけをポート走査し、adb connect できた候補は
+        識別子照合で判定する。未ペアリング端末は shell が通らず
+        識別子が取れないため掴まない。一致しない候補は切断する。
+        """
+        if not expected_identity:
+            return None
+        hosts = [h for h in core.subnet_hosts(phone_ip) if h != phone_ip]
+        alive = (find_alive or ping_alive_hosts)(hosts)
+        candidates: list[tuple[str, Optional[str]]] = []
+        for host in alive:
+            for port in scan_ports(host):
+                addr = f"{host}:{port}"
+                if not self.connect(addr) or not self.shell_ok(addr):
+                    self.disconnect(addr)
+                    continue
+                candidates.append((addr, self.identity(addr)))
+        addr = core.choose_rediscovered(candidates, expected_identity)
+        for candidate, _ in candidates:
+            if candidate != addr:
+                self.disconnect(candidate)
+        return addr
+
     def switch_audio_to_buds(self, addr: str, sleep: Callable[[float], None]) -> bool:
         """メディア出力先を Buds2 Pro へ切り戻す（QS 自動操作）。"""
         self.shell(addr, "cmd", "statusbar", "expand-settings")
@@ -97,6 +131,22 @@ def scan_open_ports(phone_ip: str, start: int = 30000, end: int = 61000) -> list
 
     with concurrent.futures.ThreadPoolExecutor(200) as pool:
         return [p for p in pool.map(check, range(start, end)) if p]
+
+
+def ping_alive_hosts(hosts: list[str]) -> list[str]:
+    """ICMP 応答のあるホストだけに絞る（全ホストのポート走査を避ける）。"""
+
+    def check(host: str) -> Optional[str]:
+        try:
+            proc = subprocess.run(
+                ["ping", "-c", "1", "-W", "1", host],
+                capture_output=True, timeout=3)
+            return host if proc.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(64) as pool:
+        return [h for h in pool.map(check, hosts) if h]
 
 
 class ScrcpyAdapter:

@@ -19,6 +19,12 @@ dex-launcher update --rollback
 この設定ファイルはリポジトリに入れない。未設定のまま起動すると
 「未設定です」と表示して終了する。
 
+スマホの LAN IP が DHCP で変わっても、同一サブネットを走査して
+探し直す。判定は端末識別子（ro.serialno）の照合で、setup 時（または
+次回接続成功時）にローカル設定ファイルへ記録する。未ペアリング端末は
+adb shell が通らず識別子が取れないため掴まない。見つけたら設定
+ファイルの IP を新しいものに更新する。
+
 環境変数での上書きも可能: `XREAL_PHONE_IP`、`XREAL_PHONE_ADDR`、
 `DEX_KEYBOARD`（uhid / sdk）、`DEX_LAUNCHER_NO_AUTO_UPDATE=1`、
 `DEX_LAUNCHER_CONFIG`（設定ファイルのパス）。
