@@ -159,3 +159,6 @@ This workspace adheres to a pnpm workspaces monorepo structure. **The physical l
 - Agents must critically evaluate their work using internal rubrics and "Chain of Thought" reasoning.
 - Repeat "Plan → Execute → Evaluate → Revise" cycle until quality is met.
 
+
+## GitHub Actions 使用ポリシー
+新規ワークフロー追加・定期実行追加時は、my-environment `docs/agent-ops/github-actions-policy.md` を正本として参照すること（無料枠2,000分/月・1実行最低1分切り上げ、高頻度ポーリング/dispatch多発禁止、月間見積りをPR/Issueに明記）。
