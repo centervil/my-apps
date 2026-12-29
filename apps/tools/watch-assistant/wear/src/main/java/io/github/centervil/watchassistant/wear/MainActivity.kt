@@ -41,7 +41,7 @@ import io.github.centervil.watchassistant.wear.timer.TimerLauncher
 import io.github.centervil.watchassistant.wear.update.AvailableUpdate
 import io.github.centervil.watchassistant.wear.update.UpdateManager
 import io.github.centervil.watchassistant.wear.util.Haptics
-import io.github.centervil.watchassistant.wear.util.applyRoundInsets
+import io.github.centervil.watchassistant.wear.util.RoundInsetLinearLayout
 import java.util.UUID
 
 class MainActivity : Activity() {
@@ -162,11 +162,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        val root = RoundInsetLinearLayout(this, dp(12)).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
         }
-        root.applyRoundInsets(dp(12))
         statusView = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 14f

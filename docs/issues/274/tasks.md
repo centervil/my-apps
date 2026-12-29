@@ -32,12 +32,13 @@
 - [ ] 22. 実機結果を Issue #274 に記録する
 
 ## エミュレータ検証結果の修正（2026-12-29 追加）
-- [x] 25. 丸型画面のインセットを MainActivity / LogsActivity に適用する（`RoundScreenInsets` + `applyRoundInsets`）
+- [x] 25. 丸型画面のインセットを MainActivity / LogsActivity に適用する（`RoundScreenInsets` + `RoundInsetLinearLayout` / `applyRoundInsets`）
 - [x] 26. 自前 RecognitionService スタブの自己ループを避けるため、自スタブを除いた明示コンポーネント選択を実装する
 - [x] 27. debug ビルド限定の発話テキスト注入入口を追加し、release を variant source set で no-op に分離する
 - [x] 28. タイルに `androidx.wear.tiles.PREVIEW` metadata とプレビュー drawable を追加する
 - [x] 29. `listen_start` の権限待ちを分離計測する（`listen_start_after_permission`, `permissionWaitMs`）
 - [x] 30. core 単体テスト追加、README / design / 開発ログ更新、修正PR作成（CI合格確認）
+- [x] 31. エミュレータ再検証の差し戻し対応: ログ画面（`LogsActivity`）の全要素を丸型インセット内に収め、本文折り返し・等幅ボタン・`RoundInsetLinearLayout` による初回計測時インセット適用を実装する
 
 ## 署名設計確定待ち（my-environment #230）
 - [ ] 23. 鍵・認証情報の保管設計が確定したら、方針（keystore は暗号化して2箇所保管、パスワード・alias・フィンガープリントはパスワードマネージャ記録）に従って鍵を生成・配置する（確定前に生成・仮置きしない）

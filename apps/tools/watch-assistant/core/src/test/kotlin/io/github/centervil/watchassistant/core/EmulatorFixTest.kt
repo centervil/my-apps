@@ -155,4 +155,58 @@ class RoundScreenInsetsTest {
         assertEquals(0, RoundScreenInsets.insetPx(0, 454, isRound = true))
         assertEquals(0, RoundScreenInsets.insetPx(454, -1, isRound = true))
     }
+
+    @Test
+    fun resolvesPaddingUsingMaxOfBaseRoundAndSystemInsets() {
+        val edge = RoundScreenInsets.resolvePadding(
+            widthPx = 454,
+            heightPx = 454,
+            isRound = true,
+            basePaddingPx = 16,
+            systemLeft = 0,
+            systemTop = 72,
+            systemRight = 10,
+            systemBottom = 0,
+        )
+        assertEquals(EdgeInsets(left = 67, top = 72, right = 67, bottom = 67), edge)
+    }
+
+    @Test
+    fun usesBaseAndSystemInsetsOnNonRoundScreens() {
+        val edge = RoundScreenInsets.resolvePadding(
+            widthPx = 454,
+            heightPx = 454,
+            isRound = false,
+            basePaddingPx = 16,
+            systemTop = 24,
+        )
+        assertEquals(EdgeInsets(left = 16, top = 24, right = 16, bottom = 16), edge)
+    }
+
+    @Test
+    fun keepsContentBoxCornersInsideRoundScreenCircle() {
+        for (size in listOf(384, 396, 450, 454)) {
+            val edge = RoundScreenInsets.resolvePadding(
+                widthPx = size,
+                heightPx = size,
+                isRound = true,
+                basePaddingPx = 16,
+            )
+            val radius = size / 2.0
+            val corners = listOf(
+                edge.left to edge.top,
+                (size - edge.right) to edge.top,
+                edge.left to (size - edge.bottom),
+                (size - edge.right) to (size - edge.bottom),
+            )
+            for ((x, y) in corners) {
+                val dx = x - radius
+                val dy = y - radius
+                assertTrue(
+                    "corner ($x, $y) outside circle size=$size",
+                    dx * dx + dy * dy <= radius * radius + 1e-6,
+                )
+            }
+        }
+    }
 }

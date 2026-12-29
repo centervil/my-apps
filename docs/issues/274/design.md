@@ -173,9 +173,13 @@ apps/tools/watch-assistant/
 
 ### 8.1 丸型画面のベゼル欠け
 
-- `core.RoundScreenInsets.insetPx`: 丸型画面では短辺に `BoxInsetLayout` 相当の係数 `0.146467` を掛けて切り上げた px を安全インセットとする（454px なら 67px）。
-- `wear.util.applyRoundInsets`: `MainActivity` と `LogsActivity` のルートビューに、レイアウトサイズ由来の丸型インセットと `WindowInsets.Type.systemBars() or displayCutout()` の最大値を padding として適用する。固定 padding は廃止し、新規依存は追加していない。
-- ステータス文左端・下部ボタン行・ログ画面のチェックボックスと「閉じる」が円内に収まる。
+- `core.RoundScreenInsets.insetPx` / `resolvePadding`: 丸型画面では短辺に `BoxInsetLayout` 相当の係数 `0.146467` を掛けて切り上げた px を安全インセットとする（454px なら 67px）。`resolvePadding` で基底 padding、丸型インセット、`systemBars() or displayCutout()` の最大値を算出する。
+- `wear.util.RoundInsetLinearLayout`（および `applyRoundInsets`）: `MainActivity` と `LogsActivity` のルートビューに採用し、初期化時・`onMeasure` 時・`onApplyWindowInsets` 時に `resolvePadding` を適用する。通常の `addOnLayoutChangeListener` のみでは `ScrollView` + `MATCH_PARENT` 等の初回計測でインセット適用前の幅で子要素が計測される可能性があるため、`onMeasure` 時点で確実に安全正方形インセットを確定させる。
+- ログ画面（`LogsActivity`）の追加対策:
+  - タイトル「ログ」、チェックボックス「発話テキストを保存」、スクロール領域、`更新 / 共有 / 閉じる` のボタン行をすべて `RoundInsetLinearLayout` 内に配置。
+  - チェックボックスは `minWidth/minHeight = 0`・`padding = 0` で左端切れを防止。
+  - ログ本文 `TextView` は `FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)`、`setHorizontallyScrolling(false)`、`BREAK_STRATEGY_SIMPLE`、`9.5sp` でインセット幅内に折り返して表示（横スクロール不要）。
+  - 下部ボタン行の3ボタン（更新/共有/閉じる）は `weight = 1f` の等幅配置とし、マテリアル標準ボタンの最小幅/最小高さ・広めの内部インセットによるはみ出しを避けるため `minWidth/minHeight = 0`、角丸 `GradientDrawable` 背景、`AutoSize`（8〜11sp）を設定した。
 
 ### 8.2 自前 RecognitionService スタブの自己ループ risk
 
