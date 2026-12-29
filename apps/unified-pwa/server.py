@@ -16,18 +16,20 @@ reported as warnings in /api/state instead.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
 import sys
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import Request, urlopen
 
 APP_DIR = Path(__file__).resolve().parent
@@ -47,7 +49,9 @@ OVERNIGHT_DONE_LIMIT = 5
 SOURCE_PREFIXES = {
     "unified-pwa": (
         "【統合アプリのサイドチャット】統合PWAのサイドバーから送られたメッセージです。"
-        "簡潔に返答し、必要なら該当するIssueやスレッドを確認してください。\n---\n"
+        "本人の好み・運用原則と共通ルールはセッション開始時に文脈として注入済みです。"
+        "アプリの修正指示が来たら、このリポジトリの apps/unified-pwa を直接編集し、"
+        "テストを回してから commit/push してください。簡潔に返答してください。\n---\n"
     ),
     "watch-assistant": (
         "【ウォッチアシスタント】時計から送られた短いメッセージです。"
@@ -74,6 +78,12 @@ class Config:
     opencode_timeout: float
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
+    chat_sessions_path: Path = APP_DIR / "data" / "chat-sessions.json"
+    chat_context_path: Path = Path("~/.config/unified-pwa/context.md").expanduser()
+    chat_directory: str = "~/workspace/my-apps"
+    chat_model_provider: str = "gemini-proxy"
+    chat_model_id: str = "gemini-flash-2"
+    muse_queue_path: Path = APP_DIR / "data" / "muse-queue.json"
 
 
 def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) -> Config:
@@ -114,6 +124,14 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         opencode_timeout=timeout,
         host=values.get("HOST") or DEFAULT_HOST,
         port=port,
+        chat_sessions_path=path_value("CHAT_SESSIONS_PATH", evidence_dir / "chat-sessions.json"),
+        chat_context_path=path_value(
+            "CHAT_CONTEXT_PATH", Path("~/.config/unified-pwa/context.md").expanduser()
+        ),
+        chat_directory=values.get("CHAT_DIRECTORY") or "~/workspace/my-apps",
+        chat_model_provider=values.get("CHAT_MODEL_PROVIDER") or "gemini-proxy",
+        chat_model_id=values.get("CHAT_MODEL_ID") or "gemini-flash-2",
+        muse_queue_path=path_value("MUSE_QUEUE_PATH", evidence_dir / "muse-queue.json"),
     )
 
 
@@ -409,6 +427,112 @@ def _extract_reply(data: Any) -> str:
     return ""
 
 
+def _get_json(url: str, timeout: float) -> Any:
+    req = Request(url, method="GET", headers={"Accept": "application/json"})
+    with urlopen(req, timeout=timeout) as response:  # noqa: S310 - configured local base URL
+        raw = response.read()
+    if not raw:
+        return {}
+    return json.loads(raw.decode("utf-8"))
+
+
+def _directory_query(config: Config) -> str:
+    directory = str(Path(config.chat_directory).expanduser())
+    return f"?directory={quote(directory, safe='')}"
+
+
+def _load_chat_sessions(path: Path) -> dict[str, dict[str, Any]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def _save_chat_sessions(path: Path, sessions: dict[str, dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text(
+        json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, path)
+
+
+def _context_text_and_hash(config: Config) -> tuple[str, str]:
+    try:
+        text = config.chat_context_path.read_text(encoding="utf-8")
+    except (FileNotFoundError, OSError):
+        return "", ""
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _create_chat_session(config: Config, source: str) -> str:
+    """Create a persistent OpenCode session in the app repository directory
+    and inject the generated context file as its first (no-reply) message."""
+    base = config.opencode_base_url.rstrip("/")
+    query = _directory_query(config)
+    created = _post_json(
+        f"{base}/session{query}",
+        {"title": f"{source} chat (unified-pwa)"},
+        config.opencode_timeout,
+    )
+    if not (isinstance(created, dict) and isinstance(created.get("id"), str) and created["id"]):
+        raise ChatError(502, "OpenCode API のセッション作成応答に id がありません")
+    session_id = created["id"]
+    context_text, context_hash = _context_text_and_hash(config)
+    if context_text:
+        _post_json(
+            f"{base}/session/{session_id}/message{query}",
+            {
+                "noReply": True,
+                "parts": [
+                    {
+                        "type": "text",
+                        "text": "【文脈注入】以下は本人の好み・運用原則・共通ルールと、このアプリの説明です。"
+                        "このセッションの前提として保持してください。\n\n" + context_text,
+                    }
+                ],
+            },
+            config.opencode_timeout,
+        )
+    sessions = _load_chat_sessions(config.chat_sessions_path)
+    sessions[source] = {
+        "session_id": session_id,
+        "context_hash": context_hash,
+        "created_at": iso_now(),
+    }
+    _save_chat_sessions(config.chat_sessions_path, sessions)
+    return session_id
+
+
+def _persistent_session_id(config: Config, source: str) -> str:
+    sessions = _load_chat_sessions(config.chat_sessions_path)
+    entry = sessions.get(source) or {}
+    session_id = entry.get("session_id")
+    _, context_hash = _context_text_and_hash(config)
+    if isinstance(session_id, str) and session_id and entry.get("context_hash") == context_hash:
+        return session_id
+    return _create_chat_session(config, source)
+
+
+def _send_chat_message(config: Config, session_id: str, text: str) -> Any:
+    base = config.opencode_base_url.rstrip("/")
+    return _post_json(
+        f"{base}/session/{session_id}/message{_directory_query(config)}",
+        {
+            "model": {
+                "providerID": config.chat_model_provider,
+                "modelID": config.chat_model_id,
+            },
+            "parts": [{"type": "text", "text": text}],
+        },
+        config.opencode_timeout,
+    )
+
+
 def handle_chat(config: Config, payload: dict[str, Any]) -> dict[str, Any]:
     source = payload.get("source")
     if not isinstance(source, str) or not source.strip():
@@ -426,24 +550,19 @@ def handle_chat(config: Config, payload: dict[str, Any]) -> dict[str, Any]:
     session_id = session_id.strip() if isinstance(session_id, str) else None
     if not session_id:
         session_id = None
+    server_managed = session_id is None
 
-    base = config.opencode_base_url.rstrip("/")
     try:
         if session_id is None:
-            created = _post_json(
-                f"{base}/session",
-                {"title": f"{source} chat"},
-                config.opencode_timeout,
-            )
-            if isinstance(created, dict) and isinstance(created.get("id"), str) and created["id"]:
-                session_id = created["id"]
-            else:
-                raise ChatError(502, "OpenCode API のセッション作成応答に id がありません")
-        message = _post_json(
-            f"{base}/session/{session_id}/message",
-            {"parts": [{"type": "text", "text": prefix + text}]},
-            config.opencode_timeout,
-        )
+            session_id = _persistent_session_id(config, source)
+        try:
+            message = _send_chat_message(config, session_id, prefix + text)
+        except HTTPError as exc:
+            if exc.code != 404 or not server_managed:
+                raise
+            # Persistent session vanished (e.g. OpenCode restart): recreate once.
+            session_id = _create_chat_session(config, source)
+            message = _send_chat_message(config, session_id, prefix + text)
     except ChatError:
         raise
     except HTTPError as exc:
@@ -462,6 +581,109 @@ def handle_chat(config: Config, payload: dict[str, Any]) -> dict[str, Any]:
     return {"reply": _extract_reply(message), "session_id": session_id}
 
 
+def chat_history(config: Config, source: str) -> dict[str, Any]:
+    if source not in SOURCE_PREFIXES:
+        raise ChatError(400, f"unsupported source: {source}")
+    sessions = _load_chat_sessions(config.chat_sessions_path)
+    entry = sessions.get(source) or {}
+    session_id = entry.get("session_id")
+    if not isinstance(session_id, str) or not session_id:
+        return {"messages": []}
+    base = config.opencode_base_url.rstrip("/")
+    try:
+        raw = _get_json(
+            f"{base}/session/{session_id}/message{_directory_query(config)}",
+            config.opencode_timeout,
+        )
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {"messages": []}
+    messages: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return {"messages": []}
+    for entry_msg in raw:
+        if not isinstance(entry_msg, dict):
+            continue
+        info = entry_msg.get("info") if isinstance(entry_msg.get("info"), dict) else {}
+        role = info.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        text = _extract_reply(entry_msg)
+        if role == "user":
+            if text.startswith("【文脈注入】"):
+                continue
+            for known_prefix in SOURCE_PREFIXES.values():
+                if text.startswith(known_prefix):
+                    text = text[len(known_prefix):]
+                    break
+        if text.strip():
+            messages.append({"role": role, "text": text})
+    return {"messages": messages}
+
+
+def _load_muse_queue(path: Path) -> list[dict[str, Any]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _save_muse_queue(path: Path, items: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text(
+        json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(tmp_path, path)
+
+
+def muse_queue_add(config: Config, lock: threading.Lock, payload: dict[str, Any]) -> dict[str, Any]:
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise BadRequestError(400, "text is required")
+    item = {
+        "id": uuid.uuid4().hex[:12],
+        "text": text.strip(),
+        "status": "pending",
+        "reply": "",
+        "created_at": iso_now(),
+        "answered_at": None,
+    }
+    with lock:
+        items = _load_muse_queue(config.muse_queue_path)
+        items.append(item)
+        _save_muse_queue(config.muse_queue_path, items)
+    return {"id": item["id"], "status": "pending"}
+
+
+def muse_queue_list(config: Config, pending_only: bool = False) -> dict[str, Any]:
+    items = _load_muse_queue(config.muse_queue_path)
+    if pending_only:
+        items = [item for item in items if item.get("status") == "pending"]
+    return {"items": list(reversed(items))}
+
+
+def muse_queue_reply(config: Config, lock: threading.Lock, payload: dict[str, Any]) -> dict[str, Any]:
+    item_id = payload.get("id")
+    reply = payload.get("reply")
+    if not isinstance(item_id, str) or not item_id:
+        raise BadRequestError(400, "id is required")
+    if not isinstance(reply, str) or not reply.strip():
+        raise BadRequestError(400, "reply is required")
+    with lock:
+        items = _load_muse_queue(config.muse_queue_path)
+        for item in items:
+            if item.get("id") == item_id:
+                item["reply"] = reply
+                item["status"] = "answered"
+                item["answered_at"] = iso_now()
+                _save_muse_queue(config.muse_queue_path, items)
+                return {"ok": True, "id": item_id, "status": "answered"}
+    raise BadRequestError(404, "queue item not found")
+
+
 class UnifiedServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -469,6 +691,7 @@ class UnifiedServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], config: Config) -> None:
         self.config = config
         self.checks_lock = threading.Lock()
+        self.queue_lock = threading.Lock()
         super().__init__(server_address, UnifiedRequestHandler)
 
 
@@ -566,6 +789,19 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/state":
                 self._send_json(200, build_state(self.unified_server.config))
+            elif path == "/api/chat/history":
+                params = parse_qs(urlsplit(self.path).query)
+                source = (params.get("source") or ["unified-pwa"])[0]
+                try:
+                    self._send_json(200, chat_history(self.unified_server.config, source))
+                except ChatError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message})
+            elif path == "/api/muse-queue":
+                self._send_json(200, muse_queue_list(self.unified_server.config))
+            elif path == "/api/muse-queue/pending":
+                self._send_json(
+                    200, muse_queue_list(self.unified_server.config, pending_only=True)
+                )
             elif path.startswith("/api/"):
                 self._send_json(404, {"ok": False, "error": "not found"})
             else:
@@ -595,6 +831,22 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                         body["session_id"] = exc.session_id
                     self._send_json(exc.status, body)
                     return
+                self._send_json(200, result)
+            elif path == "/api/muse-queue":
+                payload = self._read_json_body()
+                result = muse_queue_add(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/muse-queue/reply":
+                payload = self._read_json_body()
+                result = muse_queue_reply(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
                 self._send_json(200, result)
             else:
                 self._send_json(404, {"ok": False, "error": "not found"})

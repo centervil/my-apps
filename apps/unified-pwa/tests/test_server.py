@@ -36,6 +36,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.status_path = self.root / "status.json"
         self.manga_path = self.root / "manga.json"
         self.checks_path = self.root / "checks.json"
+        self.chat_sessions_path = self.root / "chat-sessions.json"
+        self.chat_context_path = self.root / "context.md"
+        self.muse_queue_path = self.root / "muse-queue.json"
         self.write_json(
             self.waiting_path,
             {
@@ -146,6 +149,10 @@ class UnifiedPwaServerTest(unittest.TestCase):
             public_dir=server.DEFAULT_PUBLIC_DIR,
             opencode_base_url="http://opencode.test:3002/",
             opencode_timeout=5.0,
+            chat_sessions_path=self.chat_sessions_path,
+            chat_context_path=self.chat_context_path,
+            chat_directory=str(self.root),
+            muse_queue_path=self.muse_queue_path,
         )
 
     def start_server(self, config: server.Config | None = None):
@@ -319,9 +326,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
         def fake_urlopen(req, timeout=None):
             payload = json.loads(req.data.decode("utf-8")) if req.data else {}
             calls.append((req.full_url, payload))
-            if req.full_url == "http://opencode.test:3002/session":
+            if req.full_url.startswith("http://opencode.test:3002/session?directory="):
                 return FakeResponse({"id": "ses-123"})
-            if req.full_url == "http://opencode.test:3002/session/ses-123/message":
+            if req.full_url.startswith("http://opencode.test:3002/session/ses-123/message?directory="):
                 return FakeResponse(
                     {"parts": [{"type": "text", "text": "こんにちは"}, {"type": "text", "text": "！"}]}
                 )
@@ -338,7 +345,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             self.assertEqual("こんにちは！", body["reply"])
             self.assertEqual("ses-123", body["session_id"])
             self.assertEqual(2, len(calls))
-            self.assertEqual("http://opencode.test:3002/session", calls[0][0])
+            self.assertTrue(calls[0][0].startswith("http://opencode.test:3002/session?directory="))
             message_payload = calls[1][1]
             parts = message_payload["parts"]
             self.assertEqual(1, len(parts))
@@ -364,9 +371,10 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual("了解", result["reply"])
         self.assertEqual("ses-9", result["session_id"])
         self.assertEqual(1, len(calls))
-        self.assertEqual(
-            "http://opencode.test:3002/session/ses-9/message",
-            calls[0][0],
+        self.assertTrue(
+            calls[0][0].startswith(
+                "http://opencode.test:3002/session/ses-9/message?directory="
+            )
         )
         self.assertTrue(
             calls[0][1]["parts"][0]["text"].startswith(server.SOURCE_PREFIXES["watch-assistant"])
@@ -421,6 +429,113 @@ class UnifiedPwaServerTest(unittest.TestCase):
             self.assertEqual(502, status)
             self.assertFalse(body["ok"])
             self.assertIn("error", body)
+        finally:
+            self.stop_server(httpd, thread)
+
+    def test_chat_persistent_session_injects_context_and_reuses(self) -> None:
+        self.chat_context_path.write_text("好み: チェックだけ・非同期", encoding="utf-8")
+        calls: list[tuple[str, dict]] = []
+
+        def fake_urlopen(req, timeout=None):
+            payload = json.loads(req.data.decode("utf-8")) if req.data else {}
+            calls.append((req.full_url, payload))
+            if "/session?" in req.full_url:
+                return FakeResponse({"id": "ses-persist"})
+            return FakeResponse({"parts": [{"type": "text", "text": "了解"}]})
+
+        config = self.make_config()
+        with mock.patch.object(server, "urlopen", side_effect=fake_urlopen):
+            first = server.handle_chat(config, {"source": "unified-pwa", "text": "やあ"})
+            second = server.handle_chat(config, {"source": "unified-pwa", "text": "続き"})
+        self.assertEqual("ses-persist", first["session_id"])
+        self.assertEqual("ses-persist", second["session_id"])
+        # create + context injection + message, then message only (session reused)
+        self.assertEqual(4, len(calls))
+        inject_payload = calls[1][1]
+        self.assertTrue(inject_payload["noReply"])
+        self.assertIn("チェックだけ・非同期", inject_payload["parts"][0]["text"])
+        saved = json.loads(self.chat_sessions_path.read_text(encoding="utf-8"))
+        self.assertEqual("ses-persist", saved["unified-pwa"]["session_id"])
+        self.assertTrue(saved["unified-pwa"]["context_hash"])
+
+        # context change starts a fresh session
+        self.chat_context_path.write_text("好み: 更新された文脈", encoding="utf-8")
+        calls.clear()
+        with mock.patch.object(server, "urlopen", side_effect=fake_urlopen):
+            server.handle_chat(config, {"source": "unified-pwa", "text": "新文脈で"})
+        self.assertIn("/session?", calls[0][0])
+
+    def test_chat_history_strips_context_and_prefix(self) -> None:
+        self.chat_sessions_path.write_text(
+            json.dumps({"unified-pwa": {"session_id": "ses-h", "context_hash": "x"}}),
+            encoding="utf-8",
+        )
+
+        def fake_urlopen(req, timeout=None):
+            return FakeResponse(
+                [
+                    {
+                        "info": {"role": "user"},
+                        "parts": [{"type": "text", "text": "【文脈注入】秘密の前提"}],
+                    },
+                    {
+                        "info": {"role": "user"},
+                        "parts": [
+                            {
+                                "type": "text",
+                                "text": server.SOURCE_PREFIXES["unified-pwa"] + "質問です",
+                            }
+                        ],
+                    },
+                    {
+                        "info": {"role": "assistant"},
+                        "parts": [{"type": "text", "text": "答えです"}],
+                    },
+                ]
+            )
+
+        with mock.patch.object(server, "urlopen", side_effect=fake_urlopen):
+            history = server.chat_history(self.make_config(), "unified-pwa")
+        self.assertEqual(
+            [
+                {"role": "user", "text": "質問です"},
+                {"role": "assistant", "text": "答えです"},
+            ],
+            history["messages"],
+        )
+
+    def test_muse_queue_roundtrip(self) -> None:
+        httpd, thread, base = self.start_server()
+        try:
+            status, body = self.post_json(f"{base}/api/muse-queue", {"text": "Museへの質問"})
+            self.assertEqual(200, status)
+            self.assertEqual("pending", body["status"])
+            item_id = body["id"]
+
+            status, pending = self.get_json(f"{base}/api/muse-queue/pending")
+            self.assertEqual(200, status)
+            self.assertEqual(1, len(pending["items"]))
+            self.assertEqual("Museへの質問", pending["items"][0]["text"])
+
+            status, body = self.post_json(
+                f"{base}/api/muse-queue/reply", {"id": item_id, "reply": "Museの返答"}
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("answered", body["status"])
+
+            status, listing = self.get_json(f"{base}/api/muse-queue")
+            self.assertEqual("answered", listing["items"][0]["status"])
+            self.assertEqual("Museの返答", listing["items"][0]["reply"])
+
+            status, pending = self.get_json(f"{base}/api/muse-queue/pending")
+            self.assertEqual(0, len(pending["items"]))
+
+            status, _ = self.post_json(f"{base}/api/muse-queue", {"text": ""})
+            self.assertEqual(400, status)
+            status, _ = self.post_json(
+                f"{base}/api/muse-queue/reply", {"id": "nope", "reply": "x"}
+            )
+            self.assertEqual(404, status)
         finally:
             self.stop_server(httpd, thread)
 
