@@ -1,0 +1,33 @@
+name: Unified PWA
+
+on:
+  pull_request:
+    paths:
+      - "apps/unified-pwa/**"
+      - ".github/workflows/unified-pwa.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/unified-pwa/**"
+      - ".github/workflows/unified-pwa.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unified-pwa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test unified PWA server
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run unittest
+        working-directory: apps/unified-pwa
+        run: python3 -m unittest discover -s tests -v

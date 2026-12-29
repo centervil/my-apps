@@ -1,0 +1,19 @@
+{
+  "name": "統合アプリ",
+  "short_name": "統合",
+  "description": "タスク・マンガ・判断・運用状況とエージェント会話を統合したPWA",
+  "lang": "ja",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fdfbff",
+  "theme_color": "#0b57d0",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

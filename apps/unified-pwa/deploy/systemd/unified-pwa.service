@@ -1,0 +1,15 @@
+[Unit]
+Description=Unified PWA (my-apps Issue #276)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/my-apps/apps/unified-pwa
+EnvironmentFile=%h/.config/unified-pwa/env
+ExecStart=/usr/bin/env python3 %h/workspace/my-apps/apps/unified-pwa/server.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

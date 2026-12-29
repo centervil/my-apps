@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "id": "giant-killing",
+      "title": "GIANT KILLING",
+      "url": "https://pocket.shonenmagazine.com/",
+      "note": "マガポケで連載中。最新話と無料話の入口。"
+    },
+    {
+      "id": "initial-d",
+      "title": "頭文字D",
+      "url": "https://pocket.shonenmagazine.com/",
+      "note": "マガポケで新装版が読める。入口はマガポケ。"
+    },
+    {
+      "id": "jump-plus",
+      "title": "ジャンプ＋ 今日の更新",
+      "url": "https://shonenjumpplus.com/",
+      "note": "ジャンプ＋の更新・無料話の入口。"
+    },
+    {
+      "id": "sunday-webry",
+      "title": "サンデーうぇぶり",
+      "url": "https://www.sunday-webry.com/",
+      "note": "サンデーうぇぶりの更新・無料話の入口。"
+    }
+  ]
+}
