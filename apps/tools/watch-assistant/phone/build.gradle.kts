@@ -1,0 +1,38 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "io.github.centervil.watchassistant.phone"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "io.github.centervil.watchassistant"
+        minSdk = 30
+        targetSdk = 34
+        versionCode = System.getenv("WA_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("WA_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation(project(":core"))
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.google.android.gms:play-services-wearable:18.1.0")
+}
