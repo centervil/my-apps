@@ -128,6 +128,48 @@ WATCH_ASSISTANT_TOKEN="<共有トークン>" python3 echo_server.py --host 0.0.0
 - 「タイマー」だけ等の不完全な発話はローカルでエラー案内します。
 - タイマーは `AlarmClock.ACTION_SET_TIMER`（`EXTRA_SKIP_UI=true`）を時計アプリへ渡します。
   受け手がない／拒否された場合はアプリ内フォールバック（`AlarmManager`＋通知＋振動）になります。
+- 音声認識はデフォルトの暗黙解決ではなく、自アプリの `RecognitionService` スタブを除いて選んだ
+  明示コンポーネントを使います（アシスタントロール付与後に自スタブがデフォルト化しても自己ループしないため）。
+  選定結果はログの `listen_start.recognizer` / `recognizerReason` に出ます。自スタブ以外の認識サービスが
+  無い端末では「音声認識を利用できません」と表示します。
+- 画面は丸型ベゼル内に収まるよう、丸型インセットと system bar / display cutout を padding に反映します。
+
+## デバッグ用の発話テキスト注入（debug ビルドのみ）
+
+debug ビルドでは、音声認識を介さずに intent extra で発話テキストを注入できます。エミュレータで
+タイマー定型→`TimerLauncher`、バックエンド送信、返答表示の経路を確認する用途です。
+マイク権限や `SpeechRecognizer` は通りません。
+
+```bash
+adb shell am start -S \
+  -n io.github.centervil.watchassistant/io.github.centervil.watchassistant.wear.MainActivity \
+  --es io.github.centervil.watchassistant.DEBUG_UTTERANCE "3分タイマー"
+# 例: バックエンド送信経路
+adb shell am start -S \
+  -n io.github.centervil.watchassistant/io.github.centervil.watchassistant.wear.MainActivity \
+  --es io.github.centervil.watchassistant.DEBUG_UTTERANCE "こんにちは"
+```
+
+- ログでは `debug_inject` イベントが出て、`route` / `timer_set` / `alarm_set` / `backend_send` /
+  `backend_response` / `backend_error` / `backend_timeout` / `response_spoken` に `input=debug_inject` が付きます
+  （`text` は「発話テキストを保存」がオフなら保存されません）。
+- **release 分離**: `wear/src/debug` と `wear/src/release` の variant source set で `DebugUtterance` を分離しています。
+  release 側は常に `false` を返す no-op で、extra 名・注入処理・ログ文字列を含みません（`BuildConfig.DEBUG` の
+  実行時分岐ではなく、release の DEX にコード自体を入れない方式）。release APK での確認方法:
+  ```bash
+  cd apps/tools/watch-assistant
+  gradle :wear:assembleRelease
+  python3 - <<'PY'
+  import zipfile
+  apk = 'wear/build/outputs/apk/release/wear-release-unsigned.apk'
+  needles = (b'DEBUG_UTTERANCE', b'debug_inject')
+  with zipfile.ZipFile(apk) as z:
+      dex = b''.join(z.read(n) for n in z.namelist() if n.endswith('.dex'))
+  assert not any(n in dex for n in needles), 'debug injection marker found'
+  print('release APK has no debug injection marker')
+  PY
+  ```
+  CI の build ジョブ（PR/main）と release ジョブ（タグ）でも同じ DEX 文字列検査を行い、マーカーが含まれていれば失敗します。
 
 ## スマホ側の注意（Tailscale オフ時）
 
@@ -183,10 +225,18 @@ debug APK を Actions の artifact（14日保存）として保存します。
 - ウォッチの「ログ」ボタンから直近200行を表示・共有できます。
 - 計測イベント:
   - `app_start` → `listen_start` / `listen_ready`: 起動〜聞き取り開始
+    - `listen_start.latencyMs` は**権限ダイアログ待ちを含む**起動からの総時間です。`permissionWaitMs` と
+      `includesPermissionWait` が付きます（`measure=launch_to_listen_start`）。
+  - `listen_start_after_permission.latencyMs`: 権限確定後〜聞き取り開始（**権限待ち除外**）。
+    遅延比較にはこちら（または `permissionWaitMs=0` の `listen_start`）を使ってください
+    （`measure=permission_ready_to_listen_start`）。
   - `speech_end` → `speech_end_to_result`（`speech_result` 時）: 発話終了〜認識確定
   - `route` → `timer_set` / `alarm_set`（`latencyMs`）: 認識確定〜実行完了
   - `backend_send` → `backend_response`（`latencyMs`、`backendLatencyMs`）/ `backend_error` / `backend_timeout`: 往復
+  - 各ログの `input` は通常発話が `speech`、debug 注入が `debug_inject` です。`listen_start.recognizer` に
+    選択した音声認識サービス、`recognizerReason` に選択理由（`default` / `fallback` / `only_self` / `none`）が入ります。
 - 発話テキストは既定ではログに保存しません。ログ画面の「発話テキストを保存」をオンにした場合のみ保存されます。
+  ログ画面は丸型インセットを適用しているため、チェックボックスやボタンがベゼルに切れません。
   共有前に内容を確認してください。
 
 ## トラブルシュート
@@ -197,7 +247,8 @@ debug APK を Actions の artifact（14日保存）として保存します。
 | `UNREACHABLE` / タイムアウト | スマホの Tailscale がオンか、バックエンドが待受しているか、URL のホスト・ポートが正しいか |
 | `UNAUTHORIZED` | phone の API トークンとバックエンドの `WATCH_ASSISTANT_TOKEN` が一致しているか |
 | 「スマホと接続されていません」 | ウォッチとスマホの Bluetooth 接続、両アプリが同一署名・同一 applicationId でインストールされているか |
-| 「音声認識を利用できません」 | ウォッチに音声認識サービスがあるか（Wear OS の言語設定・オフライン音声認識） |
+| 「音声認識を利用できません」 | ウォッチに自アプリ以外の音声認識サービスがあるか（Wear OS の言語設定・オフライン音声認識）。ログの `speech_unavailable.reason`（`only_self` なら自スタブのみ）と `listen_start.recognizer` を確認 |
+| 音声認識が即 `ERROR_SPEECH_TIMEOUT` になる | `listen_start.recognizer` が自アプリの `WatchAssistantRecognitionService` を指していないか確認（通常は自スタブを除外して明示選択する） |
 | タイマーが鳴らない（フォールバック時） | 通知権限、`alarmManager.canScheduleExactAlarms()` の状態（不正確アラームは遅延し得る） |
 | 更新ボタンが出ない | アプリの versionName より新しいタグか、24時間経過しているか、Release が draft/prerelease でないか、アセット名に `wear` と `.apk` が含まれるか |
 | 更新のインストール画面が出ない | ウォッチで「不明なアプリのインストール」を許可したか、ダウンロードログ（`update_install`）を確認 |
@@ -210,6 +261,7 @@ debug APK を Actions の artifact（14日保存）として保存します。
   それまで CI は未署名 release APK とデバッグ署名 APK のみを配布し、更新適用は未検証・未保証。
 - echo 以外のバックエンド（Muse 受け口、文脈共有 LLM）は未接続。実測後に選定する。
 - スマホ Tailscale オフ時のキューイング／フォールバックは未実装（即時エラー通知のみ）。
-- タイル表示時の更新確認は未実装（MainActivity 起動時のみ）。
-- Wear OS 実機での挙動（Samsung 時計アプリの `EXTRA_SKIP_UI`、長押しアシスタント候補、更新インストール）は
-  未検証。Issue #274 に実機結果を記録する。
+- タイル表示時の更新確認は未実装（MainActivity 起動時のみ）。タイルのプレビュー metadata
+  （`androidx.wear.tiles.PREVIEW`）は追加済み。
+- Wear OS 実機での挙動（Samsung 時計アプリの `EXTRA_SKIP_UI`、長押しアシスタント候補、実音声認識/TTS、
+  Data Layer 往復、更新インストール）は未検証。Issue #274 に実機結果を記録する。

@@ -2,6 +2,7 @@ package io.github.centervil.watchassistant.wear
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -25,18 +26,22 @@ import io.github.centervil.watchassistant.core.AssistantProtocol
 import io.github.centervil.watchassistant.core.AssistantRequest
 import io.github.centervil.watchassistant.core.CommandRouter
 import io.github.centervil.watchassistant.core.ErrorCodes
+import io.github.centervil.watchassistant.core.ListenLatencyMetrics
 import io.github.centervil.watchassistant.core.ReplyTextFormatter
 import io.github.centervil.watchassistant.core.RouteDecision
 import io.github.centervil.watchassistant.core.TransportResult
+import io.github.centervil.watchassistant.wear.debug.DebugUtterance
 import io.github.centervil.watchassistant.wear.logging.EventLogger
 import io.github.centervil.watchassistant.wear.logging.WearSettings
 import io.github.centervil.watchassistant.wear.messaging.WearDataLayerTransport
+import io.github.centervil.watchassistant.wear.recognition.RecognitionServiceResolver
 import io.github.centervil.watchassistant.wear.speech.AssistantSpeaker
 import io.github.centervil.watchassistant.wear.timer.TimerLaunchResult
 import io.github.centervil.watchassistant.wear.timer.TimerLauncher
 import io.github.centervil.watchassistant.wear.update.AvailableUpdate
 import io.github.centervil.watchassistant.wear.update.UpdateManager
 import io.github.centervil.watchassistant.wear.util.Haptics
+import io.github.centervil.watchassistant.wear.util.RoundInsetLinearLayout
 import java.util.UUID
 
 class MainActivity : Activity() {
@@ -55,11 +60,14 @@ class MainActivity : Activity() {
     private lateinit var logsButton: Button
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var recognizerComponent: String? = null
     private var listeningActive = false
     private var launchStartedAt = 0L
+    private var permissionReadyAt = 0L
     private var listeningStartRequestedAt = 0L
     private var speechEndedAt: Long? = null
     private var recognizedAt = 0L
+    private var activeInputSource = "speech"
     private var pendingRequestId: String? = null
     private var pendingTimeout: Runnable? = null
     private var pendingUpdate: AvailableUpdate? = null
@@ -86,6 +94,10 @@ class MainActivity : Activity() {
             updateButton.visibility = View.VISIBLE
             updateManager.notifyUpdateAvailable(update)
         }
+        val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
+            handleInjectedUtterance(text, inputSource)
+        }
+        if (injected) return
         ensurePermissionThenStart()
     }
 
@@ -100,6 +112,10 @@ class MainActivity : Activity() {
             AssistantEvents.APP_START,
             meta = mapOf("source" to source, "relaunch" to "true"),
         )
+        val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
+            handleInjectedUtterance(text, inputSource)
+        }
+        if (injected) return
         ensurePermissionThenStart()
     }
 
@@ -121,6 +137,7 @@ class MainActivity : Activity() {
         when (requestCode) {
             REQUEST_RECORD_AUDIO -> {
                 if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    permissionReadyAt = SystemClock.elapsedRealtime()
                     startListening()
                 } else {
                     statusView.text = "マイク権限が拒否されました"
@@ -145,9 +162,8 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        val root = RoundInsetLinearLayout(this, dp(12)).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
             setBackgroundColor(Color.BLACK)
         }
         statusView = TextView(this).apply {
@@ -239,21 +255,35 @@ class MainActivity : Activity() {
     private fun ensurePermissionThenStart() {
         retryButton.visibility = View.GONE
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            permissionReadyAt = 0L
             statusView.text = "マイク権限が必要です"
             responseView.text = "音声認識のためにマイク権限を許可してください"
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
             return
         }
+        permissionReadyAt = launchStartedAt
         startListening()
     }
 
     private fun onRetryClicked() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            permissionReadyAt = SystemClock.elapsedRealtime()
             startListening()
         } else {
             openAppSettings()
         }
     }
+
+    private fun handleInjectedUtterance(text: String, inputSource: String) {
+        listeningActive = false
+        cancelPendingBackend()
+        retryButton.visibility = View.GONE
+        partialView.text = ""
+        responseView.text = ""
+        beginRouting(text, inputSource, logSpeechResult = false)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun openAppSettings() {
         try {
@@ -284,26 +314,58 @@ class MainActivity : Activity() {
         statusView.text = "聞き取り中…"
         speechEndedAt = null
         recognizedAt = 0L
+        activeInputSource = "speech"
         cancelPendingBackend()
 
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+        val selection = RecognitionServiceResolver.resolve(this)
+        val componentName = selection.component?.let { ComponentName.unflattenFromString(it) }
+        if (componentName == null) {
             statusView.text = "音声認識を利用できません"
             responseView.text = "端末の音声認識サービスが見つかりませんでした"
             retryButton.text = "再試行"
             retryButton.visibility = View.VISIBLE
-            logger.log(AssistantEvents.SPEECH_UNAVAILABLE, meta = mapOf("reason" to "not_available"))
+            logger.log(
+                AssistantEvents.SPEECH_UNAVAILABLE,
+                meta = mapOf("reason" to selection.reason),
+            )
             return
         }
+        if (speechRecognizer != null && recognizerComponent != selection.component) {
+            resetRecognizer()
+        }
         if (speechRecognizer == null) {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).also {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this, componentName).also {
                 it.setRecognitionListener(recognitionListener)
             }
+            recognizerComponent = selection.component
         }
         listeningActive = true
         listeningStartRequestedAt = SystemClock.elapsedRealtime()
+        val readyAt = if (permissionReadyAt > 0L) permissionReadyAt else launchStartedAt
+        val latency = ListenLatencyMetrics.listenStart(
+            now = listeningStartRequestedAt,
+            launchStartedAt = launchStartedAt,
+            permissionReadyAt = readyAt,
+        )
         logger.log(
             AssistantEvents.LISTEN_START,
-            latencyMs = (listeningStartRequestedAt - launchStartedAt).coerceAtLeast(0),
+            latencyMs = latency.totalMs,
+            meta = mapOf(
+                "measure" to "launch_to_listen_start",
+                "includesPermissionWait" to (latency.permissionWaitMs > 0L).toString(),
+                "permissionWaitMs" to latency.permissionWaitMs.toString(),
+                "recognizer" to (selection.component ?: "none"),
+                "recognizerReason" to selection.reason,
+            ),
+        )
+        logger.log(
+            AssistantEvents.LISTEN_START_AFTER_PERMISSION,
+            latencyMs = latency.excludingPermissionMs,
+            meta = mapOf(
+                "measure" to "permission_ready_to_listen_start",
+                "recognizer" to (selection.component ?: "none"),
+                "recognizerReason" to selection.reason,
+            ),
         )
         val recognizeIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -326,6 +388,7 @@ class MainActivity : Activity() {
         } catch (_: Throwable) {
         }
         speechRecognizer = null
+        recognizerComponent = null
     }
 
     private fun onSpeechFailure(reason: String, detail: String) {
@@ -430,14 +493,7 @@ class MainActivity : Activity() {
                 onSpeechFailure("empty_result", "empty")
                 return
             }
-            recognizedAt = now
-            statusView.text = "認識しました"
-            partialView.text = text
-            logger.log(
-                AssistantEvents.SPEECH_RESULT,
-                meta = mapOf("text" to text, "length" to text.length.toString()),
-            )
-            routeRecognizedText(text)
+            beginRouting(text, "speech", logSpeechResult = true)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -455,7 +511,25 @@ class MainActivity : Activity() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    private fun routeRecognizedText(text: String) {
+    private fun beginRouting(text: String, inputSource: String, logSpeechResult: Boolean) {
+        recognizedAt = SystemClock.elapsedRealtime()
+        activeInputSource = inputSource
+        statusView.text = "認識しました"
+        partialView.text = text
+        if (logSpeechResult) {
+            logger.log(
+                AssistantEvents.SPEECH_RESULT,
+                meta = mapOf(
+                    "text" to text,
+                    "length" to text.length.toString(),
+                    "input" to inputSource,
+                ),
+            )
+        }
+        routeRecognizedText(text, inputSource)
+    }
+
+    private fun routeRecognizedText(text: String, inputSource: String) {
         val decision = CommandRouter.route(text)
         val routeName = when (decision) {
             is RouteDecision.SetTimer -> "timer"
@@ -466,7 +540,7 @@ class MainActivity : Activity() {
         }
         logger.log(
             AssistantEvents.ROUTE,
-            meta = mapOf("route" to routeName, "text" to text),
+            meta = mapOf("route" to routeName, "text" to text, "input" to inputSource),
         )
         when (decision) {
             is RouteDecision.SetTimer -> handleTimer(decision)
@@ -492,6 +566,7 @@ class MainActivity : Activity() {
                     meta = mapOf(
                         "seconds" to decision.durationSeconds.toString(),
                         "mode" to "system",
+                        "input" to activeInputSource,
                     ),
                 )
                 finishWithReply(decision.confirmation)
@@ -503,6 +578,7 @@ class MainActivity : Activity() {
                     meta = mapOf(
                         "seconds" to decision.durationSeconds.toString(),
                         "mode" to "fallback",
+                        "input" to activeInputSource,
                     ),
                 )
                 statusView.text = "内蔵タイマーで開始しました"
@@ -527,6 +603,7 @@ class MainActivity : Activity() {
                 meta = mapOf(
                     "hour" to decision.hour.toString(),
                     "minute" to decision.minute.toString(),
+                    "input" to activeInputSource,
                 ),
             )
             finishWithReply(decision.confirmation)
@@ -534,7 +611,7 @@ class MainActivity : Activity() {
             logger.log(
                 AssistantEvents.ALARM_SET,
                 latencyMs = latency,
-                meta = mapOf("result" to "failed"),
+                meta = mapOf("result" to "failed", "input" to activeInputSource),
             )
             finishWithReply("アラームを設定できませんでした", statusText = "エラー")
         }
@@ -542,13 +619,14 @@ class MainActivity : Activity() {
 
     private fun sendToBackend(text: String) {
         val id = UUID.randomUUID().toString()
+        val inputSource = activeInputSource
         pendingRequestId = id
         statusView.text = "スマホへ送信中…"
         retryButton.visibility = View.GONE
         val sentAt = SystemClock.elapsedRealtime()
         logger.log(
             AssistantEvents.BACKEND_SEND,
-            meta = mapOf("requestId" to id, "text" to text),
+            meta = mapOf("requestId" to id, "text" to text, "input" to inputSource),
         )
         val timeoutRunnable = Runnable {
             if (pendingRequestId == id) {
@@ -559,7 +637,7 @@ class MainActivity : Activity() {
                 logger.log(
                     AssistantEvents.BACKEND_TIMEOUT,
                     latencyMs = elapsed,
-                    meta = mapOf("requestId" to id),
+                    meta = mapOf("requestId" to id, "input" to inputSource),
                 )
                 finishWithReply(
                     message = "タイムアウトしました。スマホまたはバックエンドから応答がありません",
@@ -591,6 +669,7 @@ class MainActivity : Activity() {
                                 latencyMs = roundTripMs,
                                 meta = buildMap {
                                     put("requestId", id)
+                                    put("input", inputSource)
                                     put(
                                         "backendLatencyMs",
                                         (response.backendLatencyMillis ?: -1).toString(),
@@ -608,6 +687,7 @@ class MainActivity : Activity() {
                                 latencyMs = roundTripMs,
                                 meta = mapOf(
                                     "requestId" to id,
+                                    "input" to inputSource,
                                     "code" to code,
                                     "error" to message,
                                 ),
@@ -621,6 +701,7 @@ class MainActivity : Activity() {
                             latencyMs = roundTripMs,
                             meta = mapOf(
                                 "requestId" to id,
+                                "input" to inputSource,
                                 "code" to result.errorCode,
                                 "error" to result.message,
                             ),
@@ -647,7 +728,10 @@ class MainActivity : Activity() {
         responseView.text = message
         speaker.speak(message)
         Haptics.vibrate(this)
-        logger.log(AssistantEvents.RESPONSE_SPOKEN)
+        logger.log(
+            AssistantEvents.RESPONSE_SPOKEN,
+            meta = mapOf("input" to activeInputSource),
+        )
         retryButton.text = "もう一度"
         retryButton.visibility = View.VISIBLE
     }

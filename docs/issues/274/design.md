@@ -63,7 +63,11 @@ apps/tools/watch-assistant/
 ### wear（Wear OS アプリ）
 - `MainActivity`: 起動・`onNewIntent`（`ACTION_ASSIST` / `VOICE_COMMAND` / タイル・コンプリからの `START_LISTENING`）で即聞き取り開始。`RECORD_AUDIO` 権限フロー、部分結果表示、認識確定後のルーティング、TTS（ja-JP）＋振動、遅延ログ、更新ボタン、ログ画面遷移。
   - バックエンド待ちは20秒でタイムアウトし、`TransportResult.Failure` / エラー応答は日本語で画面・音声に表示。
-- `assist/VoiceServices.kt`: `WatchAssistantVoiceInteractionService`、`WatchAssistantSessionService`（セッション開始時に MainActivity を起動して即 hide）、`WatchAssistantRecognitionService`（スタブ。`BIND_RECOGNITION_SERVICE` は公開 SDK に存在しないため permission 指定なし）。
+  - `SpeechRecognizer` はデフォルト引数ではなく、`recognition/RecognitionServiceResolver` が自パッケージのスタブを除いて選んだ明示コンポーネントで生成する（8.2 参照）。
+  - debug ビルドのみ `wear/debug/DebugUtterance` 経由の intent extra 発話注入を受け付ける（release は no-op。8.3 参照）。
+- `assist/VoiceServices.kt`: `WatchAssistantVoiceInteractionService`、`WatchAssistantSessionService`（セッション開始時に MainActivity を起動して即 hide）、`WatchAssistantRecognitionService`（アシスタントロール資格に必要な宣言用スタブ。`BIND_RECOGNITION_SERVICE` は公開 SDK に存在しないため permission 指定なし。8.2 参照）。
+- `recognition/RecognitionServiceResolver`: 利用可能な `RecognitionService` と `Settings.Secure` のデフォルト認識サービスから、自スタブを避けた明示コンポーネントを解決する。
+- `util/RoundInsets.kt`: 丸型画面の安全正方形インセットと systemBars/displayCutout を各画面ルートの padding に適用する。
 - `timer/TimerLauncher`: `AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM` の発行とフォールバック。
 - `timer/FallbackTimerReceiver`: 通知＋振動でタイマー完了を通知。
 - `messaging/WearDataLayerTransport` + `ResponseDispatcher`: 接続ノード選択（nearby 優先）、リクエスト送信、レスポンス待ち合わせ、キャンセル。
@@ -86,8 +90,8 @@ apps/tools/watch-assistant/
 
 ## 4. データフローとタイムアウト
 
-1. 起動: `launchStartedAt` 記録 → 権限確認 → 聞き取り開始。`app_start`（source 付き）、`listen_start`（起動からの遅延）、`listen_ready` を記録。
-2. 発話終了 `speech_end` と認識確定 `speech_result` を記録し、`speech_end_to_result` を計算。
+1. 起動: `launchStartedAt` 記録 → 権限確認 → 聞き取り開始。`app_start`（source 付き）、`listen_start`（起動からの遅延。権限ダイアログ待ちを含む）、`listen_start_after_permission`（権限確定後からの遅延。権限待ち除外）、`listen_ready` を記録（8.5 参照）。
+2. 発話終了 `speech_end` と認識確定 `speech_result`（`input=speech`）を記録し、`speech_end_to_result` を計算。debug 注入時は `debug_inject` → `route` 以降に `input=debug_inject` を付与する。
 3. ローカル実行: `route` → `timer_set`（認識確定からの遅延、mode=system/fallback）または `alarm_set`。フォールバックは `timer_fallback`（exact/inexact）。
 4. バックエンド: `backend_send`（requestId, テキストは既定でマスク）→ ウォッチ20秒タイマー。応答で `backend_response`（往復遅延と `backendLatencyMs`）、失敗で `backend_error`、タイムアウトで `backend_timeout`。
 5. 応答読み上げ後 `response_spoken`。
@@ -156,11 +160,81 @@ apps/tools/watch-assistant/
 ## 7. テスト戦略
 
 - core: JVM 単体テスト（`CoreLogicTest.kt`）。時間解析、ルーティング、整形、更新判定、URL 正規化。
+- core: エミュレータ検証修正用の単体テスト（`EmulatorFixTest.kt`）。認識サービスの自スタブ除外・フォールバック・only_self/none、`listen_start` の権限待ち分離、丸型インセット計算。
 - backend: Python `unittest`（`echo_server.py` の正常系、トークン認証、不正 JSON、欠損フィールド、404、413）。
 - Android ロジックは純粋部分を core に寄せてテストし、残りはコンパイル検証＋CI の `assembleDebug` / `assembleRelease` で検証する。`scripts/sign-release.sh` は `bash -n`、引数不足・keystore 不在時のエラー動作、モックツールによる処理順・パスワード非露出をローカルで検証する。実機固有の挙動（音声認識、Samsung 時計アプリ、長押し起動、更新インストール、Tailscale 経由）は Muse / 本人が確認する。
+- debug 注入入口の release 分離は、variant source set の分離に加え、release APK の DEX に `DEBUG_UTTERANCE` / `debug_inject` の文字列が含まれないことをローカル手順と CI の build ジョブ（PR/main）および release ジョブ（タグ）で確認する（8.3 参照）。
 - ローカル検証として、Android SDK の `android.jar`（API 34）と各依存クラスに対して kotlinc 2.0.21 で wear / phone の全ソースがコンパイルできることを確認済み。Gradle の Android ビルド本体は CI で実行する。
 
-## 8. 既知の制約・次段階への申し送り
+## 8. エミュレータ検証で見つかった不具合の修正（2026-12-29）
+
+対象: Issue #274 のエミュレータ検証結果コメント（8188965352）の項目1〜5。
+実機必須の確認項目は残るが、以下を実装・テストした。
+
+### 8.1 丸型画面のベゼル欠け
+
+- `core.RoundScreenInsets.insetPx` / `resolvePadding`: 丸型画面では短辺に `BoxInsetLayout` 相当の係数 `0.146467` を掛けて切り上げた px を安全インセットとする（454px なら 67px）。`resolvePadding` で基底 padding、丸型インセット、`systemBars() or displayCutout()` の最大値を算出する。
+- `wear.util.RoundInsetLinearLayout`（および `applyRoundInsets`）: `MainActivity` と `LogsActivity` のルートビューに採用し、初期化時・`onMeasure` 時・`onApplyWindowInsets` 時に `resolvePadding` を適用する。通常の `addOnLayoutChangeListener` のみでは `ScrollView` + `MATCH_PARENT` 等の初回計測でインセット適用前の幅で子要素が計測される可能性があるため、`onMeasure` 時点で確実に安全正方形インセットを確定させる。
+- ログ画面（`LogsActivity`）の追加対策:
+  - タイトル「ログ」、チェックボックス「発話テキストを保存」、スクロール領域、`更新 / 共有 / 閉じる` のボタン行をすべて `RoundInsetLinearLayout` 内に配置。
+  - チェックボックスは `minWidth/minHeight = 0`・`padding = 0` で左端切れを防止。
+  - ログ本文 `TextView` は `FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)`、`setHorizontallyScrolling(false)`、`BREAK_STRATEGY_SIMPLE`、`9.5sp` でインセット幅内に折り返して表示（横スクロール不要）。
+  - 下部ボタン行の3ボタン（更新/共有/閉じる）は `weight = 1f` の等幅配置とし、マテリアル標準ボタンの最小幅/最小高さ・広めの内部インセットによるはみ出しを避けるため `minWidth/minHeight = 0`、角丸 `GradientDrawable` 背景、`AutoSize`（8〜11sp）を設定した。
+
+### 8.2 自前 RecognitionService スタブの自己ループ risk
+
+- 前提（Android の要件）: `VoiceInteractionServiceInfo` は metadata の `sessionService` と `recognitionService` が無いと parse error になり、`VoiceInteractionManagerService` も `getRecognitionService() == null` の VIA をアシスタントとして採用しない。したがって `ROLE_ASSISTANT` の資格を満たすには、自パッケージの `WatchAssistantRecognitionService` と `voice_interaction_service.xml` の `recognitionService` 指定を残す必要がある（スタブ廃止は不可）。
+- 採用方式: `SpeechRecognizer.createSpeechRecognizer(context)`（暗黙のデフォルト）をやめ、`RecognitionServiceResolver` + `core.RecognitionServiceSelector` で明示コンポーネントを選ぶ。
+  1. `Settings.Secure` の `voice_recognition_service` を `ComponentName` 形式に正規化し、自パッケージ以外ならそれを優先する。
+  2. デフォルトが自パッケージ（ロール付与後に起き得る）または未設定の場合、`PackageManager.queryIntentServices(RecognitionService.SERVICE_INTERFACE)` の候補から自パッケージのサービスを除外し、`flattenToString` の昇順で最初の非自サービスを明示指定する。
+  3. 非自サービスが1つも無い場合は `SpeechRecognizer` を生成せず、`speech_unavailable`（`reason=only_self` または `none`）を表示して自己ループを避ける。
+- 選定結果は `listen_start` / `listen_start_after_permission` の `recognizer` と `recognizerReason` に記録する。
+- 代替案比較:
+  - **Google の認識サービスを固定 component 指定**: 端末・地域・OS 版で component 名が異なり、未搭載・無効化時に復旧できない。動的選択で同じ目的を達成できるため不採用。
+  - **自スタブと recognitionService metadata を削除**: `VoiceInteractionServiceInfo` の parse error / VIA 不採用により ASSISTANT ロール資格を満たさないため不採用。
+  - **システムのデフォルト認識設定を書き換えて自スタブを外す**: 他アプリの設定変更権限と副作用があり、ロール付与時のシステム挙動にも依存するため不採用。
+- 実機ではロール付与前後で `listen_start.recognizer` が自パッケージ外を指し、実音声認識が継続することを確認する（未検証・実機必須）。
+
+### 8.3 debug 限定の発話テキスト注入入口
+
+- debug ビルドのみ、`MainActivity` が intent extra `io.github.centervil.watchassistant.DEBUG_UTTERANCE` を受け付ける。空文字は無視して通常フローへ戻る。
+  ```bash
+  adb shell am start -S -n io.github.centervil.watchassistant/io.github.centervil.watchassistant.wear.MainActivity \
+    --es io.github.centervil.watchassistant.DEBUG_UTTERANCE "3分タイマー"
+  ```
+- 経路: `debug_inject` ログ（`text` は発話保存設定がオフならマスク、`length` と `input=debug_inject` は常時）→ `beginRouting` → `routeRecognizedText`（`route.input=debug_inject`）→ `TimerLauncher` / `WearDataLayerTransport` → 返答表示。`timer_set` / `alarm_set` / `backend_send` / `backend_response` / `backend_error` / `backend_timeout` / `response_spoken` にも `input=debug_inject` を付与し、注入経路であることをログで判別できる。権限ダイアログと `SpeechRecognizer` を通らないため、エミュレータでタイマー定型・バックエンド送信・返答表示を通し検証できる。
+- release 分離: Gradle の variant source set で同名 `wear.debug.DebugUtterance` を分離する（`BuildConfig.DEBUG` の実行時分岐ではなく、release の DEX に注入コード自体を入れない方式）。
+  - `wear/src/debug/java/.../DebugUtterance.kt`: extra 読み取り、`debug_inject` ログ、コールバック呼び出し。
+  - `wear/src/release/java/.../DebugUtterance.kt`: 常に `false` を返す no-op。extra 名・ログ文字列・ハンドラを含まない。
+  - `MainActivity` 共通コードは `DebugUtterance.injectIfPresent(...)` を呼ぶのみ。
+- release APK での確認方法:
+  ```bash
+  cd apps/tools/watch-assistant
+  gradle :wear:assembleRelease
+  python3 - <<'PY'
+  import zipfile
+  apk = 'wear/build/outputs/apk/release/wear-release-unsigned.apk'
+  needles = (b'DEBUG_UTTERANCE', b'debug_inject')
+  with zipfile.ZipFile(apk) as z:
+      dex = b''.join(z.read(n) for n in z.namelist() if n.endswith('.dex'))
+  assert not any(n in dex for n in needles), 'debug injection marker found'
+  print('release APK has no debug injection marker')
+  PY
+  ```
+  CI の build ジョブ（PR/main）と release ジョブ（タグ）でも同じ DEX 文字列検査を実行し、マーカーがあれば失敗させる。ローカルでは debug/release のコンパイルクラスを比較し、release 側に `DEBUG_UTTERANCE` / `debug_inject` が含まれないことを確認済み。
+
+### 8.4 タイルプレビュー metadata
+
+- `WatchAssistantTileService` に `<meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/tile_preview" />` を追加し、`tile_preview.xml`（黒背景＋マイクの vector drawable）を用意した。`Tile component has no preview metadata key` 警告を解消する。
+
+### 8.5 listen_start.latencyMs の権限ダイアログ待ち
+
+- 計測定義を2つに分離し、`core.ListenLatencyMetrics` に集約した（JUnit で検証）。
+  - `listen_start.latencyMs`: 起動〜聞き取り開始の総時間（権限ダイアログ待ちを含む。従来互換）。`measure=launch_to_listen_start`、`includesPermissionWait`、`permissionWaitMs` を付与。
+  - `listen_start_after_permission.latencyMs`: 権限確定（許可済みなら起動時刻、ダイアログ許可なら許可時刻、設定画面からの再試行なら再試行時刻）〜聞き取り開始。権限待ちを除外した比較用の値。`measure=permission_ready_to_listen_start` を付与。
+- 遅延比較には `listen_start_after_permission.latencyMs`（または `listen_start.latencyMs` の `permissionWaitMs=0` のケース）を使う旨を README に明記した。
+
+## 9. 既知の制約・次段階への申し送り
 - スマホの Tailscale オフ時はタイムアウト／接続失敗を即座に音声で通知する（キューイングなし）。
 - バックエンドは echo のみ。Muse 受け口・文脈共有 LLM は実測後に選定。
 - フォールバックタイマーは正確なアラーム権限がない場合 inexact になり、Doze 中は遅延し得る。通知は Android 13+ の `POST_NOTIFICATIONS` 許可が必要。
