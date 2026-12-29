@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically update unified PWA
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=60
+Unit=unified-pwa-update.service
+
+[Install]
+WantedBy=timers.target
