@@ -101,12 +101,6 @@ class MainActivity : Activity() {
         if (injected) return
         ensurePermissionThenStart()
     }
-        val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
-            handleInjectedUtterance(text, inputSource)
-        }
-        if (injected) return
-        ensurePermissionThenStart()
-    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

@@ -75,3 +75,17 @@ class PhoneAssistantListenerService : WearableListenerService() {
     }
 
     private fun handleRequest(id: String, text: String): BackendResult {
+        val settings = CompanionSettings(applicationContext)
+        if (!settings.isConfigured()) {
+            return BackendResult(
+                ok = false,
+                text = null,
+                error = "スマホ側のバックエンドURLが未設定です",
+                errorCode = ErrorCodes.NOT_CONFIGURED,
+                latencyMillis = 0L,
+                serverTime = null,
+            )
+        }
+        return HttpBackendClient(settings.backendUrl, settings.apiToken).postText(id, text)
+    }
+}
