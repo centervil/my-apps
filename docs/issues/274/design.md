@@ -36,12 +36,13 @@ apps/tools/watch-assistant/
 ├── core/     純粋 Kotlin ロジック＋ユニットテスト（Android 依存なし）
 ├── wear/     Wear OS アプリ（applicationId: io.github.centervil.watchassistant / namespace: ...wear）
 ├── phone/    スマホコンパニオン（applicationId: io.github.centervil.watchassistant / namespace: ...phone）
+├── scripts/  tailnet 内の後署名ステップ（sign-release.sh。鍵生成はしない）
 └── backend/  Python 標準ライブラリのみの echo サーバ＋unittest
 ```
 
 - Gradle wrapper jar はリポジトリに置かず、CI では `gradle/actions/setup-gradle@v4`（Gradle 8.9）を使う。ローカルも同じ Gradle 8.9 を想定する。
 - AGP 8.7.3 / Kotlin 2.0.21 / JDK 17 / compileSdk・targetSdk 34 / minSdk 30（Wear OS 5 相当）。
-- wear と phone は同一 `applicationId`・同一署名鍵でビルドする（Wearable Data Layer の要件）。namespace は衝突しないよう分ける。
+- wear と phone は同一 `applicationId` とし、実運用では同一署名鍵で署名する（Wearable Data Layer の要件）。namespace は衝突しないよう分ける。Gradle の release buildType は署名設定を持たず未署名 APK を出力し、後署名は tailnet 内のスクリプトで行う。
 - 依存は最小限: `androidx.core:core-ktx:1.13.1`、`com.google.android.gms:play-services-wearable:18.1.0`、`androidx.wear.tiles:tiles:1.4.0`、`androidx.wear.watchface:watchface-complications-data-source:1.2.1`、`androidx.concurrent:concurrent-futures:1.2.0`。
 
 ## 3. 主要コンポーネントとインターフェース
@@ -95,27 +96,58 @@ apps/tools/watch-assistant/
 ### エラーコード（`ErrorCodes`）
 `NOT_CONFIGURED`, `UNREACHABLE`, `TIMEOUT`, `BAD_URL`, `HTTP_ERROR`, `BAD_RESPONSE`, `NETWORK_ERROR`, `NO_PHONE`, `SEND_FAILED`, `WATCH_TIMEOUT`。
 
-## 5. 更新・リリース設計
+## 5. 更新・リリース設計（署名方針: 中量案）
 
-- `.github/workflows/watch-assistant.yml`:
-  - `apps/tools/watch-assistant/**` またはワークフロー変更の PR / main push: backend unittest → Gradle `:core:test :wear:assembleDebug :phone:assembleDebug` → debug APK を artifact 保存（14日）。
-  - `watch-assistant-v*` タグ push: 上記に加え release ジョブで secrets から keystore を復元し、`:wear:assembleRelease :phone:assembleRelease` → `apksigner verify` → SHA256 → `gh release create`。
-  - タグは `watch-assistant-vMAJOR.MINOR.PATCH` 形式。`versionName=MAJOR.MINOR.PATCH`、`versionCode=MAJOR*10000+MINOR*100+PATCH`。
-- 必要な GitHub Secrets（登録は運用者）:
-  - `WATCH_ASSISTANT_KEYSTORE_BASE64`
-  - `WATCH_ASSISTANT_KEYSTORE_PASSWORD`
-  - `WATCH_ASSISTANT_KEY_ALIAS`
-  - `WATCH_ASSISTANT_KEY_PASSWORD`
-- ローカルで secrets が未設定の場合、release ビルドは debug 署名にフォールバックする（Gradle の `hasReleaseKeystore` 判定）。CI のリリースジョブは secrets 不足時に明示エラーで停止し、未署名／debug 署名物を公開しない。
-- アプリ内更新:
+2026-12-29 の本人決定により、署名鍵は GitHub に出さず、CI は未署名ビルドとプロトタイプ用の
+デバッグ署名ビルドまでとする。署名は tailnet 内のステップで行う（中量案）。
+
+- **鍵の扱い**:
+  - GitHub Actions secrets へ署名鍵・パスワードを登録しない。ワークフローから secrets 参照を除去済み。
+  - 鍵生成・保管配置は、鍵・認証情報の保管設計（my-environment #230）が確定するまで保留する。
+    設計確定前に鍵を生成・仮置きしない（このリポジトリの作業でも鍵を生成していない）。
+  - 確定後の方針（予定）: keystore は暗号化して2箇所に保管し、パスワード・alias・証明書フィンガープリントは
+    パスワードマネージャに記録する。具体的な保管先・パスは文書にもログにも書かない。
+- **Gradle**:
+  - `wear` / `phone` の release buildType は署名設定を持たず、未署名 APK（`*-release-unsigned.apk`）を出力する。
+    以前あった環境変数（`WA_KEYSTORE_*`）から鍵を読む仕組みは撤去した。鍵を読むのは tailnet 後署名スクリプトのみ。
+- **`.github/workflows/watch-assistant.yml`**:
+  - `apps/tools/watch-assistant/**` またはワークフロー変更の PR / main push: backend unittest →
+    Gradle `:core:test :wear:assembleDebug :phone:assembleDebug` → debug APK を artifact 保存（14日）。
+  - `watch-assistant-v*` タグ push: `build` ジョブでテスト後、`release` ジョブで
+    `:wear:assembleRelease :phone:assembleRelease :wear:assembleDebug :phone:assembleDebug` を実行。
+    未署名 release APK が本当に未署名であること（`apksigner verify` が失敗すること）と、
+    debug APK が検証可能であることを確認し、SHA256 を付けて GitHub Release を作成する。
+  - 公開アセット:
+    - `watch-assistant-wear-<version>-unsigned.apk`
+    - `watch-assistant-phone-<version>-unsigned.apk`
+    - `watch-assistant-wear-<version>-debug.apk`
+    - `watch-assistant-phone-<version>-debug.apk`
+    - `SHA256SUMS.txt`
+  - Release notes に、未署名 APK はそのままではインストール不可であること、デバッグ署名 APK は
+    CI ランナーごとに署名が変わり得て更新インストールが署名不一致で失敗し得ることを明記する。
+  - タグは `watch-assistant-vMAJOR.MINOR.PATCH` 形式。`versionName=MAJOR.MINOR.PATCH`、
+    `versionCode=MAJOR*10000+MINOR*100+PATCH`。path filter・concurrency・timeout は維持する。
+- **tailnet 後署名（`scripts/sign-release.sh`）**:
+  - 入力: 未署名 APK のパス（位置引数）、`WA_KEYSTORE_PATH`（リポジトリ外。必須）、`WA_KEY_ALIAS`（必須）。
+    `WA_KEYSTORE_PASSWORD` / `WA_KEY_PASSWORD` は環境変数または非エコー対話入力で受け取り、
+    コマンドライン引数・標準出力・ログに出さない（apksigner には `env:` パス指定を渡す）。
+  - `WA_KEYSTORE_PATH` が未指定・不存在、またはリポジトリ内を指す場合はエラー終了し、
+    鍵の保管設計（my-environment #230）確定待ちである旨を表示する。
+  - 処理: `zipalign` → `apksigner sign` → `apksigner verify --print-certs` → SHA-256 出力（`.sha256` ファイル）。
+  - 任意の `--upload <release-tag>` 指定時のみ `gh release upload` を実行する（既定はアップロードしない）。
+  - 鍵生成機能は持たない。
+- **アプリ内更新（実装済み・署名確定まで適用は未検証）**:
   - 起動時に `UpdatePolicy.shouldCheck(now, lastCheck)` が真なら GitHub Releases API を確認（24時間間隔）。
-  - 現在の versionName より新しい `watch-assistant-v*` の `wear` 入り `.apk` アセットを検出したら、画面に「更新 vX.Y.Z」ボタンと通知を表示。
-  - タップで APK を cache にダウンロードし `PackageInstaller` セッションへコミット。`REQUEST_INSTALL_PACKAGES` 未許可なら設定画面へ誘導。確認 Intent 起動後にユーザーがインストールを承認する。
-- 配布物名: `watch-assistant-wear-<version>.apk`、`watch-assistant-phone-<version>.apk`、`SHA256SUMS.txt`。
+  - 現在の versionName より新しい `watch-assistant-v*` の `wear` 入り `.apk` アセットを検出したら、
+    画面に「更新 vX.Y.Z」ボタンと通知を表示する。
+  - タップで APK を cache にダウンロードし `PackageInstaller` セッションへコミット。
+    `REQUEST_INSTALL_PACKAGES` 未許可なら設定画面へ誘導。確認 Intent 起動後にユーザーがインストールを承認する。
+  - 現状の公開アセットは未署名またはデバッグ署名のため、本番署名（同一署名鍵）が確定するまで
+    更新インストールの成功は保証しない。初回配置はデバッグ署名 APK を ADB で行う。
 
 ## 6. セキュリティ・プライバシー
 
-- 署名鍵・keystore・実トークン・tailnet 実アドレスはリポジトリに置かない。keystore は CI 実行時のみ `$RUNNER_TEMP` に復元し、終了後に破棄される。
+- 署名鍵・keystore・実トークン・tailnet 実アドレス・鍵のパスはリポジトリ／ログ／PR本文に置かない。CI は署名鍵を扱わず、署名は tailnet 内のステップでのみ行う。
 - バックエンドは Tailscale 内の待受を前提とし、任意の共有トークンで Bearer 認証可能。HTTP は平文のため、信頼できる tailnet 内または HTTPS 終端越しに使う。
 - phone の設定はアプリ専用 SharedPreferences に保存。トークンをログや画面に出力しない。
 - ウォッチのログは既定で発話テキストを含めない（`text` は「発話テキストを保存」オンの場合のみ）。ログ共有時は内容を確認するよう README に明記。
@@ -125,7 +157,7 @@ apps/tools/watch-assistant/
 
 - core: JVM 単体テスト（`CoreLogicTest.kt`）。時間解析、ルーティング、整形、更新判定、URL 正規化。
 - backend: Python `unittest`（`echo_server.py` の正常系、トークン認証、不正 JSON、欠損フィールド、404、413）。
-- Android ロジックは純粋部分を core に寄せてテストし、残りはコンパイル検証＋CI の `assembleDebug` / `assembleRelease` で検証する。実機固有の挙動（音声認識、Samsung 時計アプリ、長押し起動、更新インストール、Tailscale 経由）は Muse / 本人が確認する。
+- Android ロジックは純粋部分を core に寄せてテストし、残りはコンパイル検証＋CI の `assembleDebug` / `assembleRelease` で検証する。`scripts/sign-release.sh` は `bash -n`、引数不足・keystore 不在時のエラー動作、モックツールによる処理順・パスワード非露出をローカルで検証する。実機固有の挙動（音声認識、Samsung 時計アプリ、長押し起動、更新インストール、Tailscale 経由）は Muse / 本人が確認する。
 - ローカル検証として、Android SDK の `android.jar`（API 34）と各依存クラスに対して kotlinc 2.0.21 で wear / phone の全ソースがコンパイルできることを確認済み。Gradle の Android ビルド本体は CI で実行する。
 
 ## 8. 既知の制約・次段階への申し送り
@@ -134,3 +166,4 @@ apps/tools/watch-assistant/
 - フォールバックタイマーは正確なアラーム権限がない場合 inexact になり、Doze 中は遅延し得る。通知は Android 13+ の `POST_NOTIFICATIONS` 許可が必要。
 - phone の受信サービスはバックエンド応答を別スレッドで処理するため、極端に長い処理ではプロセス終了リスクがある（タイムアウト8秒で緩和）。必要なら WorkManager 追加を検討するが、依存追加には承認が必要。
 - タイルは静的な「話す」表示。更新確認は MainActivity 起動時のみ（タイル表示時の確認は未実装）。
+- 本番署名の確定（my-environment #230）まで、署名済み APK の配布とアプリ内更新の適用確認は保留。CI のデバッグ署名 APK はランナーごとに署名が変わり得るため、更新インストールは署名不一致で失敗し得る。

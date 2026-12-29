@@ -75,7 +75,7 @@ jobs:
           retention-days: 14
 
   release:
-    name: Release signed APKs
+    name: Release unsigned and debug-signed APKs
     if: startsWith(github.ref, 'refs/tags/watch-assistant-v')
     needs: build
     runs-on: ubuntu-latest
@@ -97,21 +97,10 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Prepare release keystore and version
+      - name: Prepare version
         id: prepare
-        env:
-          KEYSTORE_BASE64: ${{ secrets.WATCH_ASSISTANT_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.WATCH_ASSISTANT_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.WATCH_ASSISTANT_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.WATCH_ASSISTANT_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::Required secret is not configured: ${name}"
-              exit 1
-            fi
-          done
           version="${GITHUB_REF_NAME#watch-assistant-v}"
           if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             echo "::error::Tag must be watch-assistant-vMAJOR.MINOR.PATCH (got ${GITHUB_REF_NAME})"
@@ -121,38 +110,54 @@ jobs:
           minor=$((10#${BASH_REMATCH[2]}))
           patch=$((10#${BASH_REMATCH[3]}))
           version_code=$((major * 10000 + minor * 100 + patch))
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-          chmod 600 "$RUNNER_TEMP/release.keystore"
           echo "version_name=${version}" >> "$GITHUB_OUTPUT"
           echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
 
-      - name: Build release APKs
+      - name: Build unsigned release and debug-signed APKs
         working-directory: apps/tools/watch-assistant
         env:
           WA_VERSION_NAME: ${{ steps.prepare.outputs.version_name }}
           WA_VERSION_CODE: ${{ steps.prepare.outputs.version_code }}
-          WA_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
-          WA_KEYSTORE_PASSWORD: ${{ secrets.WATCH_ASSISTANT_KEYSTORE_PASSWORD }}
-          WA_KEY_ALIAS: ${{ secrets.WATCH_ASSISTANT_KEY_ALIAS }}
-          WA_KEY_PASSWORD: ${{ secrets.WATCH_ASSISTANT_KEY_PASSWORD }}
-        run: gradle --no-daemon :wear:assembleRelease :phone:assembleRelease
+        run: >-
+          gradle --no-daemon
+          :wear:assembleRelease :phone:assembleRelease
+          :wear:assembleDebug :phone:assembleDebug
 
-      - name: Verify signature and prepare assets
+      - name: Verify APK signing state and prepare assets
         working-directory: apps/tools/watch-assistant
         env:
           VERSION_NAME: ${{ steps.prepare.outputs.version_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          wear_apk="dist/watch-assistant-wear-${VERSION_NAME}.apk"
-          phone_apk="dist/watch-assistant-phone-${VERSION_NAME}.apk"
-          cp wear/build/outputs/apk/release/wear-release.apk "$wear_apk"
-          cp phone/build/outputs/apk/release/phone-release.apk "$phone_apk"
+          wear_unsigned_src="wear/build/outputs/apk/release/wear-release-unsigned.apk"
+          phone_unsigned_src="phone/build/outputs/apk/release/phone-release-unsigned.apk"
+          wear_debug_src="wear/build/outputs/apk/debug/wear-debug.apk"
+          phone_debug_src="phone/build/outputs/apk/debug/phone-debug.apk"
+          for f in "$wear_unsigned_src" "$phone_unsigned_src" "$wear_debug_src" "$phone_debug_src"; do
+            test -f "$f" || { echo "::error::Missing APK: $f"; exit 1; }
+          done
+          wear_unsigned="dist/watch-assistant-wear-${VERSION_NAME}-unsigned.apk"
+          phone_unsigned="dist/watch-assistant-phone-${VERSION_NAME}-unsigned.apk"
+          wear_debug="dist/watch-assistant-wear-${VERSION_NAME}-debug.apk"
+          phone_debug="dist/watch-assistant-phone-${VERSION_NAME}-debug.apk"
+          cp "$wear_unsigned_src" "$wear_unsigned"
+          cp "$phone_unsigned_src" "$phone_unsigned"
+          cp "$wear_debug_src" "$wear_debug"
+          cp "$phone_debug_src" "$phone_debug"
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           apksigner="$(find "${sdk_root}/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          "$apksigner" verify --print-certs "$wear_apk"
-          "$apksigner" verify --print-certs "$phone_apk"
-          sha256sum "$wear_apk" "$phone_apk" > dist/SHA256SUMS.txt
+          if "$apksigner" verify "$wear_unsigned" >/dev/null 2>&1; then
+            echo "::error::wear release APK is unexpectedly signed; signing must be done in tailnet step"
+            exit 1
+          fi
+          if "$apksigner" verify "$phone_unsigned" >/dev/null 2>&1; then
+            echo "::error::phone release APK is unexpectedly signed; signing must be done in tailnet step"
+            exit 1
+          fi
+          "$apksigner" verify --print-certs "$wear_debug"
+          "$apksigner" verify --print-certs "$phone_debug"
+          sha256sum "$wear_unsigned" "$phone_unsigned" "$wear_debug" "$phone_debug" > dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -166,16 +171,19 @@ jobs:
           cat > "$notes" <<EOF
           Watch Assistant プロトタイプ v${VERSION_NAME}
 
-          - 署名済み Wear OS APK: watch-assistant-wear-${VERSION_NAME}.apk
-          - 署名済みスマホコンパニオン APK: watch-assistant-phone-${VERSION_NAME}.apk
+          ## 同梱 APK（署名状態に注意）
+          - watch-assistant-wear-${VERSION_NAME}-unsigned.apk / watch-assistant-phone-${VERSION_NAME}-unsigned.apk: **未署名**。このままではインストールできません。tailnet 内の署名ステップ（scripts/sign-release.sh）で後署名する想定です。
+          - watch-assistant-wear-${VERSION_NAME}-debug.apk / watch-assistant-phone-${VERSION_NAME}-debug.apk: **デバッグ署名**。プロトタイプの初回配置用です。CI ランナーごとに署名が変わり得るため、アプリ内更新のインストールは署名不一致で失敗する可能性があります。
           - SHA-256: SHA256SUMS.txt
 
-          初回配置は README の手順で ADB からインストールしてください。
-          実機での動作確認結果は別途 Issue #274 に記録します。
+          署名鍵の保管設計（my-environment #230）が確定するまで、本番用署名鍵の生成・登録は行いません。署名確定までは更新適用を保証しません。
+          初回配置手順は README を参照してください。実機での動作確認結果は別途 Issue #274 に記録します。
           EOF
           gh release create "$GITHUB_REF_NAME" \
-            "dist/watch-assistant-wear-${VERSION_NAME}.apk" \
-            "dist/watch-assistant-phone-${VERSION_NAME}.apk" \
+            "dist/watch-assistant-wear-${VERSION_NAME}-unsigned.apk" \
+            "dist/watch-assistant-phone-${VERSION_NAME}-unsigned.apk" \
+            "dist/watch-assistant-wear-${VERSION_NAME}-debug.apk" \
+            "dist/watch-assistant-phone-${VERSION_NAME}-debug.apk" \
             "dist/SHA256SUMS.txt" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Watch Assistant v${VERSION_NAME}" \

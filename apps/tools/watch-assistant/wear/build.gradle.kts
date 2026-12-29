@@ -3,14 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val releaseKeystorePath = System.getenv("WA_KEYSTORE_PATH")
-val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }
-val hasReleaseKeystore = releaseKeystoreFile != null &&
-    releaseKeystoreFile.exists() &&
-    !System.getenv("WA_KEYSTORE_PASSWORD").isNullOrEmpty() &&
-    !System.getenv("WA_KEY_ALIAS").isNullOrEmpty() &&
-    !System.getenv("WA_KEY_PASSWORD").isNullOrEmpty()
-
 android {
     namespace = "io.github.centervil.watchassistant.wear"
     compileSdk = 34
@@ -23,25 +15,9 @@ android {
         versionName = System.getenv("WA_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
     }
 
-    signingConfigs {
-        if (hasReleaseKeystore) {
-            create("release") {
-                storeFile = releaseKeystoreFile
-                storePassword = System.getenv("WA_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("WA_KEY_ALIAS")
-                keyPassword = System.getenv("WA_KEY_PASSWORD")
-            }
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
         }
     }
 
