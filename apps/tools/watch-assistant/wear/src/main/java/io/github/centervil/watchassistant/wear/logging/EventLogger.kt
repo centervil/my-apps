@@ -47,6 +47,12 @@ class EventLogger(context: Context) {
                 Log.w(TAG, "failed to write event log", t)
             }
         }
+        try {
+            if (event == AssistantEvents.TIMER_SET || event == AssistantEvents.TIMER_FALLBACK || event == AssistantEvents.TIMER_FIRED || event == AssistantEvents.LISTEN_ERROR) {
+                LogUploader.uploadRecentLogs(appContext)
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     fun readRecent(maxLines: Int = 200): List<String> {

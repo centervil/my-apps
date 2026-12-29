@@ -3,6 +3,7 @@ package io.github.centervil.watchassistant.core
 object AssistantProtocol {
     const val PATH_REQUEST = "/assistant/request"
     const val PATH_RESPONSE = "/assistant/response"
+    const val PATH_LOG_UPLOAD = "/assistant/log_upload"
     const val REQUEST_TIMEOUT_MILLIS = 20_000L
     const val UPDATE_CHECK_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
     const val RELEASE_TAG_PREFIX = "watch-assistant-v"
