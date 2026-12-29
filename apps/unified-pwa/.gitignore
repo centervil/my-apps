@@ -1,3 +1,6 @@
 __pycache__/
 data/checks.json
 data/.checks.json.tmp
+data/chat-sessions.json
+data/muse-queue.json
+data/.*.tmp
