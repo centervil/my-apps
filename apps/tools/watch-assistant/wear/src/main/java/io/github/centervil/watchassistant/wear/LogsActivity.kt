@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.centervil.watchassistant.wear.logging.EventLogger
+import io.github.centervil.watchassistant.wear.util.applyRoundInsets
 
 class LogsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -19,9 +20,9 @@ class LogsActivity : Activity() {
         val logger = EventLogger(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 16)
             setBackgroundColor(Color.BLACK)
         }
+        root.applyRoundInsets((8 * resources.displayMetrics.density).toInt())
         val title = TextView(this).apply {
             text = "ログ"
             setTextColor(Color.WHITE)

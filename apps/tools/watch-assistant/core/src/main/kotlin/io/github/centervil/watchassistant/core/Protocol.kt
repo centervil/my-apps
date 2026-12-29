@@ -96,6 +96,7 @@ object UpdatePolicy {
 object AssistantEvents {
     const val APP_START = "app_start"
     const val LISTEN_START = "listen_start"
+    const val LISTEN_START_AFTER_PERMISSION = "listen_start_after_permission"
     const val LISTEN_READY = "listen_ready"
     const val LISTEN_ERROR = "listen_error"
     const val SPEECH_END = "speech_end"
