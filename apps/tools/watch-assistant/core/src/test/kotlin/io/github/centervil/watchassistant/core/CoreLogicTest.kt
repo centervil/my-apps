@@ -1,0 +1,196 @@
+package io.github.centervil.watchassistant.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JapaneseTimeParserTest {
+    @Test
+    fun parsesMinutesAndSeconds() {
+        assertEquals(180, JapaneseTimeParser.parseDurationSeconds("3分タイマー"))
+        assertEquals(180, JapaneseTimeParser.parseDurationSeconds("タイマー3分"))
+        assertEquals(90, JapaneseTimeParser.parseDurationSeconds("1分30秒タイマー"))
+        assertEquals(10, JapaneseTimeParser.parseDurationSeconds("10秒タイマー"))
+        assertEquals(3600, JapaneseTimeParser.parseDurationSeconds("1時間タイマー"))
+        assertEquals(5400, JapaneseTimeParser.parseDurationSeconds("1時間30分タイマー"))
+    }
+
+    @Test
+    fun parsesKanjiAndFullWidthDigits() {
+        assertEquals(180, JapaneseTimeParser.parseDurationSeconds("三分タイマー"))
+        assertEquals(10, JapaneseTimeParser.parseDurationSeconds("十秒タイマー"))
+        assertEquals(1800, JapaneseTimeParser.parseDurationSeconds("三十分タイマー"))
+        assertEquals(90, JapaneseTimeParser.parseDurationSeconds("１分３０秒タイマー"))
+        assertEquals(5400, JapaneseTimeParser.parseDurationSeconds("一時間三十分タイマー"))
+        assertEquals(23, JapaneseTimeParser.parseDurationSeconds("二十三秒タイマー"))
+    }
+
+    @Test
+    fun rejectsMissingOrZeroOrTooLongDuration() {
+        assertNull(JapaneseTimeParser.parseDurationSeconds("タイマー"))
+        assertNull(JapaneseTimeParser.parseDurationSeconds("0秒タイマー"))
+        assertNull(JapaneseTimeParser.parseDurationSeconds("0分タイマー"))
+        assertNull(JapaneseTimeParser.parseDurationSeconds("25時間タイマー"))
+    }
+
+    @Test
+    fun parsesAlarmTime() {
+        assertEquals(JapaneseTimeParser.AlarmTime(7, 0), JapaneseTimeParser.parseAlarmTime("7時にアラーム"))
+        assertEquals(JapaneseTimeParser.AlarmTime(7, 30), JapaneseTimeParser.parseAlarmTime("7時30分にアラーム"))
+        assertEquals(JapaneseTimeParser.AlarmTime(19, 5), JapaneseTimeParser.parseAlarmTime("十九時五分にアラーム"))
+        assertEquals(JapaneseTimeParser.AlarmTime(7, 0), JapaneseTimeParser.parseAlarmTime("七時にアラーム"))
+    }
+
+    @Test
+    fun doesNotTreatHourDurationAsAlarmTime() {
+        assertNull(JapaneseTimeParser.parseAlarmTime("1時間タイマー"))
+        assertEquals(3600, JapaneseTimeParser.parseDurationSeconds("1時間タイマー"))
+    }
+
+    @Test
+    fun ignoresOutOfRangeAlarmTime() {
+        assertNull(JapaneseTimeParser.parseAlarmTime("24時にアラーム"))
+        assertNull(JapaneseTimeParser.parseAlarmTime("7時60分にアラーム"))
+    }
+}
+
+class CommandRouterTest {
+    @Test
+    fun routesTimerCommands() {
+        assertEquals(
+            RouteDecision.SetTimer(180, "3分タイマーを開始"),
+            CommandRouter.route("3分タイマー"),
+        )
+        assertEquals(
+            RouteDecision.SetTimer(10, "10秒タイマーを開始"),
+            CommandRouter.route(" 十秒タイマー "),
+        )
+        assertEquals(
+            RouteDecision.SetTimer(90, "1分30秒タイマーを開始"),
+            CommandRouter.route("1分30秒タイマー"),
+        )
+    }
+
+    @Test
+    fun routesAlarmCommands() {
+        assertEquals(
+            RouteDecision.SetAlarm(7, 0, "7時にアラームを設定"),
+            CommandRouter.route("7時にアラーム"),
+        )
+        assertEquals(
+            RouteDecision.SetAlarm(7, 30, "7時30分にアラームを設定"),
+            CommandRouter.route("アラームを7時30分に"),
+        )
+    }
+
+    @Test
+    fun forwardsNonLocalTextToBackend() {
+        assertEquals(
+            RouteDecision.AskBackend("今日の予定は？"),
+            CommandRouter.route("今日の予定は？"),
+        )
+        assertEquals(
+            RouteDecision.AskBackend("こんにちは"),
+            CommandRouter.route("こんにちは"),
+        )
+    }
+
+    @Test
+    fun returnsLocalErrorForIncompleteTimerOrAlarm() {
+        assertTrue(CommandRouter.route("タイマー") is RouteDecision.LocalError)
+        assertTrue(CommandRouter.route("アラーム") is RouteDecision.LocalError)
+        assertTrue(CommandRouter.route("1時間アラーム") is RouteDecision.LocalError)
+    }
+
+    @Test
+    fun returnsEmptyForBlankText() {
+        assertEquals(RouteDecision.Empty, CommandRouter.route("   "))
+    }
+}
+
+class ReplyTextFormatterTest {
+    @Test
+    fun formatsDurations() {
+        assertEquals("10秒", ReplyTextFormatter.durationText(10))
+        assertEquals("1分30秒", ReplyTextFormatter.durationText(90))
+        assertEquals("3分", ReplyTextFormatter.durationText(180))
+        assertEquals("1時間", ReplyTextFormatter.durationText(3600))
+        assertEquals("1時間2分3秒", ReplyTextFormatter.durationText(3723))
+    }
+
+    @Test
+    fun formatsConfirmations() {
+        assertEquals("3分タイマーを開始", ReplyTextFormatter.timerStarted(180))
+        assertEquals("3分タイマーを内蔵タイマーで開始", ReplyTextFormatter.timerStartedFallback(180))
+        assertEquals("7時にアラームを設定", ReplyTextFormatter.alarmSet(7, 0))
+        assertEquals("7時5分にアラームを設定", ReplyTextFormatter.alarmSet(7, 5))
+    }
+}
+
+class UpdatePolicyTest {
+    @Test
+    fun checksFirstTimeAndAfterInterval() {
+        assertTrue(UpdatePolicy.shouldCheck(1_000L, 0L))
+        assertFalse(UpdatePolicy.shouldCheck(1_000L, 1_000L))
+        assertFalse(UpdatePolicy.shouldCheck(1_000L + 1000L, 1_000L))
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                1_000L + AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS,
+                1_000L,
+            ),
+        )
+        assertFalse(UpdatePolicy.shouldCheck(500L, 1_000L))
+    }
+
+    @Test
+    fun comparesSemanticVersions() {
+        assertTrue(UpdatePolicy.isNewer("0.1.0", "watch-assistant-v0.2.0"))
+        assertTrue(UpdatePolicy.isNewer("0.1.0", "watch-assistant-v0.1.1"))
+        assertTrue(UpdatePolicy.isNewer("0.9.0", "watch-assistant-v1.0.0"))
+        assertTrue(UpdatePolicy.isNewer("0.1", "watch-assistant-v0.1.1"))
+        assertFalse(UpdatePolicy.isNewer("0.2.0", "watch-assistant-v0.2.0"))
+        assertFalse(UpdatePolicy.isNewer("0.2.0", "watch-assistant-v0.1.9"))
+        assertFalse(UpdatePolicy.isNewer("0.2.0", "invalid-tag"))
+    }
+
+    @Test
+    fun parsesVersionsWithAndWithoutPrefix() {
+        assertEquals(listOf(0, 1, 0), UpdatePolicy.parseVersion("0.1.0"))
+        assertEquals(listOf(0, 1, 0), UpdatePolicy.parseVersion("v0.1.0"))
+        assertEquals(listOf(1, 2, 3), UpdatePolicy.parseVersion("watch-assistant-v1.2.3"))
+        assertNull(UpdatePolicy.parseVersion("watch-assistant-v"))
+        assertNull(UpdatePolicy.parseVersion("release-1"))
+    }
+}
+
+class BackendEndpointTest {
+    @Test
+    fun normalizesValidUrls() {
+        assertEquals("http://100.64.0.10:8787", BackendEndpoint.normalizeBaseUrl(" http://100.64.0.10:8787/ "))
+        assertEquals(
+            "https://example.invalid/base",
+            BackendEndpoint.normalizeBaseUrl("https://example.invalid/base/"),
+        )
+    }
+
+    @Test
+    fun rejectsInvalidUrls() {
+        assertNull(BackendEndpoint.normalizeBaseUrl(""))
+        assertNull(BackendEndpoint.normalizeBaseUrl("100.64.0.10:8787"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("ftp://example.invalid"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://:8787"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://example invalid"))
+    }
+
+    @Test
+    fun buildsRequestUrl() {
+        assertEquals(
+            "http://100.64.0.10:8787/assistant/request",
+            BackendEndpoint.requestUrl("http://100.64.0.10:8787/"),
+        )
+        assertEquals("", BackendEndpoint.requestUrl("not a url"))
+    }
+}
