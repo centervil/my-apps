@@ -106,7 +106,7 @@ journalctl --user -u unified-pwa-update.service -n 50
 
 ```bash
 # Muse 側 VM で実行（OCI ホストの tailscale 名を指定）
-OCI_HOST=<oci-tailscale-host> bash ~/workspace/my-apps/apps/unified-pwa/deploy/sync-waiting.sh
+bash ~/workspace/my-apps/apps/unified-pwa/deploy/sync-waiting.sh
 ```
 
 - 送信前に JSON として読み、`items` 配列があることを検証
@@ -149,7 +149,7 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 
 - メイン4画面タブ: 朝の俯瞰 / 今日読むもの / 判断・対応待ち / 運用状況
 - サイドバー上部: 状態ストリップ（承諾待ち件数・夜中進捗・未対応件数）
-- サイドバー: 自作チャット（既定）と Muse 埋め込み（`https://muse.ai` の iframe＋別タブリンク＋注記）を切替
+- サイドバー: エージェント（即時、文脈注入済みの永続OpenCodeセッション）と Museに聞く（非同期キュー）を切替。muse.ai埋め込みは実機で不可が確定し撤去（2026-12-30）
 - チェック操作は即時に画面へ反映し、`POST /api/check` で永続化。対応待ちのチェック済み項目は「拾い待ち」に移動、マンガは「読んだもの」へ移動
 
 ## 共通チャット契約（ウォッチアシスタント #274 と共通化前提）
@@ -221,3 +221,33 @@ python3 -m unittest discover -s tests -v
 ```
 
 CI: `.github/workflows/unified-pwa.yml`（`apps/unified-pwa/**` 変更時のみ unittest を実行）。
+
+
+## サイドバーチャットの文脈注入
+
+サイドバーのエージェントは、OCI上のOpenCode永続セッション（directory＝my-appsリポジトリ）で動く。
+セッション開始時に `~/.config/unified-pwa/context.md`（生成物）を文脈として注入する。
+生成物は手書き編集せず、正本から再生成する：
+
+```bash
+python3 apps/unified-pwa/deploy/build-context.py \
+  --agent-ops-dir ~/workspace/my-environment/docs/agent-ops \
+  --out /tmp/unified-pwa-context.md
+bash apps/unified-pwa/deploy/sync-context.sh /tmp/unified-pwa-context.md
+```
+
+文脈の内容が変わるとサーバーがハッシュで検知し、次回メッセージで新セッションへ切り替える。
+モデルは環境変数 `CHAT_MODEL_PROVIDER` / `CHAT_MODEL_ID`（既定 gemini-proxy / gemini-flash-2。
+OpenCode無料枠は枯渇するため既定モデルにしない）。
+
+## Museに聞く（非同期キュー）
+
+サイドバーから Muse 本人へ非同期で聞く経路。質問は `POST /api/muse-queue` で
+OCI上のキュー（data/muse-queue.json）へ入り、Muse側のhookが
+`GET /api/muse-queue/pending` をポーリングして検知し、処理後に
+`POST /api/muse-queue/reply` で返信を書き戻す。サイドバーは30秒ポーリングで表示する。
+
+## 定期同期
+
+waiting.json と文脈ファイルの定期同期は、Muse側の既存ジョブ
+`dashboard-status-refresh`（6時間ごと、夜間除く）に相乗りしている（実行枠節約のため）。

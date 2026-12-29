@@ -560,9 +560,10 @@
 
       <div id="chat-body" class="chat-body">
         <div class="mode-switch" role="group" aria-label="チャットの種類">
-          <button id="mode-self" type="button" aria-pressed="true">自作チャット</button>
-          <button id="mode-muse" type="button" aria-pressed="false">Muse埋め込み</button>
+          <button id="mode-self" type="button" aria-pressed="true">エージェント（即時）</button>
+          <button id="mode-muse" type="button" aria-pressed="false">Museに聞く（非同期）</button>
         </div>
+        <p class="meta" id="chat-note">文脈を持つエージェントと会話中です。このアプリの修正も頼めます。</p>
 
         <div id="chat-self" class="chat-self">
           <div id="messages" class="messages" role="log" aria-live="polite" aria-label="会話履歴">
@@ -577,9 +578,14 @@
         </div>
 
         <div id="chat-muse" class="chat-muse" hidden>
-          <p class="muse-note">Muse の画面を埋め込んで表示します。表示できない場合やログインが必要な場合は、下のリンクから別タブで開いてください。</p>
-          <iframe src="https://muse.ai" title="Muse 埋め込み" loading="lazy" referrerpolicy="no-referrer"></iframe>
-          <a class="muse-link" href="https://muse.ai" target="_blank" rel="noopener noreferrer">Muse を別タブで開く</a>
+          <p class="muse-note">Muse本人へ非同期で聞きます。送信はすぐ終わり、返答は数分ほどでここに表示されます。</p>
+          <div id="muse-queue-list" class="messages" role="log" aria-live="polite" aria-label="Museへの質問と返答"></div>
+          <form id="muse-form" class="chat-form">
+            <label class="sr-only" for="muse-input">Museへの質問</label>
+            <textarea id="muse-input" rows="2" placeholder="Museに聞く" autocomplete="off"></textarea>
+            <button id="muse-send" class="primary" type="submit">送信</button>
+          </form>
+          <p id="muse-status" class="meta" role="status"></p>
         </div>
       </div>
     </aside>
@@ -664,6 +670,67 @@
         $("#mode-muse").setAttribute("aria-pressed", isSelf ? "false" : "true");
         $("#chat-self").hidden = !isSelf;
         $("#chat-muse").hidden = isSelf;
+        $("#chat-note").textContent = isSelf
+          ? "文脈を持つエージェントと会話中です。このアプリの修正も頼めます。"
+          : "Muse本人への非同期質問です。返答は数分ほどで届きます。";
+        if (!isSelf) fetchMuseQueue();
+      }
+
+      async function fetchMuseQueue() {
+        try {
+          const response = await fetch("/api/muse-queue", { cache: "no-store" });
+          if (!response.ok) return;
+          const data = await response.json();
+          const list = $("#muse-queue-list");
+          list.replaceChildren();
+          const items = (data.items || []).slice().reverse();
+          if (!items.length) {
+            list.append(el("div", { class: "bubble system", text: "まだ質問はありません。" }));
+            return;
+          }
+          items.forEach((item) => {
+            list.append(el("div", { class: "bubble user", text: item.text }));
+            if (item.status === "answered") {
+              list.append(el("div", { class: "bubble assistant", text: item.reply }));
+            } else {
+              list.append(el("div", { class: "bubble system", text: "Museの返答待ち…" }));
+            }
+          });
+          list.scrollTop = list.scrollHeight;
+        } catch (e) { /* next poll retries */ }
+      }
+
+      async function sendMuseQuestion(event) {
+        event.preventDefault();
+        const input = $("#muse-input");
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        $("#muse-status").textContent = "送信中…";
+        try {
+          const response = await fetch("/api/muse-queue", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: text })
+          });
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          $("#muse-status").textContent = "送信しました。返答が来たらここに表示されます。";
+          fetchMuseQueue();
+        } catch (err) {
+          $("#muse-status").textContent = "送信できませんでした: " + err.message;
+        }
+      }
+
+      async function fetchChatHistory() {
+        try {
+          const response = await fetch("/api/chat/history?source=unified-pwa", { cache: "no-store" });
+          if (!response.ok) return;
+          const data = await response.json();
+          const messages = data.messages || [];
+          if (!messages.length) return;
+          $("#messages").replaceChildren();
+          messages.forEach((m) => appendMessage(m.role, m.text));
+        } catch (e) { /* history is best-effort */ }
       }
 
       function setSheetOpen(open) {
@@ -698,7 +765,7 @@
         if (includeCompleted && item.completed_at) {
           body.append(el("p", { text: "完了日: " + item.completed_at }));
         }
-        body.append(el("p", { text: "状態: " + statusLabel(item) + "（" + item.status + "）" }));
+        body.append(el("p", { text: "状態: " + statusLabel(item) }));
         return el(
           "li",
           null,
@@ -878,7 +945,7 @@
       function waitingCheckItem(item, checked) {
         const checkbox = el("input", {
           type: "checkbox",
-          "aria-label": "対応待ち #" + item.number + " " + item.title
+          "aria-label": "対応待ち " + item.title
         });
         checkbox.checked = checked;
         checkbox.addEventListener("change", () => handleCheck("waiting", item.number, checkbox.checked));
@@ -890,7 +957,7 @@
             "span",
             { class: "check-text" },
             el("span", { class: "check-title", text: item.title }),
-            el("span", { class: "check-meta", text: "#" + item.number + " ・ " + (item.thread || "スレッド未設定") })
+            el("span", { class: "check-meta", text: item.thread || "スレッド未設定" })
           )
         );
       }
@@ -1037,7 +1104,7 @@
         appendMessage("user", text);
         state.chatBusy = true;
         $("#chat-send").disabled = true;
-        $("#chat-status").textContent = "送信中…";
+        $("#chat-status").textContent = "考え中…（修正指示の場合は数分かかることがあります）";
         const payload = { source: "unified-pwa", text: text };
         if (state.sessionId) payload.session_id = state.sessionId;
         try {
@@ -1086,6 +1153,17 @@
 
         $("#mode-self").addEventListener("click", () => setChatMode("self"));
         $("#mode-muse").addEventListener("click", () => setChatMode("muse"));
+        $("#muse-form").addEventListener("submit", sendMuseQuestion);
+        $("#muse-input").addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            $("#muse-form").requestSubmit();
+          }
+        });
+        window.setInterval(() => {
+          if (!$("#chat-muse").hidden) fetchMuseQueue();
+        }, 30000);
+        fetchChatHistory();
         $("#sheet-toggle").addEventListener("click", () => {
           const open = !$("#chat-sidebar").classList.contains("sheet-open");
           setSheetOpen(open);
