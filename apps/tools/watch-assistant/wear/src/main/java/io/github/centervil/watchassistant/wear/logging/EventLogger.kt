@@ -2,6 +2,7 @@ package io.github.centervil.watchassistant.wear.logging
 
 import android.content.Context
 import android.util.Log
+import io.github.centervil.watchassistant.core.AssistantEvents
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
