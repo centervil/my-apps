@@ -163,7 +163,7 @@ apps/tools/watch-assistant/
 - core: エミュレータ検証修正用の単体テスト（`EmulatorFixTest.kt`）。認識サービスの自スタブ除外・フォールバック・only_self/none、`listen_start` の権限待ち分離、丸型インセット計算。
 - backend: Python `unittest`（`echo_server.py` の正常系、トークン認証、不正 JSON、欠損フィールド、404、413）。
 - Android ロジックは純粋部分を core に寄せてテストし、残りはコンパイル検証＋CI の `assembleDebug` / `assembleRelease` で検証する。`scripts/sign-release.sh` は `bash -n`、引数不足・keystore 不在時のエラー動作、モックツールによる処理順・パスワード非露出をローカルで検証する。実機固有の挙動（音声認識、Samsung 時計アプリ、長押し起動、更新インストール、Tailscale 経由）は Muse / 本人が確認する。
-- debug 注入入口の release 分離は、variant source set の分離に加え、release APK の DEX に `DEBUG_UTTERANCE` / `debug_inject` の文字列が含まれないことをローカル手順と CI release ジョブで確認する（8.3 参照）。
+- debug 注入入口の release 分離は、variant source set の分離に加え、release APK の DEX に `DEBUG_UTTERANCE` / `debug_inject` の文字列が含まれないことをローカル手順と CI の build ジョブ（PR/main）および release ジョブ（タグ）で確認する（8.3 参照）。
 - ローカル検証として、Android SDK の `android.jar`（API 34）と各依存クラスに対して kotlinc 2.0.21 で wear / phone の全ソースがコンパイルできることを確認済み。Gradle の Android ビルド本体は CI で実行する。
 
 ## 8. エミュレータ検証で見つかった不具合の修正（2026-12-29）
@@ -217,7 +217,7 @@ apps/tools/watch-assistant/
   print('release APK has no debug injection marker')
   PY
   ```
-  CI の release ジョブでも同じ DEX 文字列検査を実行し、マーカーがあれば失敗させる。ローカルでは debug/release のコンパイルクラスを比較し、release 側に `DEBUG_UTTERANCE` / `debug_inject` が含まれないことを確認済み。
+  CI の build ジョブ（PR/main）と release ジョブ（タグ）でも同じ DEX 文字列検査を実行し、マーカーがあれば失敗させる。ローカルでは debug/release のコンパイルクラスを比較し、release 側に `DEBUG_UTTERANCE` / `debug_inject` が含まれないことを確認済み。
 
 ### 8.4 タイルプレビュー metadata
 

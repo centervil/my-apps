@@ -169,7 +169,7 @@ adb shell am start -S \
   print('release APK has no debug injection marker')
   PY
   ```
-  CI の release ジョブでも同じ DEX 文字列検査を行い、マーカーが含まれていれば失敗します。
+  CI の build ジョブ（PR/main）と release ジョブ（タグ）でも同じ DEX 文字列検査を行い、マーカーが含まれていれば失敗します。
 
 ## スマホ側の注意（Tailscale オフ時）
 
