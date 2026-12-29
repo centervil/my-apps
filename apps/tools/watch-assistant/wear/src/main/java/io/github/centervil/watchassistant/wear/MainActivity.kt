@@ -87,6 +87,7 @@ class MainActivity : Activity() {
         updateManager = UpdateManager(applicationContext, logger)
         buildUi()
         logger.log(AssistantEvents.APP_START, meta = mapOf("source" to source))
+        handleTimerFiredIntent(intent)
         updateManager.checkOnLaunch { update ->
             if (isFinishing || isDestroyed) return@checkOnLaunch
             pendingUpdate = update
@@ -112,11 +113,25 @@ class MainActivity : Activity() {
             AssistantEvents.APP_START,
             meta = mapOf("source" to source, "relaunch" to "true"),
         )
+        handleTimerFiredIntent(intent)
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
         if (injected) return
         ensurePermissionThenStart()
+    }
+
+    private fun handleTimerFiredIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("timer_fired", false) == true) {
+            val seconds = intent.getIntExtra("duration_seconds", 0)
+            statusView.text = "タイマー完了"
+            val msg = "${ReplyTextFormatter.durationText(seconds)}のタイマーが終了しました"
+            responseView.text = msg
+            speaker.speak(msg)
+            Haptics.vibrate(this, 1200L)
+            retryButton.text = "もう一度"
+            retryButton.visibility = View.VISIBLE
+        }
     }
 
     override fun onDestroy() {
@@ -316,6 +331,7 @@ class MainActivity : Activity() {
         recognizedAt = 0L
         activeInputSource = "speech"
         cancelPendingBackend()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val selection = RecognitionServiceResolver.resolve(this)
         val componentName = selection.component?.let { ComponentName.unflattenFromString(it) }
@@ -417,6 +433,11 @@ class MainActivity : Activity() {
             else -> "ERROR_$error"
         }
         logger.log(AssistantEvents.LISTEN_ERROR, meta = mapOf("code" to name))
+
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Throwable) {
+        }
 
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             resetRecognizer()
@@ -581,11 +602,11 @@ class MainActivity : Activity() {
                         "input" to activeInputSource,
                     ),
                 )
-                statusView.text = "内蔵タイマーで開始しました"
+                statusView.text = "アシスタント内蔵タイマーで開始"
                 responseView.text =
-                    ReplyTextFormatter.timerStartedFallback(decision.durationSeconds)
+                    "内蔵タイマー (${ReplyTextFormatter.durationText(decision.durationSeconds)}) を開始しました"
                 speaker.speak(responseView.text.toString())
-                Haptics.vibrate(this)
+                Haptics.vibrate(this, 120L)
                 retryButton.text = "もう一度"
                 retryButton.visibility = View.VISIBLE
                 requestNotificationPermissionIfNeeded()
@@ -734,6 +755,10 @@ class MainActivity : Activity() {
         )
         retryButton.text = "もう一度"
         retryButton.visibility = View.VISIBLE
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun mapSource(action: String?): String = when (action) {

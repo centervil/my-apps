@@ -34,7 +34,10 @@ class FallbackTimerReceiver : BroadcastReceiver() {
             val channelId = CHANNEL_ID
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 manager.createNotificationChannel(
-                    NotificationChannel(channelId, "タイマー", NotificationManager.IMPORTANCE_HIGH),
+                    NotificationChannel(channelId, "タイマー完了", NotificationManager.IMPORTANCE_HIGH).apply {
+                        description = "内蔵タイマーの発火通知"
+                        enableVibration(true)
+                    },
                 )
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -43,7 +46,9 @@ class FallbackTimerReceiver : BroadcastReceiver() {
                 return
             }
             val launchIntent = Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra("timer_fired", true)
+                putExtra(EXTRA_DURATION_SECONDS, durationSeconds)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
@@ -53,9 +58,10 @@ class FallbackTimerReceiver : BroadcastReceiver() {
             )
             val notification = Notification.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("タイマー")
+                .setContentTitle("タイマー完了")
                 .setContentText("${ReplyTextFormatter.durationText(durationSeconds)}が経過しました")
                 .setContentIntent(pendingIntent)
+                .setFullScreenIntent(pendingIntent, true)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_ALARM)
                 .build()

@@ -15,6 +15,10 @@ class PhoneAssistantListenerService : WearableListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
+        if (messageEvent.path == AssistantProtocol.PATH_LOG_UPLOAD) {
+            handleLogUpload(messageEvent.data)
+            return
+        }
         if (messageEvent.path != AssistantProtocol.PATH_REQUEST) return
         val raw = String(messageEvent.data, Charsets.UTF_8)
         val request = try {
@@ -48,6 +52,26 @@ class PhoneAssistantListenerService : WearableListenerService() {
     override fun onDestroy() {
         executor.shutdown()
         super.onDestroy()
+    }
+
+    private fun handleLogUpload(data: ByteArray) {
+        executor.execute {
+            try {
+                val raw = String(data, Charsets.UTF_8)
+                val obj = JSONObject(raw)
+                val logsDir = java.io.File(applicationContext.filesDir, "watch_logs")
+                if (!logsDir.exists()) logsDir.mkdirs()
+                val logFile = java.io.File(logsDir, "received_watch.log")
+                logFile.appendText("--- Upload at ${obj.optLong("timestamp")} ---\n", Charsets.UTF_8)
+                val arr = obj.optJSONArray("logs")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        logFile.appendText(arr.getString(i) + "\n", Charsets.UTF_8)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun handleRequest(id: String, text: String): BackendResult {

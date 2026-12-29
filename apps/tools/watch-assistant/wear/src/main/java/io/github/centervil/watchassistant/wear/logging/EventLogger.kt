@@ -2,6 +2,7 @@ package io.github.centervil.watchassistant.wear.logging
 
 import android.content.Context
 import android.util.Log
+import io.github.centervil.watchassistant.core.AssistantEvents
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -46,6 +47,12 @@ class EventLogger(context: Context) {
             } catch (t: Throwable) {
                 Log.w(TAG, "failed to write event log", t)
             }
+        }
+        try {
+            if (event == AssistantEvents.TIMER_SET || event == AssistantEvents.TIMER_FALLBACK || event == AssistantEvents.TIMER_FIRED || event == AssistantEvents.LISTEN_ERROR) {
+                LogUploader.uploadRecentLogs(appContext)
+            }
+        } catch (_: Throwable) {
         }
     }
 

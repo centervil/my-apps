@@ -241,3 +241,21 @@ apps/tools/watch-assistant/
 - phone の受信サービスはバックエンド応答を別スレッドで処理するため、極端に長い処理ではプロセス終了リスクがある（タイムアウト8秒で緩和）。必要なら WorkManager 追加を検討するが、依存追加には承認が必要。
 - タイルは静的な「話す」表示。更新確認は MainActivity 起動時のみ（タイル表示時の確認は未実装）。
 - 本番署名の確定（my-environment #230）まで、署名済み APK の配布とアプリ内更新の適用確認は保留。CI のデバッグ署名 APK はランナーごとに署名が変わり得るため、更新インストールは署名不一致で失敗し得る。
+
+## 10. 実機不具合修正（#274追加対応：2026-12-30）
+
+### 10.1 修正の背景と対応内容
+1. **SET_ALARM権限追加**: `wear/src/main/AndroidManifest.xml` に `<uses-permission android:name="com.android.alarm.permission.SET_ALARM" />` を追加。Samsung時計等で ACTION_SET_TIMER 起動時の `SecurityException` を解消し、SystemTimer 経路が確実に動作するようにした。
+2. **フォールバック正確性と exact alarm 対応**:
+   - `canScheduleExactAlarms()` が false の場合でも、`AlarmManager.setAlarmClock()` を優先して用いることで発火遅延（例: 60秒が92秒になる問題）を抑制し、失敗時は inexact フォールバックとする。
+   - `timer_set` / `timer_fallback` ログに `mode`（`system` / `exact` / `alarm_clock` / `inexact_fallback`）および例外種別（`reason`）を記録。
+   - フォールバック時表示を「アシスタント内蔵タイマーで開始」へ明確化。
+3. **フォールバック時の通知・フルスクリーン表示と振動分離**:
+   - `FallbackTimerReceiver` でフルスクリーン通知 (`setFullScreenIntent`) を有効化し、タイマー完了時に視覚的・触覚的に確実に把握できるようにした。
+   - 開始時の確認振動を 120ms（短め）、発火時の完了振動を 1200ms（長め）に分離。
+4. **画面向きの固定 (`nosensor`)**:
+   - 全 Activity (`MainActivity`, `LogsActivity`) に `android:screenOrientation="nosensor"` および `android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"` を指定。ジャイロによる回転や再生成を防ぐ。
+   - `FLAG_KEEP_SCREEN_ON` は聞き取り中およびエラー時等の操作中に限定し、完了時（`finishWithReply`）やエラー（`onSpeechError`）時に確実にクリアするよう制御。
+5. **Data Layer 経由のログ自動吸い上げ**:
+   - ウォッチ側で重要イベント時に `LogUploader.uploadRecentLogs` を通じて直近のログを Data Layer メッセージ (`/assistant/log_upload`) 経由でスマホへ自動転送。スマホ側の `PhoneAssistantListenerService` で受信し、スマホ内ファイル（`filesDir/watch_logs/received_watch.log`）に蓄積する。
+

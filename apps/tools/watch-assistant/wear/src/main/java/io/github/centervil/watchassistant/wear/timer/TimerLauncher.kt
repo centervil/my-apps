@@ -29,14 +29,11 @@ class TimerLauncher(private val context: Context, private val logger: EventLogge
                 context.startActivity(intent)
                 TimerLaunchResult.SystemTimer
             } else {
-                scheduleFallback(durationSeconds)
+                scheduleFallback(durationSeconds, "activity_not_found")
                 TimerLaunchResult.FallbackTimer
             }
-        } catch (_: ActivityNotFoundException) {
-            scheduleFallback(durationSeconds)
-            TimerLaunchResult.FallbackTimer
-        } catch (_: SecurityException) {
-            scheduleFallback(durationSeconds)
+        } catch (t: Throwable) {
+            scheduleFallback(durationSeconds, t.javaClass.simpleName)
             TimerLaunchResult.FallbackTimer
         }
     }
@@ -60,7 +57,7 @@ class TimerLauncher(private val context: Context, private val logger: EventLogge
         }
     }
 
-    private fun scheduleFallback(durationSeconds: Int) {
+    private fun scheduleFallback(durationSeconds: Int, reason: String) {
         val triggerAtMillis = System.currentTimeMillis() + durationSeconds * 1000L
         val intent = Intent(context, FallbackTimerReceiver::class.java).apply {
             putExtra(FallbackTimerReceiver.EXTRA_DURATION_SECONDS, durationSeconds)
@@ -81,14 +78,24 @@ class TimerLauncher(private val context: Context, private val logger: EventLogge
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             logger.log(
                 AssistantEvents.TIMER_FALLBACK,
-                meta = mapOf("mode" to "exact", "seconds" to durationSeconds.toString()),
+                meta = mapOf("mode" to "exact", "seconds" to durationSeconds.toString(), "reason" to reason),
             )
         } else {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-            logger.log(
-                AssistantEvents.TIMER_FALLBACK,
-                meta = mapOf("mode" to "inexact", "seconds" to durationSeconds.toString()),
-            )
+            // schedule using setAlarmClock if possible or fallback with exact/inexact and alarmClock info
+            val alarmClockInfo = AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent)
+            try {
+                alarmManager.setAlarmClock(alarmClockInfo, pendingIntent)
+                logger.log(
+                    AssistantEvents.TIMER_FALLBACK,
+                    meta = mapOf("mode" to "alarm_clock", "seconds" to durationSeconds.toString(), "reason" to reason),
+                )
+            } catch (_: Throwable) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                logger.log(
+                    AssistantEvents.TIMER_FALLBACK,
+                    meta = mapOf("mode" to "inexact_fallback", "seconds" to durationSeconds.toString(), "reason" to reason),
+                )
+            }
         }
     }
 }
