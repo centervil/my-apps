@@ -691,10 +691,13 @@ class UnifiedPwaServerTest(unittest.TestCase):
 
             status, _ = self.post_json(f"{base}/api/muse-queue", {"text": ""})
             self.assertEqual(400, status)
-            status, _ = self.post_json(
+            # Unknown id: the answer is recovered into the chat log
+            # instead of 404ing and losing it (2026-12-31 queue loss).
+            status, body = self.post_json(
                 f"{base}/api/muse-queue/reply", {"id": "nope", "reply": "x"}
             )
-            self.assertEqual(404, status)
+            self.assertEqual(200, status)
+            self.assertTrue(body["recovered"])
         finally:
             self.stop_server(httpd, thread)
 
@@ -1165,6 +1168,91 @@ class UnifiedPwaServerTest(unittest.TestCase):
             self.assertEqual([], body["events"])
         finally:
             self.stop_server(httpd, thread)
+
+
+    def test_muse_queue_reply_idempotent_and_recovery(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        added = server.muse_queue_add(config, lock, {"text": "質問A"})
+        first = server.muse_queue_reply(
+            config, lock, {"id": added["id"], "reply": "返答A"}
+        )
+        self.assertEqual("answered", first["status"])
+        again = server.muse_queue_reply(
+            config, lock, {"id": added["id"], "reply": "返答A"}
+        )
+        self.assertTrue(again["deduped"])
+        # Lost item: reply still lands in the chat log, retry is idempotent.
+        recovered = server.muse_queue_reply(
+            config, lock, {"id": "lost-id", "reply": "返答B"}
+        )
+        self.assertTrue(recovered["recovered"])
+        retry = server.muse_queue_reply(
+            config, lock, {"id": "lost-id", "reply": "返答B"}
+        )
+        self.assertTrue(retry["deduped"])
+        history = server.chat_history(config, "unified-pwa")["messages"]
+        muse_texts = [m["text"] for m in history if m["role"] == "muse"]
+        self.assertEqual(["返答A", "返答B"], muse_texts)
+
+    def test_muse_queue_add_dedupes_readded_question(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        first = server.muse_queue_add(config, lock, {"text": "同じ質問"})
+        second = server.muse_queue_add(config, lock, {"text": "同じ質問"})
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["deduped"])
+        self.assertEqual(
+            1, len(server.muse_queue_list(config, pending_only=True)["items"])
+        )
+        history = server.chat_history(config, "unified-pwa")["messages"]
+        user_texts = [m["text"] for m in history if m["role"] == "user"]
+        self.assertEqual(["同じ質問"], user_texts)
+
+    def test_muse_queue_add_after_loss_does_not_duplicate_chat(self) -> None:
+        # Question already in the chat log but its queue item was lost:
+        # re-adding creates a fresh item without duplicating the question.
+        config = self.make_config()
+        lock = threading.RLock()
+        server._append_chat_log(config, lock, "user", "消えた質問")
+        server._append_chat_log(
+            config, lock, "system", "Museに聞いています。返答はここに追記されます。"
+        )
+        added = server.muse_queue_add(config, lock, {"text": "消えた質問"})
+        self.assertEqual("pending", added["status"])
+        history = server.chat_history(config, "unified-pwa")["messages"]
+        user_texts = [m["text"] for m in history if m["role"] == "user"]
+        self.assertEqual(["消えた質問"], user_texts)
+
+    def test_muse_queue_corrupt_file_is_not_overwritten(self) -> None:
+        config = self.make_config()
+        self.muse_queue_path.write_text("{broken", encoding="utf-8")
+        with self.assertRaises(server.BadRequestError):
+            server.muse_queue_add(
+                config, threading.RLock(), {"text": "質問"}
+            )
+        self.assertEqual(
+            "{broken", self.muse_queue_path.read_text(encoding="utf-8")
+        )
+
+    def test_muse_queue_concurrent_writers_lose_nothing(self) -> None:
+        # Separate lock objects simulate separate server processes sharing
+        # one data directory: the file lock must serialize load-modify-save.
+        config = self.make_config()
+
+        def writer(n: int) -> None:
+            lock = threading.RLock()
+            for i in range(25):
+                server._enqueue_muse(config, lock, f"q-{n}-{i}")
+
+        threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        items = server.muse_queue_list(config)["items"]
+        self.assertEqual(100, len(items))
+        self.assertEqual(100, len({item["id"] for item in items}))
 
 if __name__ == "__main__":
     unittest.main()

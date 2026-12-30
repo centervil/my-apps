@@ -23,6 +23,7 @@ reported as warnings in /api/state instead.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import mimetypes
 import os
@@ -40,6 +41,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+
+try:
+    import fcntl
+except ImportError:  # non-POSIX fallback: thread lock only
+    fcntl = None  # type: ignore[assignment]
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_PUBLIC_DIR = APP_DIR / "public"
@@ -282,6 +288,38 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
     )
 
 
+
+# --- Durable file writes ---------------------------------------------------
+# Queue/chat/agent-event files are load-modify-save JSON. The in-process
+# thread lock is not enough: a second server process sharing the same data
+# directory (a leftover verification instance did exactly this on
+# 2026-12-31, and queue items vanished) races the whole-file rewrite and
+# silently drops items. Every mutation therefore also takes an inter-process
+# flock on a per-file lock, and the temp file name is unique per writer so
+# concurrent writers cannot replace each other's half-written temp file.
+
+@contextlib.contextmanager
+def _file_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    handle = lock_path.open("a+")
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
 def _read_json_file(path: Path, warnings: list[str], label: str) -> Any:
     try:
         raw_text = path.read_text(encoding="utf-8")
@@ -348,11 +386,8 @@ def load_checks(path: Path) -> dict[str, dict[str, bool]]:
 
 
 def save_checks(path: Path, checks: dict[str, dict[str, bool]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp")
     text = json.dumps(checks, ensure_ascii=False, indent=2, sort_keys=True)
-    tmp_path.write_text(text + "\n", encoding="utf-8")
-    os.replace(tmp_path, path)
+    _atomic_write_text(path, text + "\n")
 
 
 def _derive_waiting(
@@ -575,15 +610,10 @@ def add_manga_card(
             if not (isinstance(e, dict) and e.get("id") == stored["id"])
         ]
         merged.append(stored)
-        config.manga_cards_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = config.manga_cards_path.with_name(
-            f".{config.manga_cards_path.name}.tmp"
-        )
-        tmp_path.write_text(
+        _atomic_write_text(
+            config.manga_cards_path,
             json.dumps({"items": merged}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
         )
-        os.replace(tmp_path, config.manga_cards_path)
     return {"ok": True, "id": stored["id"]}
 
 
@@ -784,19 +814,17 @@ def _append_chat_log(
     text: str,
     extra: dict[str, Any] | None = None,
 ) -> None:
-    with lock:
+    with lock, _file_lock(config.chat_log_path):
         entries = _load_chat_log(config.chat_log_path)
         entry: dict[str, Any] = {"role": role, "text": text, "at": iso_now()}
         if extra:
             entry.update(extra)
         entries.append(entry)
         entries = entries[-CHAT_LOG_LIMIT:]
-        config.chat_log_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = config.chat_log_path.with_name(f".{config.chat_log_path.name}.tmp")
-        tmp_path.write_text(
-            json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        _atomic_write_text(
+            config.chat_log_path,
+            json.dumps(entries, ensure_ascii=False, indent=2) + "\n",
         )
-        os.replace(tmp_path, config.chat_log_path)
 
 
 def _opencode_reply(
@@ -966,15 +994,10 @@ def append_activity(
     with lock:
         existing = _load_activity_events(config.activity_log_path)
         merged = _prune_activity(existing + events)
-        config.activity_log_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = config.activity_log_path.with_name(
-            f".{config.activity_log_path.name}.tmp"
-        )
-        tmp_path.write_text(
+        _atomic_write_text(
+            config.activity_log_path,
             "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in merged),
-            encoding="utf-8",
         )
-        os.replace(tmp_path, config.activity_log_path)
     return {"ok": True, "accepted": len(events), "stored": len(merged)}
 
 
@@ -1054,14 +1077,10 @@ def save_screen_state(
             states.items(), key=lambda kv: kv[1].get("received_at", ""), reverse=True
         )[:SCREEN_STATE_MAX_DEVICES]
         states = dict(ordered)
-        config.screen_state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = config.screen_state_path.with_name(
-            f".{config.screen_state_path.name}.tmp"
+        _atomic_write_text(
+            config.screen_state_path,
+            json.dumps(states, ensure_ascii=False, indent=2) + "\n",
         )
-        tmp_path.write_text(
-            json.dumps(states, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(tmp_path, config.screen_state_path)
     return {"ok": True, "device": device_id}
 
 
@@ -1246,7 +1265,7 @@ def record_agent_event(
 ) -> dict[str, Any] | None:
     """Append one sidebar-agent action. Never breaks the chat path."""
     try:
-        with lock:
+        with lock, _file_lock(config.agent_events_path):
             events = _load_agent_events(config.agent_events_path)
             last_seq = 0
             for event in events:
@@ -1264,15 +1283,10 @@ def record_agent_event(
                 "detail": detail or {},
             }
             events = (events + [entry])[-AGENT_EVENTS_MAX:]
-            config.agent_events_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = config.agent_events_path.with_name(
-                f".{config.agent_events_path.name}.tmp"
-            )
-            tmp_path.write_text(
+            _atomic_write_text(
+                config.agent_events_path,
                 "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events),
-                encoding="utf-8",
             )
-            os.replace(tmp_path, config.agent_events_path)
             return entry
     except Exception:  # noqa: BLE001 - monitoring must not break chat
         return None
@@ -1692,13 +1706,27 @@ def _load_muse_queue(path: Path) -> list[dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)]
 
 
+def _load_muse_queue_strict(path: Path) -> list[dict[str, Any]]:
+    """Load for mutation. A corrupt queue file must never be silently
+    treated as empty and then overwritten: that erases every pending
+    question. Refuse the mutation and keep the file for recovery."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BadRequestError(
+            500, f"muse queue file is unreadable, refusing to overwrite: {exc}"
+        ) from exc
+    if not isinstance(raw, list):
+        raise BadRequestError(500, "muse queue file is not a list, refusing to overwrite")
+    return [item for item in raw if isinstance(item, dict)]
+
+
 def _save_muse_queue(path: Path, items: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp")
-    tmp_path.write_text(
-        json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        path, json.dumps(items, ensure_ascii=False, indent=2) + "\n"
     )
-    os.replace(tmp_path, path)
 
 
 def _enqueue_muse(
@@ -1731,23 +1759,58 @@ def _enqueue_muse(
         "recent_activity": events,
         "recent_activity_summary": activity_summary(events),
     }
-    with lock:
-        items = _load_muse_queue(config.muse_queue_path)
+    with lock, _file_lock(config.muse_queue_path):
+        items = _load_muse_queue_strict(config.muse_queue_path)
         items.append(item)
         _save_muse_queue(config.muse_queue_path, items)
     return item
+
+
+# Re-adding the same question (e.g. a hook worker recovering from a lost
+# queue item) must not duplicate it in the queue or in the chat history.
+QUEUE_DEDUPE_MINUTES = 30
+
+
+def _recent_same_question(
+    config: Config, text: str
+) -> dict[str, Any] | None:
+    for item in reversed(_load_muse_queue(config.muse_queue_path)):
+        if str(item.get("text") or "").strip() != text:
+            continue
+        if _is_fresh(item.get("created_at"), QUEUE_DEDUPE_MINUTES):
+            return item
+        return None
+    return None
+
+
+def _chat_already_has_question(config: Config, text: str) -> bool:
+    """True when the same user question is already in the recent chat log
+    with no Muse reply after it (the re-add recovery case)."""
+    seen = False
+    for entry in _load_chat_log(config.chat_log_path):
+        if entry.get("role") == "user" and str(entry.get("text") or "").strip() == text:
+            seen = _is_fresh(entry.get("at"), QUEUE_DEDUPE_MINUTES)
+        elif seen and entry.get("role") == "muse":
+            seen = False
+    return seen
 
 
 def muse_queue_add(config: Config, lock: threading.Lock, payload: dict[str, Any]) -> dict[str, Any]:
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
         raise BadRequestError(400, "text is required")
+    text = text.strip()
+    existing = _recent_same_question(config, text)
+    if existing is not None:
+        return {"id": existing["id"], "status": existing.get("status"), "deduped": True}
+    already_in_chat = _chat_already_has_question(config, text)
     item = _enqueue_muse(config, lock, text)
-    _append_chat_log(config, lock, "user", text.strip())
-    _append_chat_log(config, lock, "system", "Museに聞いています。返答はここに追記されます。")
+    if not already_in_chat:
+        _append_chat_log(config, lock, "user", text)
+        _append_chat_log(config, lock, "system", "Museに聞いています。返答はここに追記されます。")
     record_agent_event(
         config, lock, "dispatch",
-        user_text=text.strip(),
+        user_text=text,
         detail={"queue_id": item["id"], "via": "muse-queue-api"},
     )
     return {"id": item["id"], "status": "pending"}
@@ -1767,26 +1830,46 @@ def muse_queue_reply(config: Config, lock: threading.Lock, payload: dict[str, An
         raise BadRequestError(400, "id is required")
     if not isinstance(reply, str) or not reply.strip():
         raise BadRequestError(400, "reply is required")
-    with lock:
-        items = _load_muse_queue(config.muse_queue_path)
+    extra: dict[str, Any] = {}
+    continue_url = payload.get("continue_url")
+    # Only accept Muse's own origin for the continue link.
+    if isinstance(continue_url, str) and continue_url.startswith(
+        "https://muse.ai/"
+    ):
+        extra["continue_url"] = continue_url
+    with lock, _file_lock(config.muse_queue_path):
+        items = _load_muse_queue_strict(config.muse_queue_path)
         for item in items:
             if item.get("id") == item_id:
+                if item.get("status") == "answered":
+                    # Idempotent: a retried write-back must not duplicate
+                    # the reply in the chat history.
+                    return {"ok": True, "id": item_id, "status": "answered",
+                            "deduped": True}
                 item["reply"] = reply
                 item["status"] = "answered"
                 item["answered_at"] = iso_now()
+                if extra.get("continue_url"):
+                    item["continue_url"] = extra["continue_url"]
                 _save_muse_queue(config.muse_queue_path, items)
-                extra: dict[str, Any] = {}
-                continue_url = payload.get("continue_url")
-                # Only accept Muse's own origin for the continue link.
-                if isinstance(continue_url, str) and continue_url.startswith(
-                    "https://muse.ai/"
-                ):
-                    extra["continue_url"] = continue_url
-                    item["continue_url"] = continue_url
-                    _save_muse_queue(config.muse_queue_path, items)
                 _append_chat_log(config, lock, "muse", reply, extra=extra)
                 return {"ok": True, "id": item_id, "status": "answered"}
-    raise BadRequestError(404, "queue item not found")
+        # The item is gone (lost write, manual cleanup, ...). The answer
+        # must still reach the user: record it in the chat log and leave a
+        # tombstone so a retry stays idempotent instead of 404ing.
+        items.append({
+            "id": item_id,
+            "text": "",
+            "status": "answered",
+            "reply": reply,
+            "created_at": iso_now(),
+            "answered_at": iso_now(),
+            "recovered": True,
+            **({"continue_url": extra["continue_url"]} if extra else {}),
+        })
+        _save_muse_queue(config.muse_queue_path, items)
+        _append_chat_log(config, lock, "muse", reply, extra=extra)
+        return {"ok": True, "id": item_id, "status": "answered", "recovered": True}
 
 
 class UnifiedServer(ThreadingHTTPServer):
@@ -2029,8 +2112,39 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": "internal error"})
 
 
+_instance_lock_handle = None
+
+
+def _acquire_instance_lock(config: Config) -> None:
+    """Refuse to start a second server on the same data directory.
+
+    A leftover verification instance sharing the production data files
+    raced the queue file and made dispatched questions vanish
+    (2026-12-31). Verification instances must point every data path at a
+    scratch directory; UNIFIED_PWA_ALLOW_MULTIPLE=1 overrides explicitly.
+    """
+    global _instance_lock_handle
+    if os.environ.get("UNIFIED_PWA_ALLOW_MULTIPLE") == "1" or fcntl is None:
+        return
+    lock_path = config.muse_queue_path.parent / ".server.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        print(
+            f"another unified-pwa instance already owns {lock_path.parent}; "
+            "refusing to start (set UNIFIED_PWA_ALLOW_MULTIPLE=1 to override)",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    _instance_lock_handle = handle
+
+
 def main() -> None:
     config = load_config()
+    _acquire_instance_lock(config)
     server = UnifiedServer((config.host, config.port), config)
     host, port = server.server_address[:2]
     print(f"unified-pwa listening on http://{host}:{port}", flush=True)
