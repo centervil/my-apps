@@ -198,23 +198,39 @@ adb shell am start -S \
      - `watch-assistant-phone-<version>-debug.apk`
      - `SHA256SUMS.txt`
    - `-unsigned.apk` は**そのままではインストール不可**。tailnet 内で `scripts/sign-release.sh` により後署名する。
+   - 署名済みアセットは `watch-assistant-{wear,phone}-<version>-signed.apk` として Release に追加される。
    - `-debug.apk` は**デバッグ署名**で、プロトタイプの初回配置用。CI ランナーごとに署名が変わり得るため、
-     アプリ内更新のインストールは署名不一致で失敗する可能性がある（Release notes にも明記）。
+     アプリ内更新の対象にはしない。
    - リリースノートには、署名鍵の保管設計（my-environment #230）確定まで本番署名を行わないこと、
      署名確定まで更新適用を保証しないことを記載する。
 2. 本番署名（設計確定後）: tailnet 内で `scripts/sign-release.sh` を実行し、
    未署名 APK を署名して `apksigner verify` と SHA-256 を確認する。
    必要なら `--upload watch-assistant-v<version>` で Release に署名済み APK を追加する
    （スクリプトの既定はアップロードしない）。詳しい環境変数は上記「署名方針と tailnet 内での後署名」を参照。
-3. ウォッチアプリは起動時に24時間間隔で GitHub Releases を確認し、現在より新しい
-   `watch-assistant-v*`（draft / prerelease を除く）に `wear` を含む `.apk` があれば
-   「更新 vX.Y.Z」ボタンと通知を表示する。
-   - 更新検知の対象は `wear` を含む `.apk` アセット（`-unsigned.apk` / `-debug.apk` を含む）。
-     現時点では署名の都合上、実更新の適用は未検証・未保証。
-4. ボタンを押すと APK をダウンロードして `PackageInstaller` の確認画面を開く。
-   初回は「不明なアプリのインストール」許可が必要で、未許可なら設定画面へ案内する。
-   インストール可否は確認画面でユーザーが承認する。
-   本番署名（同一署名鍵での署名済み APK）が用意できるまで、更新インストールの成功は保証されない。
+3. wear / phone は起動時（phone はコンパニオンサービス起動時も）に 6 時間間隔で GitHub Releases を確認し、
+   現在より新しい `watch-assistant-v*`（draft / prerelease を除く）に**自分側の `-signed.apk`** があれば
+   自動でダウンロード・検証・インストールを開始する。
+   - 資産選択は core の `UpdateAssetSelector`。unsigned / debug、相手側の資産、Release タグとバージョンが
+     一致しない資産は選ばない。署名済み資産が無い Release は「更新なし」扱いで何も起きない。
+   - ダウンロード後、確定済み署名証明書 SHA-256 と照合し、不一致ならインストールせずログに残す。
+   - インストール許可（「不明なアプリのインストール」）が無い場合は、初回のみ通知＋設定画面誘導を行う。
+     状態は端末内に永続化され、毎回は鳴らさない。許可後は通常の自動経路に戻る。
+   - ログは `update_check` / `update_available` / `update_asset_selected` / `update_download` /
+     `update_install` / `update_install_result` / `update_permission_required` 等で観察できる。
+4. 手動の「更新」ボタン（wear）を押した場合も同じ経路でダウンロード・インストールを行う。
+   未許可なら設定画面を開く。API 31+ では `USER_ACTION_NOT_REQUIRED`、API 34+ では
+   `setRequestUpdateOwnership` を試行し、OS が確認画面を要求した場合のみ `UpdateInstallReceiver` が応答する。
+5. phone コンパニオンの初回プロビジョニング（release 版で `run-as` 不可の方向け）:
+   - 未設定時にアプリ／サービス起動でワンタイムコードを生成し、logcat（タグ
+     `WatchAssistantProvisioning`、`provisioning_code=...`）にのみ出力する（10 分有効・1 回限り・5 回失敗でロック）。
+   - 同じコードを使って broadcast でバックエンド URL を投入する:
+     ```bash
+     adb shell am broadcast -a io.github.centervil.watchassistant.action.PROVISION \
+       -p io.github.centervil.watchassistant \
+       --es code <code> --es backend_url http://<tailscale-host>:8787
+     ```
+   - 設定済みの端末では受け付けない。コード・URL はアプリの永続ログには記録しない。
+     ロックアウト時はアプリデータのクリア／再インストールで復旧する。
 
 PR / main push では同じワークフローが backend テスト・core テスト・debug APK ビルドを実行し、
 debug APK を Actions の artifact（14日保存）として保存します。
@@ -250,9 +266,10 @@ debug APK を Actions の artifact（14日保存）として保存します。
 | 「音声認識を利用できません」 | ウォッチに自アプリ以外の音声認識サービスがあるか（Wear OS の言語設定・オフライン音声認識）。ログの `speech_unavailable.reason`（`only_self` なら自スタブのみ）と `listen_start.recognizer` を確認 |
 | 音声認識が即 `ERROR_SPEECH_TIMEOUT` になる | `listen_start.recognizer` が自アプリの `WatchAssistantRecognitionService` を指していないか確認（通常は自スタブを除外して明示選択する） |
 | タイマーが鳴らない（フォールバック時） | 通知権限、`alarmManager.canScheduleExactAlarms()` の状態（不正確アラームは遅延し得る） |
-| 更新ボタンが出ない | アプリの versionName より新しいタグか、24時間経過しているか、Release が draft/prerelease でないか、アセット名に `wear` と `.apk` が含まれるか |
-| 更新のインストール画面が出ない | ウォッチで「不明なアプリのインストール」を許可したか、ダウンロードログ（`update_install`）を確認 |
-| 更新インストールが署名不一致で失敗する | CI のデバッグ署名 APK はランナーごとに署名が変わり得る。本番署名確定までは更新適用未保証（アンインストール後に再配置） |
+| 更新が検知されない | アプリの versionName より新しいタグか、6時間経過しているか、Release が draft/prerelease でないか、`watch-assistant-{wear,phone}-<version>-signed.apk` が Release にあるか（ログの `update_none.reason` を確認） |
+| 更新のインストールが始まらない | 「不明なアプリのインストール」許可の有無、ログの `update_permission_required` / `update_install`（`fingerprint_mismatch` 等）を確認 |
+| 更新APKの検証に失敗する | ログの `update_install.result`（`fingerprint_mismatch` / `no_signature` / `package_mismatch`）を確認。署名済み資産が確定フィンガープリントと一致しているか確認 |
+| phone の初回設定を無人投入したい | 未設定状態でアプリ／サービスを起動し、logcat の `provisioning_code` を取得して `PROVISION` broadcast を送る。設定済みなら拒否される |
 | `-unsigned.apk` をインストールできない | 未署名のため。tailnet 内で `scripts/sign-release.sh` により後署名するか、初回配置は `-debug.apk` を使う |
 
 ## 既知の制約・次段階

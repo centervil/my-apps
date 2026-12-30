@@ -18,10 +18,66 @@ class CompanionSettings(context: Context) {
             prefs.edit().putString(KEY_API_TOKEN, value).apply()
         }
 
+    var lastUpdateCheckMillis: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
+        }
+
+    var updatePermissionPrompted: Boolean
+        get() = prefs.getBoolean(KEY_UPDATE_PERMISSION_PROMPTED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_UPDATE_PERMISSION_PROMPTED, value).apply()
+        }
+
+    var updateStatus: String
+        get() = prefs.getString(KEY_UPDATE_STATUS, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_UPDATE_STATUS, value).apply()
+        }
+
+    var provisioningCode: String?
+        get() = prefs.getString(KEY_PROVISIONING_CODE, null)
+        set(value) {
+            prefs.edit().putString(KEY_PROVISIONING_CODE, value).apply()
+        }
+
+    var provisioningIssuedAtMillis: Long
+        get() = prefs.getLong(KEY_PROVISIONING_ISSUED_AT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_PROVISIONING_ISSUED_AT, value).apply()
+        }
+
+    var provisioningFailedAttempts: Int
+        get() = prefs.getInt(KEY_PROVISIONING_FAILED_ATTEMPTS, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_PROVISIONING_FAILED_ATTEMPTS, value).apply()
+        }
+
+    var provisioningLocked: Boolean
+        get() = prefs.getBoolean(KEY_PROVISIONING_LOCKED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PROVISIONING_LOCKED, value).apply()
+        }
+
     fun save(backendUrl: String, apiToken: String) {
         prefs.edit()
             .putString(KEY_BACKEND_URL, backendUrl)
             .putString(KEY_API_TOKEN, apiToken)
+            .apply()
+    }
+
+    fun saveProvisioningState(
+        code: String?,
+        issuedAtMillis: Long,
+        failedAttempts: Int,
+        locked: Boolean,
+    ) {
+        prefs.edit()
+            .putString(KEY_PROVISIONING_CODE, code)
+            .putLong(KEY_PROVISIONING_ISSUED_AT, issuedAtMillis)
+            .putInt(KEY_PROVISIONING_FAILED_ATTEMPTS, failedAttempts)
+            .putBoolean(KEY_PROVISIONING_LOCKED, locked)
             .apply()
     }
 
@@ -31,5 +87,12 @@ class CompanionSettings(context: Context) {
         private const val PREFS_NAME = "companion_settings"
         private const val KEY_BACKEND_URL = "backend_url"
         private const val KEY_API_TOKEN = "api_token"
+        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
+        private const val KEY_UPDATE_PERMISSION_PROMPTED = "update_permission_prompted"
+        private const val KEY_UPDATE_STATUS = "update_status"
+        private const val KEY_PROVISIONING_CODE = "provisioning_code"
+        private const val KEY_PROVISIONING_ISSUED_AT = "provisioning_issued_at_ms"
+        private const val KEY_PROVISIONING_FAILED_ATTEMPTS = "provisioning_failed_attempts"
+        private const val KEY_PROVISIONING_LOCKED = "provisioning_locked"
     }
 }

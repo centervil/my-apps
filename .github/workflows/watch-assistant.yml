@@ -120,14 +120,22 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#watch-assistant-v}"
-          if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::Tag must be watch-assistant-vMAJOR.MINOR.PATCH (got ${GITHUB_REF_NAME})"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag must be watch-assistant-vMAJOR.MINOR.PATCH without leading zeros (got ${GITHUB_REF_NAME})"
             exit 1
           fi
           major=$((10#${BASH_REMATCH[1]}))
           minor=$((10#${BASH_REMATCH[2]}))
           patch=$((10#${BASH_REMATCH[3]}))
+          if (( minor > 99 || patch > 99 )); then
+            echo "::error::MINOR and PATCH must be 0..99 for monotonic versionCode (got ${GITHUB_REF_NAME})"
+            exit 1
+          fi
           version_code=$((major * 10000 + minor * 100 + patch))
+          if (( version_code < 1 || version_code > 2100000000 )); then
+            echo "::error::Computed versionCode is out of Android range: ${version_code}"
+            exit 1
+          fi
           echo "version_name=${version}" >> "$GITHUB_OUTPUT"
           echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
 
