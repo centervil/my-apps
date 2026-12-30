@@ -37,6 +37,10 @@ apps/unified-pwa/
 | `OPENCODE_BASE_URL` | `http://127.0.0.1:3002` | OpenCode Web API のベース URL |
 | `OPENCODE_TIMEOUT` | `120` | OpenCode API 呼び出しのタイムアウト秒 |
 | `PORT` | `8317` | 待ち受けポート（既定バインドは `127.0.0.1`） |
+| `CHAT_TIMEOUT` | `30` | 即時エージェント応答のタイムアウト秒。超過時はClaudeへフォールバック |
+| `CHAT_MODEL_PROVIDER` / `CHAT_MODEL_ID` | 未指定 | 未指定ならOpenCode既定の高速モデル。課金モデルは本人承認が要る |
+| `CHAT_LOG_PATH` | `apps/unified-pwa/data/chat-log.json` | サイドバー会話履歴の保存先 |
+| `REPO_DIR` | アプリの2つ上のディレクトリ | 本番未反映変更（live_edit）の検出対象リポジトリ |
 
 ## OCI ホストへの初回配置
 
@@ -149,7 +153,7 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 
 - メイン4画面タブ: 朝の俯瞰 / 今日読むもの / 判断・対応待ち / 運用状況
 - サイドバー上部: 状態ストリップ（承諾待ち件数・夜中進捗・未対応件数）
-- サイドバー: エージェント（即時、文脈注入済みの永続OpenCodeセッション）と Museに聞く（非同期キュー）を切替。muse.ai埋め込みは実機で不可が確定し撤去（2026-12-30）
+- サイドバー: 即時エージェント（文脈なし・速度優先）がすぐ答え、文脈・判断・修正が要るものは自動でMuseへディスパッチされ、返答が同じ欄に追記される（2026-12-30設計変更）
 - チェック操作は即時に画面へ反映し、`POST /api/check` で永続化。対応待ちのチェック済み項目は「拾い待ち」に移動、マンガは「読んだもの」へ移動
 
 ## 共通チャット契約（ウォッチアシスタント #274 と共通化前提）
@@ -161,8 +165,7 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 ```json
 {
   "source": "unified-pwa",
-  "text": "今日の判断待ちは？",
-  "session_id": "任意。前回の返答に含まれるID"
+  "text": "今日の判断待ちは？"
 }
 ```
 
@@ -170,8 +173,8 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 
 ```json
 {
-  "reply": "エージェントの返答テキスト",
-  "session_id": "ses_..."
+  "reply": "エージェントの返答テキスト（ディスパッチ時は中継文）",
+  "dispatched": false
 }
 ```
 
@@ -180,8 +183,7 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 ```json
 {
   "ok": false,
-  "error": "理由",
-  "session_id": "分かっていれば含む"
+  "error": "理由"
 }
 ```
 
@@ -194,7 +196,8 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
   `{"parts":[{"type":"text","text":"文脈プレフィクス + text"}]}` を送信します
 - OpenCode 応答の `parts[].text` を連結して `reply` とします
 - タイムアウトは HTTP 504、接続不可・上流エラーは HTTP 502 の JSON で返します
-- 同じ `session_id` を渡すと会話セッションを継続します（UI は `sessionStorage` に保持）
+- セッションは継続しません（速度優先のステートレス応答）。会話履歴はサーバー側チャットログに残ります
+- `dispatched: true` の場合はClaudeへ振り分け済みで、`queue_id` が付きます。返答はチャット履歴へ追記されます
 
 ## 既知の制約
 
@@ -223,31 +226,61 @@ python3 -m unittest discover -s tests -v
 CI: `.github/workflows/unified-pwa.yml`（`apps/unified-pwa/**` 変更時のみ unittest を実行）。
 
 
-## サイドバーチャットの文脈注入
+## サイドバーエージェントとClaudeディスパッチ（2026-12-30設計変更）
 
-サイドバーのエージェントは、OCI上のOpenCode永続セッション（directory＝my-appsリポジトリ）で動く。
-セッション開始時に `~/.config/unified-pwa/context.md`（生成物）を文脈として注入する。
-生成物は手書き編集せず、正本から再生成する：
+本人の実機フィードバックに基づく設計。文脈注入した永続セッションは応答が遅く
+（実測：挨拶1往復25秒、モデル経由では42秒）、文脈を持つ相手の代替にもならないため廃止した。
 
-```bash
-python3 apps/unified-pwa/deploy/build-context.py \
-  --agent-ops-dir ~/workspace/my-environment/docs/agent-ops \
-  --out /tmp/unified-pwa-context.md
-bash apps/unified-pwa/deploy/sync-context.sh /tmp/unified-pwa-context.md
-```
+- サイドバーエージェントの強みは速度だけ。文脈は持たせず、メッセージごとに
+  新規セッション（directory=`/tmp`、モデル未指定＝OpenCode既定の高速モデル）で
+  即答する。実測3.6秒（2026-12-30、OCI上）。
+- 自分で答えられない場合（本人の文脈・好み・経緯が要る／判断・承諾が要る／
+  アプリの修正・機能追加／実データ確認が要る／自信がない）は、エージェントが
+  `[[MUSE]]` マーカーを出し、サーバーが質問をMuseキューへ投入して、
+  本人には即座に中継文（「Museに聞いています」等）を返す。
+  Museの返答はチャット履歴へ追記され、サイドバーが10秒ポーリングで表示する。
+- 即時エージェントがタイムアウト・エラー（既定30秒、`CHAT_TIMEOUT`）の場合も
+  同じくMuseへフォールバックする。
+- 手動切替UIは廃止し、自動振り分けに一本化した。`POST /api/muse-queue` の
+  直接投入も残してある（投入・返答ともチャット履歴へ記録される）。
+- 会話履歴はサーバー側 `data/chat-log.json`（`CHAT_LOG_PATH`）に残る。
+  役割は user / assistant（即時エージェント）/ muse / system（中継文）。
+- モデルを変える場合は `CHAT_MODEL_PROVIDER` / `CHAT_MODEL_ID`。
+  課金が絡むモデル選択は本人の事前承認が要る。
+- 旧・文脈注入（`build-context.py` / `sync-context.sh` / `context-preferences.md`）は
+  廃止。定期同期ジョブ側の文脈再生成・同期も不要になった。
 
-文脈の内容が変わるとサーバーがハッシュで検知し、次回メッセージで新セッションへ切り替える。
-モデルは環境変数 `CHAT_MODEL_PROVIDER` / `CHAT_MODEL_ID`（既定 gemini-proxy / gemini-flash-2。
-OpenCode無料枠は枯渇するため既定モデルにしない）。
+Museキューの配送：質問はOCI上のキュー（`data/muse-queue.json`）へ入り、
+Muse側のhook `unified-pwa-muse-queue` が `GET /api/muse-queue/pending` を
+ポーリングして検知し、担当スレッドのClaudeが文脈込みで処理して
+`POST /api/muse-queue/reply` で返信を書き戻す。
 
-## Museに聞く（非同期キュー）
+## 即時変更（本番直接編集）とリポジトリ反映の運用
 
-サイドバーから Muse 本人へ非同期で聞く経路。質問は `POST /api/muse-queue` で
-OCI上のキュー（data/muse-queue.json）へ入り、Muse側のhookが
-`GET /api/muse-queue/pending` をポーリングして検知し、処理後に
-`POST /api/muse-queue/reply` で返信を書き戻す。サイドバーは30秒ポーリングで表示する。
+アプリの修正指示はClaudeへディスパッチされる。反映は次の2段階で行う。
+
+1. **即時変更**：ClaudeがOCI上の稼働コード（`~/workspace/my-apps/apps/unified-pwa/`）を
+   直接編集して即反映する。リポジトリへはpushしない。
+   - `public/` の変更はリロードで反映。`server.py` の変更は
+     `systemctl --user restart unified-pwa` が要る。
+   - 編集前に動作確認（`python3 -m unittest discover -s tests` と実画面/API確認）。
+   - 未反映の本番変更は `/api/state` の `live_edit` に出て、状態ストリップに
+     「本番未反映の変更 N件」と表示される。自動更新タイマーは作業ツリーが
+     汚れている間スキップする（上書き防止）ため、未反映の間はmainの更新も止まる。
+   - 壊れた場合の戻し方：`git -C ~/workspace/my-apps checkout -- apps/unified-pwa`
+     （未追跡ファイルは `git -C ~/workspace/my-apps clean -fd apps/unified-pwa`）。
+     `server.py` を戻したらサービス再起動。
+2. **正規反映**：変更が固まったら、Claudeが本番差分をブランチ化し、
+   PR＋テスト＋CIを通してmainへマージする。マージ後はOCI側チェックアウトを
+   `git pull --ff-only` でmainに合わせ（作業ツリーをきれいにして）、
+   自動更新タイマーを再び効かせる。
+
+誰がいつPR化するか：即時変更を行ったClaude（担当スレッド）が、変更の区切りごとに
+その場でPR化まで担う。本人が「固まった」と言った時点でも同様。
+未反映表示が残り続ける状態を放置しない。
 
 ## 定期同期
 
-waiting.json と文脈ファイルの定期同期は、Muse側の既存ジョブ
+waiting.json の定期同期は、Muse側の既存ジョブ
 `dashboard-status-refresh`（6時間ごと、夜間除く）に相乗りしている（実行枠節約のため）。
+文脈ファイルの同期は廃止済み。

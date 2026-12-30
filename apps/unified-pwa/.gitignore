@@ -4,3 +4,6 @@ data/.checks.json.tmp
 data/chat-sessions.json
 data/muse-queue.json
 data/.*.tmp
+data/chat-log.json
+data/.chat-log.json.tmp
+data/.muse-queue.json.tmp
