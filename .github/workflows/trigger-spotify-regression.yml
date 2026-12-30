@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
+    paths:
+      - 'apps/ui-automations/spotify-automation/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
   workflow_dispatch:
   
 jobs:
@@ -21,6 +23,6 @@ jobs:
           event-type: spotify-regression
           client-payload: >-
             {
-              "ref": "${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}"
+              "ref": "${{ github.ref_name }}"
             }
  
