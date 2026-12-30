@@ -625,6 +625,7 @@
         };
       }
 
+      const APP_VERSION = "2026-12-30.1";
       let currentTab = "morning";
       const activityBuffer = [];
       let activityTimer = null;
@@ -1111,6 +1112,17 @@
           const response = await fetch("/api/state", { cache: "no-store" });
           if (!response.ok) throw new Error("HTTP " + response.status);
           const data = await response.json();
+          // Installed PWAs can resume an old page without navigation, so
+          // old code kept running and never sent activity/screen state.
+          // If the server has a newer client, reload once to pick it up.
+          if (data.app_version && data.app_version !== APP_VERSION) {
+            const key = "upwa-reloaded-for-" + data.app_version;
+            if (!sessionStorage.getItem(key)) {
+              sessionStorage.setItem(key, "1");
+              window.location.reload();
+              return;
+            }
+          }
           state.data = data;
           $("#load-error").hidden = true;
           renderAll();
@@ -1256,7 +1268,23 @@
 
         if ("serviceWorker" in navigator) {
           window.addEventListener("load", () => {
-            navigator.serviceWorker.register("/sw.js").catch(() => {});
+            navigator.serviceWorker
+              .register("/sw.js")
+              .then((registration) => {
+                const checkUpdate = () => registration.update().catch(() => {});
+                document.addEventListener("visibilitychange", () => {
+                  if (!document.hidden) checkUpdate();
+                });
+                window.addEventListener("focus", checkUpdate);
+                window.setInterval(checkUpdate, 3600000);
+              })
+              .catch(() => {});
+            let reloading = false;
+            navigator.serviceWorker.addEventListener("controllerchange", () => {
+              if (reloading) return;
+              reloading = true;
+              window.location.reload();
+            });
           });
         }
 
