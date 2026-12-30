@@ -13,7 +13,7 @@
 - [x] 10. workflow の versionCode 単調性ガード追加（範囲・先頭ゼロ・上限）と design.md への根拠記載
 - [x] 11. core テスト実行（Gradle `:core:test`）、wear/phone コンパイル確認、manifest XML 構文確認
 - [x] 12. README / docs/issues/298 / 開発ログ更新、コミット・PR 作成（Actions 見積り・検証済み／未検証を明記）
-- [ ] 13. CI 成功確認
+- [x] 13. CI 成功確認（PR #303: Build and Test / Test and debug build / dex-launcher tests 全 pass）
 
 ## 検証・運用（Muse / 親）
 - [ ] 14. 実機で署名済み Release を使い、許可済み端末での自動ダウンロード・インストールを確認
