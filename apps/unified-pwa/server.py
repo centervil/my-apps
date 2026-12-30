@@ -29,7 +29,7 @@ import sys
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -59,6 +59,11 @@ OVERNIGHT_DONE_LIMIT = 5
 # the question to Muse through the muse queue (hook pickup), replying to the
 # user immediately with an interim message.
 DISPATCH_MARKER = "[[MUSE]]"
+
+# Bump on every client-visible change. The client compares this with the
+# version baked into index.html and reloads itself when they differ, so an
+# installed PWA resumed without navigation still picks up new code.
+APP_VERSION = "2026-12-30.1"
 
 SOURCE_PREFIXES = {
     "unified-pwa": (
@@ -364,6 +369,7 @@ def build_state(config: Config) -> dict[str, Any]:
     overnight, ops = _derive_status(config, warnings)
     manga = _derive_manga(config, checks, warnings)
     return {
+        "app_version": APP_VERSION,
         "generated_at": iso_now(),
         "waiting": waiting,
         "overnight": overnight,
@@ -642,6 +648,18 @@ def _prune_activity(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return kept[-ACTIVITY_LOG_MAX_EVENTS:]
 
 
+# Verification/diagnostic traffic must never land in the production log:
+# the sidebar agent reads it as the user's real activity.
+NON_PRODUCTION_DEVICE_PREFIXES = ("verify-", "diag")
+
+
+def _is_non_production_device(device: Any) -> bool:
+    if not isinstance(device, dict):
+        return False
+    device_id = str(device.get("id") or "")
+    return device_id.startswith(NON_PRODUCTION_DEVICE_PREFIXES)
+
+
 def append_activity(
     config: Config, lock: threading.Lock, payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -650,9 +668,13 @@ def append_activity(
         raise BadRequestError(400, "events array is required")
     if len(raw_events) > ACTIVITY_BATCH_MAX:
         raise BadRequestError(400, f"events batch too large (max {ACTIVITY_BATCH_MAX})")
-    events = [e for e in (_sanitize_event(raw) for raw in raw_events) if e is not None]
+    events = [
+        e
+        for e in (_sanitize_event(raw) for raw in raw_events)
+        if e is not None and not _is_non_production_device(e.get("device"))
+    ]
     if not events:
-        raise BadRequestError(400, "no valid events")
+        return {"ok": True, "accepted": 0, "stored": len(recent_activity(config, 500))}
     with lock:
         existing = _load_activity_events(config.activity_log_path)
         merged = _prune_activity(existing + events)
@@ -670,7 +692,12 @@ def append_activity(
 
 def recent_activity(config: Config, limit: int = 100) -> list[dict[str, Any]]:
     limit = max(1, min(limit, 500))
-    return _load_activity_events(config.activity_log_path)[-limit:]
+    events = [
+        e
+        for e in _load_activity_events(config.activity_log_path)
+        if not _is_non_production_device(e.get("device"))
+    ]
+    return events[-limit:]
 
 
 def _sanitize_screen_state(raw: Any) -> dict[str, Any] | None:
@@ -726,6 +753,8 @@ def save_screen_state(
     config: Config, lock: threading.Lock, payload: dict[str, Any]
 ) -> dict[str, Any]:
     snapshot = _sanitize_screen_state(payload.get("screen_state", payload))
+    if snapshot is not None and _is_non_production_device(snapshot.get("device")):
+        return {"ok": True, "ignored": True}
     if snapshot is None:
         raise BadRequestError(400, "screen_state object is required")
     device_id = snapshot["device"]["id"] or "unknown"
@@ -749,7 +778,11 @@ def save_screen_state(
 
 
 def latest_screen_state(config: Config) -> dict[str, Any] | None:
-    states = _load_screen_states(config.screen_state_path)
+    states = {
+        k: v
+        for k, v in _load_screen_states(config.screen_state_path).items()
+        if not _is_non_production_device(v.get("device"))
+    }
     if not states:
         return None
     return max(states.values(), key=lambda s: s.get("received_at", ""))
@@ -780,7 +813,30 @@ def screen_state_summary(snapshot: dict[str, Any] | None) -> str:
     open_details = snapshot.get("open_details") or []
     if open_details:
         lines.append("開いている詳細: " + " / ".join(open_details))
+    age = _age_minutes(snapshot.get("received_at") or snapshot.get("at"))
+    if age is not None and age >= 10:
+        lines.append(
+            f"（注意：この画面状態は約{int(age)}分前のもので、"
+            "今見ている画面と違う可能性があります）"
+        )
     return "\n".join(lines)
+
+
+JST = timezone(timedelta(hours=9))
+
+
+def now_jst_text() -> str:
+    return datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _age_minutes(stamp: Any) -> float | None:
+    try:
+        moment = datetime.fromisoformat(str(stamp))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - moment).total_seconds() / 60
 
 
 def activity_summary(events: list[dict[str, Any]]) -> str:
@@ -793,6 +849,13 @@ def activity_summary(events: list[dict[str, Any]]) -> str:
             f"- {str(event.get('at', ''))[11:19]} {event.get('type', '')}"
             f"（タブ: {event.get('tab') or '-'}）{suffix}"
         )
+    if events:
+        age = _age_minutes(events[-1].get("received_at") or events[-1].get("at"))
+        if age is not None and age >= 10:
+            lines.append(
+                f"（注意：最終の操作記録は約{int(age)}分前です。"
+                "最近の操作が記録されていない可能性があります）"
+            )
     return "\n".join(lines)
 
 
@@ -847,7 +910,12 @@ def handle_chat(
             snapshot = _sanitize_screen_state(payload["screen_state"])
         if snapshot is None:
             snapshot = latest_screen_state(config)
-    context_text = ""
+    context_text = (
+        f"\n【現在時刻】{now_jst_text()} JST。"
+        "時刻や経過時間はこの現在時刻を使って答えてください。"
+        "操作ログや画面状態のタイムスタンプから現在時刻を推測しないでください。"
+        "ログが古い・無い場合は、その旨を踏まえて答えてください。\n---\n"
+    )
     if snapshot:
         context_text = (
             "\n【ユーザーが今見ている画面】\n" + screen_state_summary(snapshot) + "\n---\n"

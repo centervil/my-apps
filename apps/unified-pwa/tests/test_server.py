@@ -651,5 +651,72 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual("waiting", server.latest_screen_state(config)["tab"])
 
 
+
+    def test_verify_and_diag_traffic_never_lands_in_production_log(self) -> None:
+        httpd, thread, base = self.start_server()
+        try:
+            status, body = self.post_json(
+                f"{base}/api/activity",
+                {"events": [
+                    {"type": "tab_switch", "tab": "waiting",
+                     "device": {"id": "verify-1", "label": "検証"}, "detail": {}},
+                    {"type": "diag_probe", "tab": "morning",
+                     "device": {"id": "diag", "label": "diag"}, "detail": {}},
+                ]},
+            )
+            self.assertEqual(200, status)
+            self.assertEqual(0, body["accepted"])
+            status, listing = self.get_json(f"{base}/api/activity?limit=10")
+            self.assertEqual([], listing["events"])
+
+            payload = self._screen_state_payload()
+            payload["device"] = {"id": "verify-1", "label": "検証",
+                                 "viewport": {"w": 400, "h": 800}}
+            status, body = self.post_json(
+                f"{base}/api/screen-state", {"screen_state": payload}
+            )
+            self.assertEqual(200, status)
+            self.assertTrue(body.get("ignored"))
+            status, body = self.get_json(f"{base}/api/screen-state")
+            self.assertIsNone(body["screen_state"])
+        finally:
+            self.stop_server(httpd, thread)
+
+    def test_chat_prompt_carries_current_jst_time_and_stale_log_note(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        # Stale verification-era event already sitting in the log file.
+        stale = {
+            "type": "tab_switch",
+            "at": "2026-12-30T16:30:05+09:00",
+            "received_at": "2026-12-30T07:17:03+00:00",
+            "tab": "waiting",
+            "device": {"id": "dev-1", "label": "", "viewport": {"w": None, "h": None}},
+            "detail": {"to": "waiting"},
+        }
+        self.activity_log_path.write_text(
+            json.dumps(stale, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        captured = {}
+
+        def fake_reply(cfg, prefix, text):
+            captured["prefix"] = prefix
+            return "ok"
+
+        with mock.patch.object(server, "_fast_chat_reply", fake_reply):
+            result = server.handle_chat(
+                config, lock, {"source": "unified-pwa", "text": "長くね？"}
+            )
+        self.assertEqual("ok", result["reply"])
+        self.assertIn("【現在時刻】", captured["prefix"])
+        self.assertIn(server.now_jst_text()[:13], captured["prefix"])
+        self.assertIn("推測しないでください", captured["prefix"])
+        self.assertIn("最終の操作記録は約", captured["prefix"])
+
+    def test_state_carries_app_version_for_client_reload(self) -> None:
+        state = server.build_state(self.make_config())
+        self.assertEqual(server.APP_VERSION, state["app_version"])
+
+
 if __name__ == "__main__":
     unittest.main()
