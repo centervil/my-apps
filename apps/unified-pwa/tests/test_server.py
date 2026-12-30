@@ -461,6 +461,131 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(1, history["muse_pending"]["count"])
         self.assertTrue(history["muse_pending"]["oldest_created_at"])
 
+    def test_chat_prompt_carries_app_knowledge_and_displayed_data(self) -> None:
+        # Resident agent (2026-12-31): app-closed questions are answered
+        # in-app, so the prompt must carry compact app knowledge plus a
+        # summary of the displayed data, and dispatch must be the exception.
+        calls: list[tuple[str, dict]] = []
+        config = self.make_config()
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_opencode("2件あります", calls)
+        ):
+            result = server.handle_chat(
+                config, threading.RLock(),
+                {"source": "unified-pwa", "text": "要対応は何件？"},
+            )
+        self.assertFalse(result["dispatched"])
+        prompt = calls[1][1]["parts"][0]["text"]
+        self.assertIn("常駐エージェント", prompt)
+        self.assertIn("【このアプリ】", prompt)
+        self.assertIn("【表示データ】", prompt)
+        self.assertIn("対応待ちA", prompt)
+        self.assertIn("作品1", prompt)
+        self.assertIn(server.EDIT_MARKER, prompt)
+        self.assertIn("アプリに閉じた話を安易にMuseへ回さない", prompt)
+        # Internal ledger fields must not leak into the summary.
+        self.assertNotIn("secret-note", prompt)
+        self.assertNotIn("chat-secret", prompt)
+        self.assertLessEqual(
+            len(server.state_summary(config)), server.STATE_SUMMARY_MAX_CHARS
+        )
+
+    def test_chat_edit_marker_starts_in_app_edit_job(self) -> None:
+        calls: list[tuple[str, dict]] = []
+        config = self.make_config()
+        started: dict = {}
+
+        def fake_start(cfg, lock, user_text, instruction, screen_state):
+            started.update(user_text=user_text, instruction=instruction)
+            return {"reply": "アプリ内で修正しています。", "dispatched": False,
+                    "editing": True, "job_id": "job1"}
+
+        with mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode(
+                "[[EDIT]]\n要対応画面の見出しを大きくする", calls),
+        ), mock.patch.object(server, "_start_edit_job", fake_start):
+            result = server.handle_chat(
+                config, threading.RLock(),
+                {"source": "unified-pwa", "text": "見出し大きくして"},
+            )
+        self.assertTrue(result["editing"])
+        self.assertFalse(result["dispatched"])
+        self.assertEqual("見出し大きくして", started["user_text"])
+        self.assertEqual("要対応画面の見出しを大きくする", started["instruction"])
+        self.assertEqual(
+            [], server.muse_queue_list(config, pending_only=True)["items"]
+        )
+
+    def _make_edit_repo(self, build_ok: bool) -> tuple[server.Config, Path]:
+        repo = self.root / "repo"
+        app = repo / "apps" / "unified-pwa"
+        src = app / "frontend" / "src"
+        src.mkdir(parents=True)
+        (src / "App.tsx").write_text("old\n", encoding="utf-8")
+        (app / "server.py").write_text("server\n", encoding="utf-8")
+        deploy = app / "deploy"
+        deploy.mkdir()
+        (deploy / "build-frontend.sh").write_text(
+            "#!/usr/bin/env bash\nexit " + ("0" if build_ok else "1") + "\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+             "commit", "-qm", "init"],
+            check=True,
+        )
+        config = self.make_config()
+        config.repo_dir = repo
+        return config, app
+
+    def test_edit_job_applies_in_scope_and_reverts_out_of_scope(self) -> None:
+        config, app = self._make_edit_repo(build_ok=True)
+
+        def fake_edit(cfg, prompt, **kwargs):
+            (app / "frontend" / "src" / "App.tsx").write_text("new\n", encoding="utf-8")
+            (app / "server.py").write_text("hacked\n", encoding="utf-8")
+            return "見出しを大きくしました。"
+
+        with mock.patch.object(server, "_opencode_reply", fake_edit):
+            server._run_edit_job(
+                config, threading.RLock(), "job1", "見出し大きくして",
+                "見出しを大きくする", None,
+            )
+        self.assertEqual(
+            "new\n", (app / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            "server\n", (app / "server.py").read_text(encoding="utf-8")
+        )
+        history = server.chat_history(config, "unified-pwa")
+        self.assertEqual("assistant", history["messages"][-1]["role"])
+        self.assertIn("アプリ内で修正しました", history["messages"][-1]["text"])
+        self.assertEqual(
+            [], server.muse_queue_list(config, pending_only=True)["items"]
+        )
+
+    def test_edit_job_build_failure_reverts_and_dispatches_to_muse(self) -> None:
+        config, app = self._make_edit_repo(build_ok=False)
+
+        def fake_edit(cfg, prompt, **kwargs):
+            (app / "frontend" / "src" / "App.tsx").write_text("broken\n", encoding="utf-8")
+            return "変えました。"
+
+        with mock.patch.object(server, "_opencode_reply", fake_edit):
+            server._run_edit_job(
+                config, threading.RLock(), "job2", "見出し大きくして",
+                "見出しを大きくする", None,
+            )
+        self.assertEqual(
+            "old\n", (app / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+        )
+        pending = server.muse_queue_list(config, pending_only=True)["items"]
+        self.assertEqual(1, len(pending))
+        self.assertIn("見出し大きくして", pending[0]["text"])
+
     def test_chat_falls_back_to_muse_dispatch_on_error(self) -> None:
         config = self.make_config()
         lock = threading.RLock()
