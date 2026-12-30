@@ -9,19 +9,15 @@ const DESKTOP_UA =
 const THREAD_ID = "123e4567-e89b-12d3-a456-426614174000";
 
 describe("buildMuseContinueLink", () => {
-  it("opens the Muse Android app via intent URL with web fallback", () => {
+  it("opens plain https on Android (in-app browser), not the Muse app", () => {
+    // intent:// attempts measured 2026-12-30/31: hatch scheme failed
+    // silently, https data URI fell back to external Chrome. Plain
+    // https with target=_blank is what opens the in-app browser.
     const link = buildMuseContinueLink(undefined, ANDROID_UA);
-    expect(link.href).toBe(
-      "intent://chat#Intent;action=android.intent.action.VIEW;" +
-        "category=android.intent.category.BROWSABLE;scheme=hatch;" +
-        "package=com.facebook.aura;" +
-        "S.browser_fallback_url=https%3A%2F%2Fmuse.ai;end",
-    );
+    expect(link.href).toBe("https://muse.ai");
     expect(link.webUrl).toBe("https://muse.ai");
-    expect(link.opensApp).toBe(true);
-    // Installed-PWA intent taps can fail silently (2026-12-30 measured),
-    // so Android also needs the caller's timed web fallback.
-    expect(link.needsTimedFallback).toBe(true);
+    expect(link.opensApp).toBe(false);
+    expect(link.needsTimedFallback).toBe(false);
   });
 
   it("targets the owning thread on Android when continue_url has one", () => {
@@ -29,11 +25,8 @@ describe("buildMuseContinueLink", () => {
       `https://muse.ai/thread/${THREAD_ID}`,
       ANDROID_UA,
     );
-    expect(link.href).toContain(`intent://thread/${THREAD_ID}#Intent;`);
-    expect(link.href).toContain(
-      "S.browser_fallback_url=" +
-        encodeURIComponent(`https://muse.ai/thread/${THREAD_ID}`),
-    );
+    expect(link.href).toBe(`https://muse.ai/thread/${THREAD_ID}`);
+    expect(link.opensApp).toBe(false);
   });
 
   it("uses the hatch scheme on iOS and keeps the web URL for fallback", () => {
@@ -58,6 +51,6 @@ describe("buildMuseContinueLink", () => {
   it("ignores continue_url values outside muse.ai", () => {
     const link = buildMuseContinueLink("https://example.com/thread/x", ANDROID_UA);
     expect(link.webUrl).toBe("https://muse.ai");
-    expect(link.href).toContain("intent://chat#Intent;");
+    expect(link.href).toBe("https://muse.ai");
   });
 });
