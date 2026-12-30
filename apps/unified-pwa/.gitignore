@@ -7,3 +7,6 @@ data/.*.tmp
 data/chat-log.json
 data/.chat-log.json.tmp
 data/.muse-queue.json.tmp
+data/activity-log.jsonl
+data/screen-state.json
+data/.screen-state.json.tmp
