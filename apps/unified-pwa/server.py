@@ -70,6 +70,13 @@ OVERNIGHT_DONE_LIMIT = 5
 DISPATCH_MARKER = "[[MUSE]]"
 EDIT_MARKER = "[[EDIT]]"
 
+# Shown to the user when a question is dispatched to Muse. Fixed
+# server-side wording: letting the fast model write this line produced
+# handoff-memo phrasing ("〜とのことです") shown to the user
+# (2026-12-31 feedback). The model's own text after the marker is kept
+# as a handoff note on the queue item, never displayed.
+DISPATCH_INTERIM = "Museに確認しています。少し待ってください。返答はここに追記されます。"
+
 # Compact resident knowledge: what the app is, where things live, how a
 # small UI edit is applied. Kept short on purpose — every chat message pays
 # for it, and the 15KB context injection tried on 2026-12-30 was too slow.
@@ -79,8 +86,9 @@ APP_KNOWLEDGE = (
     "状態（運用状況の一覧）。右（スマホは下）がこのサイドバー会話。"
     "データはサーバー側にあり全端末で同期される。チェック・既読・会話・操作ログもサーバー保存。"
     "表示データの鮮度は各画面に出る。対応待ち台帳の同期は6時間周期、運用データは毎時再生成。"
-    "見た目の小さな変更（文言・色・大きさ・並び・表示/非表示）はあなた自身が"
-    "本番フロント（frontend/src/）を編集してビルド・即反映できる。"
+    "見た目の小さな変更（文言・色・大きさ・並び・表示/非表示）と、"
+    "フロント（frontend/src/）の範囲で直せる不具合修正は、あなた自身が"
+    "本番フロントを編集してビルド・即反映できる。"
     "未反映変更として状態ストリップに表示され、固まったら担当がPRで正規反映する。"
     "機能追加・データ源やAPIの変更・大きな作り替えはあなたの範囲外でMuse行き。\n"
 )
@@ -104,13 +112,24 @@ SOURCE_PREFIXES = {
         "（3）見た目の小さな変更指示（文言・色・大きさ・並び・表示/非表示）は、"
         "1行目に " + EDIT_MARKER + " とだけ書き、2行目以降に編集担当への"
         "自己完結した具体的な変更指示を書く（対象画面と変更内容を明記）。"
-        "（4）一般知識や簡単な相談。\n"
+        "（4）アプリの不具合報告（「開かない」「変だ」「前と違う」等）は、"
+        "まずあなたが受け止めて、【直近の会話】【直近の操作】"
+        "【ユーザーが今見ている画面】から何が起きているかを切り分ける。"
+        "フロント（frontend/src/）の範囲で直せるものは（3）と同じく "
+        + EDIT_MARKER + " で編集ジョブにして自分で直す（リンクの開き方、"
+        "ボタンの挙動、表示の崩れ等も含む）。"
+        "直せない・原因が分からない場合でも、まず受け止めと切り分け結果を"
+        "自分の言葉で本人に返し、本当にMuseが要る場合だけ回す。"
+        "不具合報告をそのままMuseへ回さないこと。"
+        "（5）一般知識や簡単な相談。\n"
         "【Museへ回す】次の場合だけ、1行目に " + DISPATCH_MARKER
-        + " とだけ書き、2行目に本人への短い中継文を一文だけ書く（例：Museに聞いています。返答はここに追記されます）。引き継ぎメモや詳細は書かないこと（質問原文がそのまま渡る）。"
+        + " とだけ書き、2行目以降にMuseへの引き継ぎメモを短く書く"
+        "（本人には表示されない。表示文はサーバーが固定文を出す）。"
         "（a）本人の文脈・好み・過去の経緯が要る判断、（b）承諾・お金・第三者・"
         "不可逆なことが要る、（c）アプリの外の実データ確認が要る"
         "（【表示データ】に無いもの）、（d）機能追加・データ源やAPIの変更・"
-        "大きな作り替え、（e）表示データを見ても自信がない。"
+        "大きな作り替え（フロント範囲の不具合修正はここに含めない）、"
+        "（e）表示データを見ても自信がない。"
         "アプリに閉じた話を安易にMuseへ回さないこと。\n"
         "現在時刻は【現在時刻】だけを正とし、操作ログや画面状態の時刻を"
         "現在と混同しないこと。直前の会話への言及（例：「長くね？」）は"
@@ -1492,8 +1511,11 @@ def _dispatch_to_muse(
     screen_state: dict[str, Any] | None = None,
     event_type: str = "dispatch",
     failure: str = "",
+    handoff_note: str = "",
 ) -> dict[str, Any]:
-    item = _enqueue_muse(config, lock, text, screen_state=screen_state)
+    item = _enqueue_muse(
+        config, lock, text, screen_state=screen_state, handoff_note=handoff_note
+    )
     _append_chat_log(config, lock, "system", interim)
     record_agent_event(
         config, lock, event_type,
@@ -1603,8 +1625,13 @@ def handle_chat(
         instruction = reply.lstrip()[len(EDIT_MARKER):].strip() or text
         return _start_edit_job(config, lock, text, instruction, snapshot)
     if source == "unified-pwa" and reply.lstrip().startswith(DISPATCH_MARKER):
-        interim = reply.lstrip()[len(DISPATCH_MARKER):].strip() or "Museに聞いています。返答はここに追記されます。"
-        return _dispatch_to_muse(config, lock, text, interim, screen_state=snapshot)
+        # Text after the marker is a handoff note for Muse, not display
+        # text; the user sees the fixed interim sentence.
+        handoff_note = reply.lstrip()[len(DISPATCH_MARKER):].strip()
+        return _dispatch_to_muse(
+            config, lock, text, DISPATCH_INTERIM,
+            screen_state=snapshot, handoff_note=handoff_note,
+        )
     if source == "unified-pwa":
         _append_chat_log(config, lock, "assistant", reply)
     record_agent_event(
@@ -1679,6 +1706,7 @@ def _enqueue_muse(
     lock: threading.Lock,
     text: str,
     screen_state: dict[str, Any] | None = None,
+    handoff_note: str = "",
 ) -> dict[str, Any]:
     snapshot = screen_state if screen_state is not None else latest_screen_state(config)
     if snapshot is not None and not _is_fresh(
@@ -1693,6 +1721,8 @@ def _enqueue_muse(
         "reply": "",
         "created_at": iso_now(),
         "answered_at": None,
+        # Sidebar agent's handoff memo for Muse; not shown to the user.
+        "handoff_note": handoff_note.strip()[:1000],
         # What the user was looking at and doing when they asked, so the
         # dispatched Muse can answer in context. Fresh data is also
         # available via GET /api/context.
