@@ -1,0 +1,23 @@
+# Tasks: Issue 298 - watch-assistant 自動更新
+
+## 実装・自動検証（このリポジトリ）
+- [x] 1. 現状確認（wear/phone の更新経路、manifest、versionCode ワークフロー、既存タグ）
+- [x] 2. core 資産選択ポリシーのテストを先に追加（signed のみ・相手側除外・命名ゆれ・タグ不一致・draft/prerelease・署名済み無し）
+- [x] 3. core `UpdateAssetSelector` 実装と更新間隔 6h 化、`UpdateManager` の選択ロジック置換
+- [x] 4. core `CertificatePin` とテストを追加（正規化・一致判定）、APK ダウンロード後の照合を wear/phone に追加
+- [x] 5. core プロビジョニング判定のテストを先に追加し、`ProvisioningPolicy` を実装
+- [x] 6. wear 自動更新: 許可あり時の自動 DL/インストール、API 31+/34+ パラメータ、許可無しの初回のみ通知＋設定誘導、常時ログ
+- [x] 7. phone companion 自動更新: `UpdateManager` / `UpdateInstallReceiver` / `EventLogger`、manifest 権限・receiver、最小の更新状態表示
+- [x] 8. phone 常駐サービス起動時チェック（6h スロットル）を採用し実装
+- [x] 9. phone 初回プロビジョニング: ワンタイムコード logcat、exported receiver、EventLogger 秘匿キー除外
+- [x] 10. workflow の versionCode 単調性ガード追加（範囲・先頭ゼロ・上限）と design.md への根拠記載
+- [x] 11. core テスト実行（Gradle `:core:test`）、wear/phone コンパイル確認、manifest XML 構文確認
+- [x] 12. README / docs/issues/298 / 開発ログ更新、コミット・PR 作成（Actions 見積り・検証済み／未検証を明記）
+- [ ] 13. CI 成功確認
+
+## 検証・運用（Muse / 親）
+- [ ] 14. 実機で署名済み Release を使い、許可済み端末での自動ダウンロード・インストールを確認
+- [ ] 15. 許可未付与端末で初回のみ通知＋設定誘導が出ること、許可後の通常経路復帰を確認
+- [ ] 16. phone companion の自動更新と設定保持、常駐サービス起動時チェックを確認
+- [ ] 17. release 版 phone へのワンタイムコード broadcast プロビジョニングを確認
+- [ ] 18. 署名不一致 APK が拒否されログに残ることを確認

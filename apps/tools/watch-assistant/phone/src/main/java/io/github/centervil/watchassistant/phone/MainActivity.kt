@@ -10,17 +10,25 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.centervil.watchassistant.core.BackendEndpoint
+import io.github.centervil.watchassistant.phone.logging.EventLogger
+import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
+import io.github.centervil.watchassistant.phone.update.UpdateManager
 
 class MainActivity : Activity() {
     private lateinit var settings: CompanionSettings
     private lateinit var urlInput: EditText
     private lateinit var tokenInput: EditText
     private lateinit var statusView: TextView
+    private lateinit var updateStatusView: TextView
+    private lateinit var updateManager: UpdateManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = CompanionSettings(this)
+        val logger = EventLogger(this)
+        updateManager = UpdateManager(applicationContext, logger)
+        ProvisioningManager(applicationContext, logger).ensureCode()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 48, 48, 48)
@@ -69,6 +77,10 @@ class MainActivity : Activity() {
             textSize = 14f
             text = if (settings.isConfigured()) "設定済み" else "未設定"
         }
+        updateStatusView = TextView(this).apply {
+            textSize = 14f
+            text = "更新状態: " + settings.updateStatus.ifBlank { "未確認" }
+        }
         val scroll = ScrollView(this).apply {
             addView(root)
             layoutParams = LinearLayout.LayoutParams(
@@ -86,8 +98,24 @@ class MainActivity : Activity() {
         root.addView(tokenNote)
         root.addView(saveButton)
         root.addView(statusView)
+        root.addView(updateStatusView)
         setContentView(scroll)
         urlInput.visibility = View.VISIBLE
+        updateManager.checkOnLaunch(
+            trigger = "launch",
+            onStatus = { message ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        updateStatusView.text = "更新状態: $message"
+                    }
+                }
+            },
+        )
+    }
+
+    override fun onDestroy() {
+        updateManager.shutdown()
+        super.onDestroy()
     }
 
     private fun save() {

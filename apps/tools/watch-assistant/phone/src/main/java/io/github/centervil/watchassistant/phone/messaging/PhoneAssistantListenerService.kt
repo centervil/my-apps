@@ -7,12 +7,24 @@ import io.github.centervil.watchassistant.core.AssistantProtocol
 import io.github.centervil.watchassistant.core.BackendResult
 import io.github.centervil.watchassistant.core.ErrorCodes
 import io.github.centervil.watchassistant.phone.backend.HttpBackendClient
+import io.github.centervil.watchassistant.phone.logging.EventLogger
+import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
+import io.github.centervil.watchassistant.phone.update.UpdateManager
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class PhoneAssistantListenerService : WearableListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
+    private lateinit var updateManager: UpdateManager
+
+    override fun onCreate() {
+        super.onCreate()
+        val logger = EventLogger(applicationContext)
+        ProvisioningManager(applicationContext, logger).ensureCode()
+        updateManager = UpdateManager(applicationContext, logger)
+        updateManager.checkOnLaunch(trigger = "service")
+    }
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
         if (messageEvent.path == AssistantProtocol.PATH_LOG_UPLOAD) {
@@ -50,6 +62,7 @@ class PhoneAssistantListenerService : WearableListenerService() {
     }
 
     override fun onDestroy() {
+        updateManager.shutdown()
         executor.shutdown()
         super.onDestroy()
     }

@@ -25,12 +25,21 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     try {
                         context.startActivity(confirmIntent)
+                        logger.log(
+                            AssistantEvents.UPDATE_INSTALL_RESULT,
+                            meta = mapOf("status" to "pending_user_action_confirmed_launched"),
+                        )
                     } catch (_: Throwable) {
                         logger.log(
                             AssistantEvents.UPDATE_INSTALL_RESULT,
                             meta = mapOf("status" to "confirm_launch_failed"),
                         )
                     }
+                } else {
+                    logger.log(
+                        AssistantEvents.UPDATE_INSTALL_RESULT,
+                        meta = mapOf("status" to "pending_user_action_without_intent"),
+                    )
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {

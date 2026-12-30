@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -31,5 +33,17 @@
                     android:pathPrefix="/assistant/request" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".provision.ProvisioningReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.centervil.watchassistant.action.PROVISION" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

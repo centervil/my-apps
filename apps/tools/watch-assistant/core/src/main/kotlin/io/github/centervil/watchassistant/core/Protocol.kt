@@ -5,7 +5,7 @@ object AssistantProtocol {
     const val PATH_RESPONSE = "/assistant/response"
     const val PATH_LOG_UPLOAD = "/assistant/log_upload"
     const val REQUEST_TIMEOUT_MILLIS = 20_000L
-    const val UPDATE_CHECK_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
+    const val UPDATE_CHECK_INTERVAL_MILLIS = 6L * 60 * 60 * 1000
     const val RELEASE_TAG_PREFIX = "watch-assistant-v"
     const val UPDATE_REPOSITORY = "centervil/my-apps"
 }
@@ -117,10 +117,14 @@ object AssistantEvents {
     const val UPDATE_AVAILABLE = "update_available"
     const val UPDATE_NONE = "update_none"
     const val UPDATE_CHECK_FAILED = "update_check_failed"
+    const val UPDATE_ASSET_SELECTED = "update_asset_selected"
     const val UPDATE_DOWNLOAD = "update_download"
     const val UPDATE_INSTALL = "update_install"
     const val UPDATE_INSTALL_RESULT = "update_install_result"
     const val UPDATE_PERMISSION_REQUIRED = "update_permission_required"
+    const val UPDATE_PERMISSION_GRANTED = "update_permission_granted"
+    const val PROVISIONING_CODE_ISSUED = "provisioning_code_issued"
+    const val PROVISIONING_RESULT = "provisioning_result"
     const val TTS_UNAVAILABLE = "tts_unavailable"
     const val SPEECH_UNAVAILABLE = "speech_unavailable"
 }

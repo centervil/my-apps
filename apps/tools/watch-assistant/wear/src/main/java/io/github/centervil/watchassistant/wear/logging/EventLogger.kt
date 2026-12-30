@@ -31,6 +31,7 @@ class EventLogger(context: Context) {
         }
         val allowTranscript = transcriptEnabled
         for ((key, value) in meta) {
+            if (key.lowercase() in SENSITIVE_KEYS) continue
             if (key == "text" && !allowTranscript) continue
             payload.put(key, value)
         }
@@ -76,5 +77,13 @@ class EventLogger(context: Context) {
         private const val TAG = "WatchAssistantLog"
         private const val MAX_BYTES = 256L * 1024L
         private val LOCK = Any()
+        private val SENSITIVE_KEYS = setOf(
+            "code",
+            "provisioning_code",
+            "backend_url",
+            "url",
+            "api_token",
+            "token",
+        )
     }
 }

@@ -88,13 +88,24 @@ class MainActivity : Activity() {
         buildUi()
         logger.log(AssistantEvents.APP_START, meta = mapOf("source" to source))
         handleTimerFiredIntent(intent)
-        updateManager.checkOnLaunch { update ->
-            if (isFinishing || isDestroyed) return@checkOnLaunch
-            pendingUpdate = update
-            updateButton.text = "更新 v${update.versionName}"
-            updateButton.visibility = View.VISIBLE
-            updateManager.notifyUpdateAvailable(update)
-        }
+        updateManager.checkOnLaunch(
+            trigger = "launch",
+            onUpdateAvailable = { update ->
+                if (isFinishing || isDestroyed) return@checkOnLaunch
+                pendingUpdate = update
+                updateButton.text = "更新 v${update.versionName}"
+                updateButton.visibility = View.VISIBLE
+            },
+            onStatus = { message ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (pendingUpdate != null) {
+                        updateButton.text = message
+                        updateButton.visibility = View.VISIBLE
+                    }
+                }
+            },
+        )
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
@@ -227,9 +238,9 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val update = pendingUpdate ?: return@setOnClickListener
                 updateButton.isEnabled = false
-                updateManager.downloadAndInstall(update) { message ->
+                updateManager.downloadAndInstall(update, automatic = false) { message ->
                     runOnUiThread {
-                        statusView.text = message
+                        updateButton.text = message
                         updateButton.isEnabled = true
                     }
                 }
