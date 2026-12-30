@@ -320,11 +320,13 @@ def _derive_waiting(
         thread = entry.get("thread")
         # Only the public fields are returned; note/chat_id/source_seq etc. are
         # internal ledger details and must never leave the server.
+        due = entry.get("due")
         result.append(
             {
                 "number": number,
                 "title": title if isinstance(title, str) else "",
                 "thread": thread if isinstance(thread, str) else "",
+                "due": due if isinstance(due, str) and due else None,
                 "checked": bool(checks["waiting"].get(str(number))),
             }
         )
@@ -334,6 +336,20 @@ def _derive_waiting(
 # "Overnight" completions must be recent. Without a window the top-5 done
 # items were weeks old and read as last night's progress (2026-12-30).
 OVERNIGHT_DONE_WINDOW_HOURS = 48
+
+# An item whose own updated_at is older than this is not presented as
+# current state without saying so: the UI labels it 長期未更新 with its
+# date and age. Generation time being fresh does not make items fresh
+# (2026-12-31 feedback: weeks-old items with wrong-looking dates).
+STALE_ITEM_DAYS = 14
+
+
+def _age_days(stamp: str | None) -> int | None:
+    parsed = _parse_stamp(stamp)
+    if parsed is None:
+        return None
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return max(0, age.days)
 
 
 def _derive_status(
@@ -358,6 +374,8 @@ def _derive_status(
         if not isinstance(item, dict):
             continue
         status = item.get("status") if isinstance(item.get("status"), str) else ""
+        updated_at = _str_or_none(item.get("updated_at"))
+        age_days = _age_days(updated_at)
         summary = {
             "id": item.get("id") if isinstance(item.get("id"), str) else "",
             "title": item.get("title") if isinstance(item.get("title"), str) else "",
@@ -366,9 +384,15 @@ def _derive_status(
             "status_label": _str_or_none(item.get("status_label")),
             "next_action": _next_action_text(item.get("next_action")),
             "due": _str_or_none(item.get("due")),
-            "updated_at": _str_or_none(item.get("updated_at")),
+            "updated_at": updated_at,
+            "age_days": age_days,
+            "stale": age_days is not None and age_days > STALE_ITEM_DAYS,
         }
-        ops.append(summary)
+        # waiting-* items are the 要対応 screen's content (ledger entries
+        # whose updated_at is just the ledger file's mtime). Listing them
+        # in 状態 too duplicated that screen with fake freshness.
+        if not summary["id"].startswith("waiting-"):
+            ops.append(summary)
 
         if status == "done":
             completed_at = _str_or_none(item.get("completed_at")) or summary["updated_at"] or ""
@@ -390,6 +414,12 @@ def _derive_status(
         if parsed is not None and parsed.astimezone(timezone.utc) >= cutoff:
             recent.append(entry)
     done = recent[:OVERNIGHT_DONE_LIMIT]
+    # Newest first everywhere: status.json order put the oldest handwritten
+    # items (2026-11-17) at the top of 状態, which read as current state.
+    by_recency = lambda i: i.get("updated_at") or ""  # noqa: E731
+    ops.sort(key=by_recency, reverse=True)
+    failed.sort(key=by_recency, reverse=True)
+    approval.sort(key=by_recency, reverse=True)
     return {"done": done, "failed": failed, "approval": approval}, ops, generated_at
 
 

@@ -214,7 +214,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
 
         self.assertEqual(2, len(state["waiting"]))
         first = state["waiting"][0]
-        self.assertEqual({"number", "title", "thread", "checked"}, set(first.keys()))
+        self.assertEqual(
+            {"number", "title", "thread", "due", "checked"}, set(first.keys())
+        )
         self.assertEqual(10, first["number"])
         self.assertEqual("対応待ちA", first["title"])
         self.assertEqual("[一時] スレッドA", first["thread"])
@@ -268,6 +270,55 @@ class UnifiedPwaServerTest(unittest.TestCase):
         done = state["overnight"]["done"]
         self.assertEqual(server.OVERNIGHT_DONE_LIMIT, len(done))
         self.assertEqual([f"done-{n}" for n in range(1, 6)], [i["id"] for i in done])
+
+    def test_ops_excludes_waiting_ledger_and_marks_stale_items(self) -> None:
+        # 2026-12-31 feedback: weeks-old items led 状態 and read as current.
+        # waiting-* duplicates 要対応 with the ledger mtime as fake freshness;
+        # old items must carry age/stale so the UI can label them.
+        now = datetime.now(timezone.utc)
+        items = [
+            {
+                "id": "waiting-10",
+                "kind": "task",
+                "title": "台帳項目",
+                "status": "waiting",
+                "updated_at": now.isoformat(),
+            },
+            {
+                "id": "routine-ancient",
+                "kind": "routine",
+                "title": "何週間も前の項目",
+                "status": "waiting",
+                "updated_at": (now - timedelta(days=43)).isoformat(),
+            },
+            {
+                "id": "routine-fresh",
+                "kind": "routine",
+                "title": "今日の項目",
+                "status": "in_progress",
+                "updated_at": now.isoformat(),
+            },
+            {
+                "id": "issue-old-decision",
+                "kind": "decision",
+                "title": "古い承諾待ち",
+                "status": "decision_needed",
+                "updated_at": (now - timedelta(days=20)).isoformat(),
+            },
+        ]
+        self.write_json(self.status_path, {"items": items})
+        state = server.build_state(self.make_config())
+        self.assertEqual(
+            ["routine-fresh", "issue-old-decision", "routine-ancient"],
+            [i["id"] for i in state["ops"]],
+        )
+        ancient = state["ops"][-1]
+        self.assertEqual(43, ancient["age_days"])
+        self.assertTrue(ancient["stale"])
+        self.assertFalse(state["ops"][0]["stale"])
+        approval = state["overnight"]["approval"]
+        self.assertEqual(["issue-old-decision"], [i["id"] for i in approval])
+        self.assertTrue(approval[0]["stale"])
 
     def test_missing_and_corrupt_files_return_warnings_without_crashing(self) -> None:
         self.waiting_path.unlink()

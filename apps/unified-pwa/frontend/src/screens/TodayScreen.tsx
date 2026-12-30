@@ -12,7 +12,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import StatusChip from "../components/StatusChip";
 import { logEvent } from "../activity";
 import type { ApiState, StatusItem } from "../types";
-import { statusLabel } from "../types";
+import { itemAgeLabel, statusLabel } from "../types";
 
 // 今日: Today型（Things / Todoist）。夜中の結果を先に、今日の判断を後に。
 function OvernightGroup({
@@ -122,6 +122,16 @@ export default function TodayScreen({
                 </Typography>
                 {item.next_action && <Typography>判断内容: {item.next_action}</Typography>}
                 {item.due && <Typography>期限: {item.due}</Typography>}
+                {itemAgeLabel(item) && (
+                  <Typography
+                    color={item.stale ? "warning.main" : "text.secondary"}
+                    variant="body2"
+                    sx={{ fontWeight: item.stale ? 700 : 400 }}
+                  >
+                    {item.stale ? "長期未更新・" : ""}
+                    {itemAgeLabel(item)}
+                  </Typography>
+                )}
               </CardContent>
             </Card>
           ))}

@@ -40,7 +40,9 @@ export default function App() {
   const [data, setData] = useState<ApiState | null>(null);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [opsFilter, setOpsFilter] = useState<OpsFilter>("all");
+  // Default to what needs attention, not the full registry: "all" led with
+  // weeks-old items and read as current state (2026-12-31 feedback).
+  const [opsFilter, setOpsFilter] = useState<OpsFilter>("attention");
   const [sheetOpen, setSheetOpen] = useState(false);
   const dataRef = useRef<ApiState | null>(null);
   dataRef.current = data;
