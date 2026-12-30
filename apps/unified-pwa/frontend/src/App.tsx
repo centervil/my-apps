@@ -167,6 +167,38 @@ export default function App() {
     return "更新: " + (Number.isNaN(parsed.getTime()) ? data.generated_at : parsed.toLocaleString("ja-JP"));
   })();
 
+  // Data age per screen: generated_at is only when the server assembled the
+  // response; the underlying sources can be hours older. Show each source's
+  // own timestamp so stale data never reads as current (2026-12-30).
+  const SOURCE_BY_TAB: Record<TabKey, { key: string; label: string }> = {
+    morning: { key: "status", label: "運用データ" },
+    manga: { key: "manga", label: "本棚データ" },
+    waiting: { key: "waiting", label: "対応待ち台帳" },
+    ops: { key: "status", label: "運用データ" },
+  };
+  const freshness = (() => {
+    if (!data?.sources) return null;
+    const { key, label } = SOURCE_BY_TAB[tab];
+    const source = data.sources[key];
+    if (!source || source.age_minutes == null) return null;
+    const age = source.age_minutes;
+    const ageLabel =
+      age < 60
+        ? `${age}分前`
+        : age < 60 * 24
+          ? `${Math.floor(age / 60)}時間${age % 60}分前`
+          : `${Math.floor(age / (60 * 24))}日前`;
+    const stamp = source.updated_at
+      ? new Date(source.updated_at).toLocaleString("ja-JP", {
+          month: "numeric",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "";
+    return { label, ageLabel, stamp, stale: age >= 120 };
+  })();
+
   const statusStrip = (
     <Stack
       direction="row"
@@ -314,6 +346,17 @@ export default function App() {
             />
           ))}
         </Tabs>
+
+        {freshness && (
+          <Alert
+            severity={freshness.stale ? "warning" : "info"}
+            sx={{ mb: 2 }}
+            role="status"
+          >
+            {freshness.label}は {freshness.stamp} 時点（{freshness.ageLabel}）のものです
+            {freshness.stale ? "。古い可能性があります。" : "。"}
+          </Alert>
+        )}
 
         {data ? (
           <>

@@ -30,9 +30,21 @@ export interface WaitingItem {
 export interface MangaItem {
   id: string;
   title: string;
+  series?: string;
+  episode?: string;
+  subtitle?: string;
+  app?: string;
   url?: string;
+  thumb?: string;
   note?: string;
+  status_label?: string;
+  added_at?: string;
   checked: boolean;
+}
+
+export interface SourceFreshness {
+  updated_at: string | null;
+  age_minutes: number | null;
 }
 
 export interface ApiState {
@@ -47,6 +59,7 @@ export interface ApiState {
   ops: StatusItem[];
   manga: MangaItem[];
   counts: { waiting: number; approval: number };
+  sources?: Record<string, SourceFreshness>;
   live_edit: { dirty: boolean; files: string[] };
   warnings: string[];
 }

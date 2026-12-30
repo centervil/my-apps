@@ -1,28 +1,35 @@
 {
   "items": [
     {
-      "id": "giant-killing",
-      "title": "GIANT KILLING",
-      "url": "https://pocket.shonenmagazine.com/",
-      "note": "マガポケで連載中。最新話と無料話の入口。"
+      "id": "magapoke-initial-d-323",
+      "app": "マガポケ",
+      "series": "頭文字D",
+      "episode": "Vol.323",
+      "subtitle": "混乱と孤独（後編）",
+      "url": "https://pocket.shonenmagazine.com/title/00553/episode/209570",
+      "thumb": "https://mgpk-cdn.magazinepocket.com/static/titles/553/title_grid_wide_o_20180627104047697ae9886a451b5b633d21614dcc1609.png",
+      "status_label": "レンタル済み・未読",
+      "added_at": "2026-12-30T06:15:00+09:00"
     },
     {
-      "id": "initial-d",
-      "title": "頭文字D",
-      "url": "https://pocket.shonenmagazine.com/",
-      "note": "マガポケで新装版が読める。入口はマガポケ。"
+      "id": "magapoke-giant-killing-326",
+      "app": "マガポケ",
+      "series": "GIANT KILLING",
+      "episode": "#326",
+      "url": "https://pocket.shonenmagazine.com/title/00715/episode/249117",
+      "thumb": "https://mgpk-cdn.magazinepocket.com/static/titles/715/title_grid_wide_o_20190129102605eff6095e96cd07765ba2fa63eba418f6.png",
+      "status_label": "レンタル済み・未読",
+      "added_at": "2026-12-30T06:15:00+09:00"
     },
     {
-      "id": "jump-plus",
-      "title": "ジャンプ＋ 今日の更新",
-      "url": "https://shonenjumpplus.com/",
-      "note": "ジャンプ＋の更新・無料話の入口。"
-    },
-    {
-      "id": "sunday-webry",
-      "title": "サンデーうぇぶり",
-      "url": "https://www.sunday-webry.com/",
-      "note": "サンデーうぇぶりの更新・無料話の入口。"
+      "id": "magapoke-giant-killing-327",
+      "app": "マガポケ",
+      "series": "GIANT KILLING",
+      "episode": "#327",
+      "url": "https://pocket.shonenmagazine.com/title/00715/episode/249118",
+      "thumb": "https://mgpk-cdn.magazinepocket.com/static/titles/715/title_grid_wide_o_20190129102605eff6095e96cd07765ba2fa63eba418f6.png",
+      "status_label": "レンタル済み・未読",
+      "added_at": "2026-12-30T06:15:00+09:00"
     }
   ]
 }

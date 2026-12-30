@@ -15,7 +15,8 @@ SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 PORT="${PORT:-8317}"
 HTTPS_PORT="${HTTPS_PORT:-3005}"
 WAITING_JSON="${WAITING_JSON:-$DATA_DIR/waiting.json}"
-STATUS_JSON="${STATUS_JSON:-$HOME/workspace/my-life/projects/dashboard/status.json}"
+STATUS_JSON="${STATUS_JSON:-$DATA_DIR/status.json}"
+MANGA_CARDS_PATH="${MANGA_CARDS_PATH:-$DATA_DIR/manga-cards.json}"
 CHECKS_PATH="${CHECKS_PATH:-$DATA_DIR/checks.json}"
 OPENCODE_BASE_URL="${OPENCODE_BASE_URL:-http://127.0.0.1:3002}"
 OPENCODE_TIMEOUT="${OPENCODE_TIMEOUT:-120}"
@@ -67,6 +68,7 @@ cat > "$CONFIG_DIR/env" <<EOF
 WAITING_JSON=$WAITING_JSON
 STATUS_JSON=$STATUS_JSON
 CHECKS_PATH=$CHECKS_PATH
+MANGA_CARDS_PATH=$MANGA_CARDS_PATH
 PORT=$PORT
 OPENCODE_BASE_URL=$OPENCODE_BASE_URL
 OPENCODE_TIMEOUT=$OPENCODE_TIMEOUT
@@ -77,11 +79,15 @@ chmod 600 "$CONFIG_DIR/env"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa.service" "$SYSTEMD_USER_DIR/unified-pwa.service"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-update.service" "$SYSTEMD_USER_DIR/unified-pwa-update.service"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-update.timer" "$SYSTEMD_USER_DIR/unified-pwa-update.timer"
-chmod +x "$PWA_DIR/deploy/install.sh" "$PWA_DIR/deploy/update.sh" "$PWA_DIR/deploy/sync-waiting.sh" "$PWA_DIR/deploy/build-frontend.sh"
+install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-status-refresh.service" "$SYSTEMD_USER_DIR/unified-pwa-status-refresh.service"
+install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-status-refresh.timer" "$SYSTEMD_USER_DIR/unified-pwa-status-refresh.timer"
+chmod +x "$PWA_DIR/deploy/install.sh" "$PWA_DIR/deploy/update.sh" "$PWA_DIR/deploy/sync-waiting.sh" "$PWA_DIR/deploy/build-frontend.sh" "$PWA_DIR/deploy/refresh-status.sh"
 
 systemctl --user daemon-reload
 systemctl --user enable --now unified-pwa.service
 systemctl --user enable --now unified-pwa-update.timer
+systemctl --user enable --now unified-pwa-status-refresh.timer
+systemctl --user start unified-pwa-status-refresh.service || warn "status.json の初回生成に失敗しました（gh 認証を確認してください）"
 
 if command -v loginctl >/dev/null 2>&1; then
   if ! loginctl enable-linger "$USER" 2>/dev/null; then

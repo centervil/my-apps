@@ -1,0 +1,7 @@
+[Unit]
+Description=Regenerate dashboard status.json for unified PWA
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/workspace/my-apps
+ExecStart=%h/workspace/my-apps/apps/unified-pwa/deploy/refresh-status.sh

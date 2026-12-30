@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly dashboard status refresh for unified PWA
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=120
+Unit=unified-pwa-status-refresh.service
+
+[Install]
+WantedBy=timers.target
