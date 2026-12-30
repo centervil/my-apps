@@ -14,6 +14,7 @@ existing data sources without becoming a source of truth itself:
 - POST /api/screen-state   (latest screen snapshot from the client)
 - GET  /api/screen-state
 - GET  /api/context        (screen state + recent activity, for Muse dispatch)
+- GET  /api/agent-events   (sidebar agent action log, cursor-based diff)
 
 Data paths and the OpenCode Web API endpoint are configured via environment
 variables. Missing or corrupt data files never crash the server; they are
@@ -25,6 +26,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import time
 import subprocess
 import sys
 import threading
@@ -194,6 +196,7 @@ class Config:
     muse_queue_path: Path = APP_DIR / "data" / "muse-queue.json"
     repo_dir: Path = APP_DIR.parents[1]
     activity_log_path: Path = APP_DIR / "data" / "activity-log.jsonl"
+    agent_events_path: Path = APP_DIR / "data" / "agent-events.jsonl"
     manga_cards_path: Path = APP_DIR / "data" / "manga-cards.json"
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
 
@@ -255,6 +258,7 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         muse_queue_path=path_value("MUSE_QUEUE_PATH", evidence_dir / "muse-queue.json"),
         repo_dir=path_value("REPO_DIR", base.parents[1]),
         activity_log_path=path_value("ACTIVITY_LOG_PATH", evidence_dir / "activity-log.jsonl"),
+        agent_events_path=path_value("AGENT_EVENTS_PATH", evidence_dir / "agent-events.jsonl"),
         screen_state_path=path_value("SCREEN_STATE_PATH", evidence_dir / "screen-state.json"),
     )
 
@@ -1180,6 +1184,135 @@ def state_summary(config: Config) -> str:
     return text[:STATE_SUMMARY_MAX_CHARS]
 
 
+# --- Sidebar agent action log (2026-12-31, user request) -------------------
+# The resident sidebar agent now answers and edits on its own; Muse must be
+# able to watch everything it did so the two stay in sync and the user can
+# move from the PWA into the Muse app without losing context. Every agent
+# action (self answer, dispatch to Muse, fallback, edit start/done/failed)
+# is appended here with a monotonic seq. Muse polls
+# GET /api/agent-events?since=<seq> and advances its cursor to next_cursor:
+# no misses, no duplicates. If pruning dropped events past the cursor, the
+# response says gap=true instead of silently skipping. Retention is bounded
+# by count only, so seq never resets while any event remains.
+
+AGENT_EVENTS_MAX = 5000
+AGENT_EVENTS_DEFAULT_LIMIT = 100
+AGENT_EVENTS_MAX_LIMIT = 500
+_AGENT_TEXT_MAX = 1000
+_AGENT_REPLY_MAX = 2000
+
+AGENT_EVENT_LABELS = {
+    "self_answer": "自己回答",
+    "dispatch": "Museへディスパッチ",
+    "fallback": "フォールバックでMuseへ",
+    "edit_started": "UI編集開始",
+    "edit_completed": "UI編集完了",
+    "edit_failed": "UI編集失敗（Museへ）",
+}
+
+
+def _load_agent_events(path: Path) -> list[dict[str, Any]]:
+    return _load_activity_events(path)  # same JSONL shape
+
+
+def record_agent_event(
+    config: Config,
+    lock: threading.Lock,
+    event_type: str,
+    *,
+    source: str = "unified-pwa",
+    user_text: str = "",
+    reply: str = "",
+    detail: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Append one sidebar-agent action. Never breaks the chat path."""
+    try:
+        with lock:
+            events = _load_agent_events(config.agent_events_path)
+            last_seq = 0
+            for event in events:
+                seq = event.get("seq")
+                if isinstance(seq, int) and seq > last_seq:
+                    last_seq = seq
+            entry: dict[str, Any] = {
+                "seq": last_seq + 1,
+                "id": uuid.uuid4().hex[:12],
+                "at": iso_now(),
+                "type": event_type,
+                "source": source,
+                "user_text": user_text.strip()[:_AGENT_TEXT_MAX],
+                "reply": reply.strip()[:_AGENT_REPLY_MAX],
+                "detail": detail or {},
+            }
+            events = (events + [entry])[-AGENT_EVENTS_MAX:]
+            config.agent_events_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = config.agent_events_path.with_name(
+                f".{config.agent_events_path.name}.tmp"
+            )
+            tmp_path.write_text(
+                "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, config.agent_events_path)
+            return entry
+    except Exception:  # noqa: BLE001 - monitoring must not break chat
+        return None
+
+
+def agent_event_summary(events: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for event in events:
+        label = AGENT_EVENT_LABELS.get(str(event.get("type")), str(event.get("type")))
+        stamp = jst_label(event.get("at"))[11:16]  # HH:MM JST
+        user_text = str(event.get("user_text") or "").replace("\n", " ")[:120]
+        reply = str(event.get("reply") or "").replace("\n", " ")[:200]
+        line = f"- #{event.get('seq')} {stamp} [{label}] 本人: {user_text}"
+        if reply:
+            line += f" / エージェント: {reply}"
+        detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+        extras = [
+            f"{key}={detail[key]}"
+            for key in ("queue_id", "job_id", "files", "failure", "elapsed_ms")
+            if detail.get(key) not in (None, "", [])
+        ]
+        if extras:
+            line += " (" + ", ".join(extras) + ")"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def agent_events_since(
+    config: Config, since: int = 0, limit: int = AGENT_EVENTS_DEFAULT_LIMIT
+) -> dict[str, Any]:
+    """Cursor-based diff: events with seq > since, oldest first.
+
+    next_cursor is the seq to pass as `since` next time. gap=true means
+    pruning already dropped events between the cursor and the oldest kept
+    event, so the caller knows its record has a hole.
+    """
+    since = max(0, since)
+    limit = max(1, min(limit, AGENT_EVENTS_MAX_LIMIT))
+    events = [
+        e for e in _load_agent_events(config.agent_events_path)
+        if isinstance(e.get("seq"), int)
+    ]
+    events.sort(key=lambda e: e["seq"])
+    latest_seq = events[-1]["seq"] if events else 0
+    oldest_seq = events[0]["seq"] if events else 0
+    gap = bool(events) and since > 0 and since < oldest_seq - 1
+    fresh = [e for e in events if e["seq"] > since]
+    page = fresh[:limit]
+    return {
+        "events": page,
+        "summary": agent_event_summary(page),
+        "next_cursor": page[-1]["seq"] if page else max(since, latest_seq),
+        "latest_seq": latest_seq,
+        "oldest_seq": oldest_seq,
+        "has_more": len(fresh) > len(page),
+        "gap": gap,
+    }
+
+
 # Small UI edits the resident agent performs itself. Scope is hard-limited
 # to frontend/src/: anything else the edit session touches is reverted, a
 # failed build reverts the edit, and failure falls back to Muse dispatch.
@@ -1289,17 +1422,29 @@ def _run_edit_job(
             f"（変更: {files}。リロードで反映されます。本番未反映の変更として表示され、"
             "固まったらPRで正規反映します）",
         )
+        record_agent_event(
+            config, lock, "edit_completed",
+            user_text=user_text, reply=summary.strip(),
+            detail={"job_id": job_id, "instruction": instruction[:500],
+                    "files": [p.removeprefix("apps/unified-pwa/") for p in changed]},
+        )
     else:
         _append_chat_log(
             config, lock, "system",
             f"アプリ内での修正に失敗したため（{failure}）、Museに聞いています。"
             "返答はここに追記されます。",
         )
-        _enqueue_muse(
+        item = _enqueue_muse(
             config, lock,
             f"{user_text}\n（サイドバーエージェントのアプリ内修正が失敗: {failure}。"
             f"編集指示: {instruction}）",
             screen_state=screen_state,
+        )
+        record_agent_event(
+            config, lock, "edit_failed",
+            user_text=user_text,
+            detail={"job_id": job_id, "instruction": instruction[:500],
+                    "failure": failure, "queue_id": item["id"]},
         )
 
 
@@ -1315,6 +1460,11 @@ def _start_edit_job(
         _edit_jobs[job_id] = {"id": job_id, "created_at": iso_now()}
     interim = "アプリ内で修正しています。終わったらここに結果を追記します。"
     _append_chat_log(config, lock, "system", interim)
+    record_agent_event(
+        config, lock, "edit_started",
+        user_text=user_text, reply=interim,
+        detail={"job_id": job_id, "instruction": instruction[:500]},
+    )
     thread = threading.Thread(
         target=_run_edit_job,
         args=(config, lock, job_id, user_text, instruction, screen_state),
@@ -1340,9 +1490,16 @@ def _dispatch_to_muse(
     text: str,
     interim: str,
     screen_state: dict[str, Any] | None = None,
+    event_type: str = "dispatch",
+    failure: str = "",
 ) -> dict[str, Any]:
     item = _enqueue_muse(config, lock, text, screen_state=screen_state)
     _append_chat_log(config, lock, "system", interim)
+    record_agent_event(
+        config, lock, event_type,
+        user_text=text, reply=interim,
+        detail={"queue_id": item["id"], **({"failure": failure} if failure else {})},
+    )
     return {"reply": interim, "dispatched": True, "queue_id": item["id"]}
 
 
@@ -1424,6 +1581,7 @@ def handle_chat(
         recent = activity_summary(fresh_events)
         if recent:
             context_text += "\n【直近の操作】\n" + recent + "\n---\n"
+    started = time.monotonic()
     try:
         reply = _fast_chat_reply(config, prefix + context_text, text)
     except Exception as exc:  # noqa: BLE001 - fall back to Muse dispatch
@@ -1437,7 +1595,10 @@ def handle_chat(
             text,
             "即時エージェントが応答できないため、Museに聞いています。返答はここに追記されます。",
             screen_state=snapshot,
+            event_type="fallback",
+            failure=type(exc).__name__,
         )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
     if source == "unified-pwa" and reply.lstrip().startswith(EDIT_MARKER):
         instruction = reply.lstrip()[len(EDIT_MARKER):].strip() or text
         return _start_edit_job(config, lock, text, instruction, snapshot)
@@ -1446,6 +1607,11 @@ def handle_chat(
         return _dispatch_to_muse(config, lock, text, interim, screen_state=snapshot)
     if source == "unified-pwa":
         _append_chat_log(config, lock, "assistant", reply)
+    record_agent_event(
+        config, lock, "self_answer",
+        source=source, user_text=text, reply=reply,
+        detail={"elapsed_ms": elapsed_ms},
+    )
     return {"reply": reply, "dispatched": False}
 
 
@@ -1549,6 +1715,11 @@ def muse_queue_add(config: Config, lock: threading.Lock, payload: dict[str, Any]
     item = _enqueue_muse(config, lock, text)
     _append_chat_log(config, lock, "user", text.strip())
     _append_chat_log(config, lock, "system", "Museに聞いています。返答はここに追記されます。")
+    record_agent_event(
+        config, lock, "dispatch",
+        user_text=text.strip(),
+        detail={"queue_id": item["id"], "via": "muse-queue-api"},
+    )
     return {"id": item["id"], "status": "pending"}
 
 
@@ -1720,6 +1891,22 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                             self.unified_server.config, limit
                         )
                     },
+                )
+            elif path == "/api/agent-events":
+                params = parse_qs(urlsplit(self.path).query)
+                try:
+                    since = int((params.get("since") or ["0"])[0])
+                except ValueError:
+                    since = 0
+                try:
+                    limit = int((params.get("limit") or ["100"])[0])
+                except ValueError:
+                    limit = 100
+                self._send_json(
+                    200,
+                    agent_events_since(
+                        self.unified_server.config, since=since, limit=limit
+                    ),
                 )
             elif path == "/api/screen-state":
                 self._send_json(

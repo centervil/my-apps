@@ -17,3 +17,4 @@ data/.screen-state.json.tmp
 /public.next/
 /public.old/
 frontend/node_modules/
+data/agent-events.jsonl

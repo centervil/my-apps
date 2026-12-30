@@ -343,3 +343,25 @@ waiting.json の定期同期は、Muse側の既存ジョブ
 - 状態はすべてサーバー側に残る：要対応チェック・本棚の既読は `CHECKS_PATH`、本棚カードは `MANGA_CARDS_PATH`、会話・操作ログ・画面状態もサーバー保存。端末ローカルに残るのは端末IDのみで、チェック・既読は全端末で一致する。
 - 本棚は未読話カード（Duet3入口の形）。カードは作品・話・話ページURLを持ち、サイトホームへのリンクは置かない。新話の追加は `POST /api/manga/cards`（`id` / `app` / `series` / `episode` / `url` / `status_label` 等）でサーバー側ファイルへ入り、全端末に反映される。初期カードは `data/manga.json`。
 - 話リンクは `target=_blank` にしない。インストール済みPWAで同一ウィンドウ遷移すると Chrome がPWAの上に Custom Tab 的なブラウザバーを出して開き、✕で戻れる。`target=_blank` は別ブラウザのタブへ切り替わる。
+
+## サイドバーエージェント監視（2026-12-31 本人指示）
+
+常駐エージェントが自己回答・UI編集を自分で行うようになったため、
+Museと息が合わなくならないよう、全行動をMuseが監視できる形にした。
+本人への通知はしない（記録のみ）。
+
+- 記録対象：`self_answer`（自己回答）/ `dispatch`（Museへ）/
+  `fallback`（即時エージェント失敗でMuseへ）/ `edit_started` /
+  `edit_completed` / `edit_failed`。本人の発言・エージェントの返答・
+  queue_id / job_id / 変更ファイル / 失敗理由 / 所要時間付き。
+- 保存先は `data/agent-events.jsonl`（環境変数 `AGENT_EVENTS_PATH`）。
+  連番 `seq` 付きで最大5,000件保持（件数のみで切り捨て、seqは巻き戻らない）。
+- 差分取得：`GET /api/agent-events?since=<seq>&limit=100`（最大500）。
+  応答は `{events, summary, next_cursor, latest_seq, oldest_seq, has_more, gap}`。
+  次回は `since=next_cursor` で取りこぼし・重複なしに続きが取れる。
+  切り捨てでカーソルの先が消えていた場合は `gap=true` で明示される。
+  `summary` はそのまま読める1行1イベントのテキスト。
+- Muse側は hook で定期的に差分を拾い、担当スレッドの文脈に積む。
+  新規イベントが無いときはエージェントを起こさない。
+  通常は無言で記録のみとし、`edit_failed` / `fallback` の多発など
+  異常だけを本人へ報告する。

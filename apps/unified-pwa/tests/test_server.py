@@ -41,6 +41,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.chat_log_path = self.root / "chat-log.json"
         self.muse_queue_path = self.root / "muse-queue.json"
         self.activity_log_path = self.root / "activity-log.jsonl"
+        self.agent_events_path = self.root / "agent-events.jsonl"
         self.screen_state_path = self.root / "screen-state.json"
         self.public_dir = self.root / "public"
         self.public_dir.mkdir()
@@ -159,6 +160,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             repo_dir=self.root,
             muse_queue_path=self.muse_queue_path,
             activity_log_path=self.activity_log_path,
+            agent_events_path=self.agent_events_path,
             screen_state_path=self.screen_state_path,
             manga_cards_path=self.root / "manga-cards.json",
         )
@@ -1029,6 +1031,135 @@ class UnifiedPwaServerTest(unittest.TestCase):
             server.add_manga_card(
                 self.make_config(), threading.Lock(), {"id": "x", "url": "javascript:1"}
             )
+
+    def test_agent_events_cursor_diff_no_miss_no_duplicate(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        for i in range(5):
+            server.record_agent_event(
+                config, lock, "self_answer",
+                user_text=f"質問{i}", reply=f"回答{i}",
+            )
+        page1 = server.agent_events_since(config, since=0, limit=2)
+        self.assertEqual([1, 2], [e["seq"] for e in page1["events"]])
+        self.assertTrue(page1["has_more"])
+        self.assertFalse(page1["gap"])
+        page2 = server.agent_events_since(config, since=page1["next_cursor"], limit=2)
+        self.assertEqual([3, 4], [e["seq"] for e in page2["events"]])
+        page3 = server.agent_events_since(config, since=page2["next_cursor"], limit=2)
+        self.assertEqual([5], [e["seq"] for e in page3["events"]])
+        self.assertFalse(page3["has_more"])
+        empty = server.agent_events_since(config, since=page3["next_cursor"])
+        self.assertEqual([], empty["events"])
+        self.assertEqual(5, empty["next_cursor"])
+        self.assertEqual(5, empty["latest_seq"])
+        self.assertIn("自己回答", page1["summary"])
+        self.assertIn("質問0", page1["summary"])
+
+    def test_agent_events_gap_is_reported_after_pruning(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        with mock.patch.object(server, "AGENT_EVENTS_MAX", 3):
+            for i in range(5):
+                server.record_agent_event(
+                    config, lock, "self_answer", user_text=f"q{i}", reply="a"
+                )
+        result = server.agent_events_since(config, since=1)
+        self.assertTrue(result["gap"])
+        self.assertEqual(3, result["oldest_seq"])
+        self.assertEqual([3, 4, 5], [e["seq"] for e in result["events"]])
+        # seq keeps increasing after pruning; it never resets.
+        entry = server.record_agent_event(
+            config, lock, "self_answer", user_text="q5", reply="a"
+        )
+        self.assertEqual(6, entry["seq"])
+
+    def test_chat_actions_are_recorded_as_agent_events(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        calls: list[tuple[str, dict]] = []
+        # Self answer.
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_opencode("3件です", calls)
+        ):
+            server.handle_chat(
+                config, lock, {"source": "unified-pwa", "text": "何件？"}
+            )
+        # Dispatch via marker.
+        with mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode("[[MUSE]]\nMuseに聞いています。", calls),
+        ):
+            result = server.handle_chat(
+                config, lock, {"source": "unified-pwa", "text": "決めて"}
+            )
+        # Fallback on agent error.
+        with mock.patch.object(server, "urlopen", side_effect=TimeoutError("t")):
+            server.handle_chat(
+                config, lock, {"source": "unified-pwa", "text": "状況は？"}
+            )
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual(
+            ["self_answer", "dispatch", "fallback"],
+            [e["type"] for e in events],
+        )
+        self.assertEqual("何件？", events[0]["user_text"])
+        self.assertEqual("3件です", events[0]["reply"])
+        self.assertEqual(result["queue_id"], events[1]["detail"]["queue_id"])
+        self.assertEqual("TimeoutError", events[2]["detail"]["failure"])
+
+    def test_edit_job_lifecycle_is_recorded_as_agent_events(self) -> None:
+        config, app = self._make_edit_repo(build_ok=True)
+
+        def fake_edit(cfg, prompt, **kwargs):
+            (app / "frontend" / "src" / "App.tsx").write_text("new\n", encoding="utf-8")
+            return "大きくしました。"
+
+        with mock.patch.object(server, "_opencode_reply", fake_edit):
+            server._run_edit_job(
+                config, threading.RLock(), "job1", "見出し大きくして",
+                "見出しを大きくする", None,
+            )
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual(["edit_completed"], [e["type"] for e in events])
+        self.assertEqual(
+            ["frontend/src/App.tsx"], events[0]["detail"]["files"]
+        )
+
+    def test_edit_job_failure_is_recorded_as_agent_event(self) -> None:
+        config2, app2 = self._make_edit_repo(build_ok=False)
+
+        def fake_edit2(cfg, prompt, **kwargs):
+            (app2 / "frontend" / "src" / "App.tsx").write_text("broken\n", encoding="utf-8")
+            return "変えました。"
+
+        with mock.patch.object(server, "_opencode_reply", fake_edit2):
+            server._run_edit_job(
+                config2, threading.RLock(), "job2", "見出し大きくして",
+                "見出しを大きくする", None,
+            )
+        events2 = server.agent_events_since(config2, since=0)["events"]
+        self.assertEqual(["edit_failed"], [e["type"] for e in events2])
+        self.assertIn("ビルド", events2[0]["detail"]["failure"])
+        self.assertTrue(events2[0]["detail"]["queue_id"])
+
+    def test_agent_events_api(self) -> None:
+        config = self.make_config()
+        server.record_agent_event(
+            config, threading.RLock(), "self_answer",
+            user_text="質問", reply="回答",
+        )
+        httpd, thread, base = self.start_server(config)
+        try:
+            status, body = self.get_json(f"{base}/api/agent-events?since=0&limit=10")
+            self.assertEqual(200, status)
+            self.assertEqual(1, len(body["events"]))
+            self.assertEqual(1, body["next_cursor"])
+            status, body = self.get_json(f"{base}/api/agent-events?since=1")
+            self.assertEqual(200, status)
+            self.assertEqual([], body["events"])
+        finally:
+            self.stop_server(httpd, thread)
 
 if __name__ == "__main__":
     unittest.main()
