@@ -31,6 +31,7 @@ export async function postCheck(
 export interface ChatReply {
   reply: string;
   dispatched: boolean;
+  editing: boolean;
 }
 
 export async function postChat(text: string, screenState: ScreenState): Promise<ChatReply> {
@@ -44,12 +45,14 @@ export async function postChat(text: string, screenState: ScreenState): Promise<
   return {
     reply: typeof body.reply === "string" ? body.reply : "",
     dispatched: body.dispatched === true,
+    editing: body.editing === true,
   };
 }
 
 export interface ChatHistory {
   messages: ChatMessage[];
   musePending: MusePending;
+  editPending: MusePending;
 }
 
 export async function fetchChatHistory(): Promise<ChatHistory | null> {
@@ -61,10 +64,12 @@ export async function fetchChatHistory(): Promise<ChatHistory | null> {
     const data = (await response.json()) as {
       messages?: ChatMessage[];
       muse_pending?: MusePending;
+      edit_pending?: MusePending;
     };
     return {
       messages: data.messages || [],
       musePending: data.muse_pending || { count: 0, oldest_created_at: null },
+      editPending: data.edit_pending || { count: 0, oldest_created_at: null },
     };
   } catch {
     return null; // history is best-effort

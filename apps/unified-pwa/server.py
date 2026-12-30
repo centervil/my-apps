@@ -54,13 +54,34 @@ OVERNIGHT_DONE_LIMIT = 5
 # The request contract is shared with the watch assistant (#274). The `source`
 # field decides which route/context is applied to the incoming text.
 #
-# Sidebar agent design (2026-12-30, user feedback): the sidebar agent's only
-# strength is speed, so it holds no injected context and answers statelessly
-# with a fast model. When a message needs the user's context, judgment, live
-# data, or an app change, it emits the dispatch marker and the server routes
-# the question to Muse through the muse queue (hook pickup), replying to the
-# user immediately with an interim message.
+# Sidebar agent design (2026-12-31, user feedback): the sidebar agent lives
+# inside this app and must act as its resident agent. App-closed matters —
+# questions answerable from the displayed data, how the app works, and small
+# UI changes — are handled by the agent itself; only matters needing the
+# user's personal context/preferences/history, approval, or data outside the
+# app go to Muse via the dispatch marker + muse queue. The earlier design
+# (2026-12-30, no context, dispatch anything app-related) dispatched almost
+# everything, which the user rejected. Speed is kept by injecting only a
+# compact app-knowledge card plus a capped summary of the displayed data,
+# and by running small UI edits as an async server-side job ([[EDIT]])
+# instead of blocking the chat reply.
 DISPATCH_MARKER = "[[MUSE]]"
+EDIT_MARKER = "[[EDIT]]"
+
+# Compact resident knowledge: what the app is, where things live, how a
+# small UI edit is applied. Kept short on purpose — every chat message pays
+# for it, and the 15KB context injection tried on 2026-12-30 was too slow.
+APP_KNOWLEDGE = (
+    "【このアプリ】Museホーム（統合PWA）。画面は4つ：今日（夜中進捗→今日の判断）、"
+    "本棚（未読マンガ話カード、読んだら消える）、要対応（対応待ちチェックリスト）、"
+    "状態（運用状況の一覧）。右（スマホは下）がこのサイドバー会話。"
+    "データはサーバー側にあり全端末で同期される。チェック・既読・会話・操作ログもサーバー保存。"
+    "表示データの鮮度は各画面に出る。対応待ち台帳の同期は6時間周期、運用データは毎時再生成。"
+    "見た目の小さな変更（文言・色・大きさ・並び・表示/非表示）はあなた自身が"
+    "本番フロント（frontend/src/）を編集してビルド・即反映できる。"
+    "未反映変更として状態ストリップに表示され、固まったら担当がPRで正規反映する。"
+    "機能追加・データ源やAPIの変更・大きな作り替えはあなたの範囲外でMuse行き。\n"
+)
 
 # Fallback client version, used when public/version.json is absent (the
 # legacy vanilla frontend in legacy/, or before the first frontend build).
@@ -72,17 +93,26 @@ APP_VERSION = "2026-12-30.3"
 
 SOURCE_PREFIXES = {
     "unified-pwa": (
-        "あなたは統合PWAサイドバーの即時応答エージェントです。"
-        "本人の好み・過去の経緯・運用状況などの文脈は持っていません。"
-        "簡潔に答えてください。次の場合は自分で答えず、1行目に "
-        + DISPATCH_MARKER
-        + " とだけ書き、2行目に本人への短い中継文（例：Museに聞いています）を書いてください。"
-        "（a）本人の文脈・好み・過去の経緯が要る、（b）判断や承諾が要る、"
-        "（c）このアプリの修正・機能追加の指示、（d）運用状況など実データの確認が要る、"
-        "（e）自信がない。一般知識や簡単な相談はそのまま答えてください。"
+        "あなたはこのアプリ（Museホーム）の中に住む常駐エージェントです。"
+        "アプリに閉じた話は最大限あなた自身で処理してください。簡潔に答えてください。\n"
+        + APP_KNOWLEDGE
+        + "【自分で処理する】（1）【表示データ】【ユーザーが今見ている画面】"
+        "【直近の操作】から判断できる質問は、その場で答える。"
+        "（2）アプリの使い方・仕様・表示の意味の質問は【このアプリ】の知識で答える。"
+        "（3）見た目の小さな変更指示（文言・色・大きさ・並び・表示/非表示）は、"
+        "1行目に " + EDIT_MARKER + " とだけ書き、2行目以降に編集担当への"
+        "自己完結した具体的な変更指示を書く（対象画面と変更内容を明記）。"
+        "（4）一般知識や簡単な相談。\n"
+        "【Museへ回す】次の場合だけ、1行目に " + DISPATCH_MARKER
+        + " とだけ書き、2行目に本人への短い中継文（例：Museに聞いています）を書く。"
+        "（a）本人の文脈・好み・過去の経緯が要る判断、（b）承諾・お金・第三者・"
+        "不可逆なことが要る、（c）アプリの外の実データ確認が要る"
+        "（【表示データ】に無いもの）、（d）機能追加・データ源やAPIの変更・"
+        "大きな作り替え、（e）表示データを見ても自信がない。"
+        "アプリに閉じた話を安易にMuseへ回さないこと。\n"
         "現在時刻は【現在時刻】だけを正とし、操作ログや画面状態の時刻を"
         "現在と混同しないこと。直前の会話への言及（例：「長くね？」）は"
-        "【直近の会話】で判断し、判断できなければMuseへ回すこと。\n---\n"
+        "【直近の会話】で判断すること。\n---\n"
     ),
     "watch-assistant": (
         "【ウォッチアシスタント】時計から送られた短いメッセージです。"
@@ -158,6 +188,9 @@ class Config:
     chat_model_provider: str = ""
     chat_model_id: str = ""
     chat_timeout: float = 30.0
+    # Small UI edits run as an async job in the app directory; they take
+    # longer than a chat reply but must not hang forever.
+    edit_timeout: float = 240.0
     muse_queue_path: Path = APP_DIR / "data" / "muse-queue.json"
     repo_dir: Path = APP_DIR.parents[1]
     activity_log_path: Path = APP_DIR / "data" / "activity-log.jsonl"
@@ -218,6 +251,7 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         chat_model_provider=values.get("CHAT_MODEL_PROVIDER") or "",
         chat_model_id=values.get("CHAT_MODEL_ID") or "",
         chat_timeout=_float_value(values.get("CHAT_TIMEOUT"), 30.0),
+        edit_timeout=_float_value(values.get("EDIT_TIMEOUT"), 240.0),
         muse_queue_path=path_value("MUSE_QUEUE_PATH", evidence_dir / "muse-queue.json"),
         repo_dir=path_value("REPO_DIR", base.parents[1]),
         activity_log_path=path_value("ACTIVITY_LOG_PATH", evidence_dir / "activity-log.jsonl"),
@@ -742,28 +776,43 @@ def _append_chat_log(
         os.replace(tmp_path, config.chat_log_path)
 
 
-def _fast_chat_reply(config: Config, prefix: str, text: str) -> str:
-    """One stateless round trip: fresh session, no injected context, fast
-    default model. This is what made the first version feel instant."""
+def _opencode_reply(
+    config: Config,
+    prompt: str,
+    *,
+    directory: str | None = None,
+    timeout: float | None = None,
+    title: str = "unified-pwa sidebar",
+) -> str:
+    """One stateless round trip: fresh session, fast default model.
+
+    Chat replies run in a scratch directory (no repository exploration);
+    small UI edits run in the app directory so the agent can edit
+    frontend/src/ with its file tools.
+    """
     base = config.opencode_base_url.rstrip("/")
-    query = _directory_query(config)
-    created = _post_json(
-        f"{base}/session{query}",
-        {"title": "unified-pwa sidebar (stateless)"},
-        config.chat_timeout,
-    )
+    wait = timeout if timeout is not None else config.chat_timeout
+    if directory is None:
+        query = _directory_query(config)
+    else:
+        query = f"?directory={quote(directory, safe='')}"
+    created = _post_json(f"{base}/session{query}", {"title": title}, wait)
     if not (isinstance(created, dict) and isinstance(created.get("id"), str) and created["id"]):
         raise ChatError(502, "OpenCode API のセッション作成応答に id がありません")
-    payload: dict[str, Any] = {"parts": [{"type": "text", "text": prefix + text}]}
+    payload: dict[str, Any] = {"parts": [{"type": "text", "text": prompt}]}
     if config.chat_model_provider and config.chat_model_id:
         payload["model"] = {
             "providerID": config.chat_model_provider,
             "modelID": config.chat_model_id,
         }
     message = _post_json(
-        f"{base}/session/{created['id']}/message{query}", payload, config.chat_timeout
+        f"{base}/session/{created['id']}/message{query}", payload, wait
     )
     return _extract_reply(message)
+
+
+def _fast_chat_reply(config: Config, prefix: str, text: str) -> str:
+    return _opencode_reply(config, prefix + text)
 
 
 # --- Operation log + screen state (2026-12-30, user request) ---------------
@@ -1082,6 +1131,209 @@ def context_payload(config: Config, limit: int = 50) -> dict[str, Any]:
     }
 
 
+# --- Resident agent: displayed-data summary + small UI edits ---------------
+# The sidebar agent answers app-closed questions itself, so every chat
+# message carries a capped summary of what the app is displaying. The cap
+# keeps the per-message cost small (the 15KB injection of 2026-12-30 made
+# replies take ~25s; this summary is ~1-3KB).
+STATE_SUMMARY_MAX_CHARS = 3000
+
+
+def state_summary(config: Config) -> str:
+    try:
+        state = build_state(config)
+    except Exception:  # noqa: BLE001 - summary is best-effort context
+        return ""
+    lines: list[str] = []
+    sources = state.get("sources") or {}
+    freshness = []
+    for key, label in (("waiting", "対応待ち台帳"), ("status", "運用データ"), ("manga", "本棚")):
+        age = (sources.get(key) or {}).get("age_minutes")
+        if isinstance(age, int):
+            freshness.append(f"{label}は{age}分前の時点")
+    if freshness:
+        lines.append("データ鮮度: " + "、".join(freshness))
+    waiting = [w for w in state.get("waiting", []) if not w.get("checked")]
+    lines.append(f"要対応（未チェック）{len(waiting)}件:")
+    for item in waiting[:15]:
+        due = f"（期限 {item['due']}）" if item.get("due") else ""
+        lines.append(f"- {item.get('title', '')}{due}")
+    if len(waiting) > 15:
+        lines.append(f"- …他 {len(waiting) - 15} 件")
+    overnight = state.get("overnight") or {}
+    for key, label in (("approval", "承諾待ち"), ("failed", "止まっているもの"), ("done", "直近48時間の完了")):
+        items = overnight.get(key) or []
+        if items:
+            lines.append(f"{label} {len(items)}件: " + " / ".join(i.get("title", "") for i in items[:8]))
+    manga = [m for m in state.get("manga", []) if not m.get("checked")]
+    if manga:
+        lines.append(f"本棚の未読 {len(manga)}件: " + " / ".join(m.get("title", "") for m in manga[:10]))
+    ops = state.get("ops") or []
+    stuck = [o for o in ops if o.get("status") in ("stuck", "decision_needed")]
+    lines.append(f"状態画面は全{len(ops)}件（うち要判断・停止 {len(stuck)}件）")
+    live = state.get("live_edit") or {}
+    if live.get("dirty"):
+        lines.append("本番未反映の変更: " + "、".join(live.get("files") or []))
+    for warning in (state.get("warnings") or [])[:3]:
+        lines.append(f"警告: {warning}")
+    text = "\n".join(lines)
+    return text[:STATE_SUMMARY_MAX_CHARS]
+
+
+# Small UI edits the resident agent performs itself. Scope is hard-limited
+# to frontend/src/: anything else the edit session touches is reverted, a
+# failed build reverts the edit, and failure falls back to Muse dispatch.
+# Edits land as live edits (no commit/push); formalization stays with the
+# owning thread's PR flow.
+EDIT_ALLOWED_PREFIX = "apps/unified-pwa/frontend/src/"
+_edit_jobs: dict[str, dict[str, Any]] = {}
+_edit_jobs_lock = threading.Lock()
+_edit_run_lock = threading.Lock()  # serialize edits; one at a time
+
+
+def _git_status_paths(repo_dir: Path) -> dict[str, str]:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    paths: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        if len(line) > 3:
+            paths[line[3:].strip()] = line[:2]
+    return paths
+
+
+def _revert_paths(repo_dir: Path, paths: list[str], untracked: set[str]) -> None:
+    tracked = [p for p in paths if p not in untracked]
+    if tracked:
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "checkout", "--", *tracked],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    for path in paths:
+        if path in untracked:
+            target = repo_dir / path
+            try:
+                if target.is_file():
+                    target.unlink()
+            except OSError:
+                pass
+
+
+def _run_edit_job(
+    config: Config,
+    lock: threading.Lock,
+    job_id: str,
+    user_text: str,
+    instruction: str,
+    screen_state: dict[str, Any] | None,
+) -> None:
+    app_dir = config.repo_dir / "apps" / "unified-pwa"
+    if not app_dir.is_dir():
+        app_dir = APP_DIR
+    failure: str | None = None
+    changed: list[str] = []
+    summary = ""
+    with _edit_run_lock:
+        before = _git_status_paths(config.repo_dir)
+        try:
+            summary = _opencode_reply(
+                config,
+                "あなたは統合PWA「Museホーム」の常駐エージェントで、いま見た目の"
+                "小さな変更を本番フロントに直接反映します。\n"
+                f"作業ディレクトリは {app_dir} です。編集してよいのは frontend/src/ 配下だけです。"
+                "server.py、データ、設定、リポジトリの他所は触らないこと。"
+                "コミット・push・ビルドはしないこと（サーバーが行います）。"
+                "変更は最小限にし、既存のデザイン（Material UI）に合わせること。\n"
+                f"本人の指示: {user_text}\n変更内容: {instruction}\n"
+                "終わったら、何をどう変えたかを1〜2文で報告してください。",
+                directory=str(app_dir),
+                timeout=config.edit_timeout,
+                title="unified-pwa resident edit",
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back to Muse below
+            failure = f"編集エージェントが応答しませんでした（{type(exc).__name__}）"
+        after = _git_status_paths(config.repo_dir)
+        touched = [p for p in after if before.get(p) != after[p]]
+        untracked = {p for p in touched if after[p] == "??"}
+        out_of_scope = [p for p in touched if not p.startswith(EDIT_ALLOWED_PREFIX)]
+        if out_of_scope:
+            _revert_paths(config.repo_dir, out_of_scope, untracked)
+        changed = [p for p in touched if p.startswith(EDIT_ALLOWED_PREFIX)]
+        if failure is None and not changed:
+            failure = "編集が反映されませんでした（変更なし）"
+        if failure is None:
+            try:
+                build = subprocess.run(
+                    ["bash", "deploy/build-frontend.sh", "--fast"],
+                    cwd=str(app_dir), capture_output=True, text=True,
+                    timeout=300, check=False,
+                )
+                if build.returncode != 0:
+                    failure = "ビルドに失敗しました"
+            except (OSError, subprocess.TimeoutExpired):
+                failure = "ビルドを実行できませんでした"
+        if failure is not None and changed:
+            _revert_paths(config.repo_dir, changed, untracked)
+            changed = []
+    with _edit_jobs_lock:
+        _edit_jobs.pop(job_id, None)
+    if failure is None:
+        files = "、".join(p.removeprefix("apps/unified-pwa/") for p in changed)
+        _append_chat_log(
+            config, lock, "assistant",
+            f"アプリ内で修正しました。{summary.strip()[:300]}\n"
+            f"（変更: {files}。リロードで反映されます。本番未反映の変更として表示され、"
+            "固まったらPRで正規反映します）",
+        )
+    else:
+        _append_chat_log(
+            config, lock, "system",
+            f"アプリ内での修正に失敗したため（{failure}）、Museに聞いています。"
+            "返答はここに追記されます。",
+        )
+        _enqueue_muse(
+            config, lock,
+            f"{user_text}\n（サイドバーエージェントのアプリ内修正が失敗: {failure}。"
+            f"編集指示: {instruction}）",
+            screen_state=screen_state,
+        )
+
+
+def _start_edit_job(
+    config: Config,
+    lock: threading.Lock,
+    user_text: str,
+    instruction: str,
+    screen_state: dict[str, Any] | None,
+) -> dict[str, Any]:
+    job_id = uuid.uuid4().hex[:12]
+    with _edit_jobs_lock:
+        _edit_jobs[job_id] = {"id": job_id, "created_at": iso_now()}
+    interim = "アプリ内で修正しています。終わったらここに結果を追記します。"
+    _append_chat_log(config, lock, "system", interim)
+    thread = threading.Thread(
+        target=_run_edit_job,
+        args=(config, lock, job_id, user_text, instruction, screen_state),
+        daemon=True,
+    )
+    thread.start()
+    return {"reply": interim, "dispatched": False, "editing": True, "job_id": job_id}
+
+
+def edit_pending() -> dict[str, Any]:
+    with _edit_jobs_lock:
+        jobs = list(_edit_jobs.values())
+    created = [str(j.get("created_at")) for j in jobs if j.get("created_at")]
+    return {
+        "count": len(jobs),
+        "oldest_created_at": min(created) if created else None,
+    }
+
+
 def _dispatch_to_muse(
     config: Config,
     lock: threading.Lock,
@@ -1153,6 +1405,10 @@ def handle_chat(
         ]
         if lines:
             context_text += "\n【直近の会話】\n" + "\n".join(lines) + "\n---\n"
+    if source == "unified-pwa":
+        summary = state_summary(config)
+        if summary:
+            context_text += "\n【表示データ】\n" + summary + "\n---\n"
     if snapshot:
         context_text += (
             "\n【ユーザーが今見ている画面】\n" + screen_state_summary(snapshot) + "\n---\n"
@@ -1182,6 +1438,9 @@ def handle_chat(
             "即時エージェントが応答できないため、Museに聞いています。返答はここに追記されます。",
             screen_state=snapshot,
         )
+    if source == "unified-pwa" and reply.lstrip().startswith(EDIT_MARKER):
+        instruction = reply.lstrip()[len(EDIT_MARKER):].strip() or text
+        return _start_edit_job(config, lock, text, instruction, snapshot)
     if source == "unified-pwa" and reply.lstrip().startswith(DISPATCH_MARKER):
         interim = reply.lstrip()[len(DISPATCH_MARKER):].strip() or "Museに聞いています。返答はここに追記されます。"
         return _dispatch_to_muse(config, lock, text, interim, screen_state=snapshot)
@@ -1226,6 +1485,7 @@ def chat_history(config: Config, source: str) -> dict[str, Any]:
             "count": len(pending),
             "oldest_created_at": min(created) if created else None,
         },
+        "edit_pending": edit_pending(),
     }
 
 

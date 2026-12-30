@@ -11,9 +11,10 @@ import { buildScreenState, flushActivity, logEvent } from "../activity";
 import { buildMuseContinueLink } from "../museLink";
 import type { ApiState, ChatMessage, MusePending, TabKey } from "../types";
 
-// Sidebar conversation. The fast agent answers immediately; anything that
-// needs the user's context, judgment, or an app change is dispatched to
-// Muse automatically and the reply is appended here (2026-12-30 design).
+// Sidebar conversation. The resident agent answers app-closed matters
+// itself (displayed data, app usage, small UI edits applied in-app);
+// only matters needing the user's context, approval, or outside data are
+// dispatched to Muse and the reply is appended here (2026-12-31 design).
 //
 // Waiting must never look like silence (2026-12-30 user request): while the
 // fast agent is thinking, and while a dispatched Muse item is pending, a
@@ -38,6 +39,10 @@ export default function ChatPanel({
     count: 0,
     oldest_created_at: null,
   });
+  const [editPending, setEditPending] = useState<MusePending>({
+    count: 0,
+    oldest_created_at: null,
+  });
   const [now, setNow] = useState(() => Date.now());
   const busy = busySince !== null;
   const historyJson = useRef("");
@@ -49,7 +54,7 @@ export default function ChatPanel({
   const chatOpenRef = useRef(chatOpen);
   chatOpenRef.current = chatOpen;
   const pendingRef = useRef(0);
-  pendingRef.current = musePending.count;
+  pendingRef.current = musePending.count + editPending.count;
 
   const scrollToBottom = () => {
     const box = boxRef.current;
@@ -71,6 +76,7 @@ export default function ChatPanel({
       if (json === historyJson.current) return;
       historyJson.current = json;
       setMusePending(history.musePending);
+      setEditPending(history.editPending);
       if (!history.messages.length) return;
       const box = boxRef.current;
       const nearBottom = box
@@ -89,11 +95,11 @@ export default function ChatPanel({
 
   // Tick once a second only while something is in flight, for elapsed time.
   useEffect(() => {
-    if (!busy && musePending.count === 0) return;
+    if (!busy && musePending.count === 0 && editPending.count === 0) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [busy, musePending.count]);
+  }, [busy, musePending.count, editPending.count]);
 
   const send = async () => {
     const text = input.trim();
@@ -110,10 +116,16 @@ export default function ChatPanel({
       setMessages((prev) => [
         ...prev,
         {
-          role: result.dispatched ? "system" : "assistant",
+          role: result.dispatched || result.editing ? "system" : "assistant",
           text: result.reply || "（返答がありませんでした）",
         },
       ]);
+      if (result.editing) {
+        setEditPending((prev) => ({
+          count: prev.count + 1,
+          oldest_created_at: prev.oldest_created_at || new Date().toISOString(),
+        }));
+      }
       if (result.dispatched) {
         // Show the Muse progress bubble immediately; the next history poll
         // replaces this optimistic value with the server's pending state.
@@ -137,11 +149,14 @@ export default function ChatPanel({
   const pendingSince = musePending.oldest_created_at
     ? Date.parse(musePending.oldest_created_at)
     : NaN;
+  const editSince = editPending.oldest_created_at
+    ? Date.parse(editPending.oldest_created_at)
+    : NaN;
 
   return (
     <Stack spacing={1.5} sx={{ flex: 1, minHeight: 0, p: 2 }}>
       <Typography variant="body2" color="text.secondary">
-        即時エージェントがすぐ答えます。文脈・判断・このアプリの修正が要るものは自動でMuseへ回し、返答はここに追記されます。
+        アプリの中のエージェントが答えます。表示データの質問や見た目の小さな変更はここで処理し、本人の文脈・承諾が要るものだけMuseへ回します。
       </Typography>
       <Box
         ref={boxRef}
@@ -162,7 +177,7 @@ export default function ChatPanel({
           bgcolor: "background.default",
         }}
       >
-        {!messages.length && !busy && musePending.count === 0 && (
+        {!messages.length && !busy && musePending.count === 0 && editPending.count === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ alignSelf: "center" }}>
             メッセージを送ると、ここに返答が表示されます。
           </Typography>
@@ -178,6 +193,14 @@ export default function ChatPanel({
           <ProgressBubble
             label="エージェントが考え中"
             since={busySince}
+            now={now}
+          />
+        )}
+        {!busy && editPending.count > 0 && (
+          <ProgressBubble
+            label="アプリ内で修正中"
+            note="終わったら結果がここに追記されます"
+            since={Number.isNaN(editSince) ? null : editSince}
             now={now}
           />
         )}
