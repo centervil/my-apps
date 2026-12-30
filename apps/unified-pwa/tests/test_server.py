@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from urllib import error, request
@@ -71,7 +72,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
                         "kind": "decision",
                         "title": "古い完了",
                         "status": "done",
-                        "completed_at": "2026-12-01",
+                        "completed_at": (datetime.now(timezone.utc) - timedelta(days=10)).isoformat(),
                         "next_action": None,
                         "updated_at": "2026-12-01T10:00:00+09:00",
                     },
@@ -80,7 +81,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
                         "kind": "routine",
                         "title": "新しい完了",
                         "status": "done",
-                        "completed_at": "2026-12-28",
+                        "completed_at": (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat(),
                         "next_action": {"what": "次回確認"},
                         "updated_at": "2026-12-28T22:00:00+09:00",
                     },
@@ -89,7 +90,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
                         "kind": "routine",
                         "title": "最新の完了",
                         "status": "done",
-                        "completed_at": "2026-12-29",
+                        "completed_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
                         "updated_at": "2026-12-29T05:00:00+09:00",
                     },
                     {
@@ -159,6 +160,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             muse_queue_path=self.muse_queue_path,
             activity_log_path=self.activity_log_path,
             screen_state_path=self.screen_state_path,
+            manga_cards_path=self.root / "manga-cards.json",
         )
 
     def start_server(self, config: server.Config | None = None):
@@ -224,7 +226,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertNotIn("checked_through_seq", serialized)
 
         overnight = state["overnight"]
-        self.assertEqual(["done-newer", "done-new", "done-old"], [i["id"] for i in overnight["done"]])
+        self.assertEqual(["done-newer", "done-new"], [i["id"] for i in overnight["done"]])
         self.assertEqual("次回確認", overnight["done"][1]["next_action"])
         self.assertEqual(["stuck-1"], [i["id"] for i in overnight["failed"]])
         self.assertEqual(["approval-1"], [i["id"] for i in overnight["approval"]])
@@ -243,20 +245,29 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual({"waiting": 2, "approval": 1}, state["counts"])
 
     def test_overnight_done_is_limited_to_recent_entries(self) -> None:
+        now = datetime.now(timezone.utc)
         items = [
             {
                 "id": f"done-{n}",
                 "title": f"完了{n}",
                 "status": "done",
-                "completed_at": f"2026-12-{n:02d}",
+                "completed_at": (now - timedelta(hours=n)).isoformat(),
             }
             for n in range(1, 9)
         ]
+        items.append(
+            {
+                "id": "done-ancient",
+                "title": "昔の完了",
+                "status": "done",
+                "completed_at": (now - timedelta(days=30)).isoformat(),
+            }
+        )
         self.write_json(self.status_path, {"items": items})
         state = server.build_state(self.make_config())
         done = state["overnight"]["done"]
         self.assertEqual(server.OVERNIGHT_DONE_LIMIT, len(done))
-        self.assertEqual([f"done-{n}" for n in range(8, 3, -1)], [i["id"] for i in done])
+        self.assertEqual([f"done-{n}" for n in range(1, 6)], [i["id"] for i in done])
 
     def test_missing_and_corrupt_files_return_warnings_without_crashing(self) -> None:
         self.waiting_path.unlink()
@@ -796,6 +807,52 @@ class UnifiedPwaServerTest(unittest.TestCase):
         finally:
             self.stop_server(httpd, thread)
 
+
+    def test_state_reports_source_freshness(self) -> None:
+        state = server.build_state(self.make_config())
+        sources = state["sources"]
+        self.assertEqual({"waiting", "status", "manga", "checks"}, set(sources))
+        # status freshness comes from the file's generated_at, not mtime.
+        self.assertTrue(sources["status"]["updated_at"].startswith("2026-12-29T21:00:00"))
+        self.assertIsNotNone(sources["waiting"]["age_minutes"])
+        self.assertGreaterEqual(sources["waiting"]["age_minutes"], 0)
+
+    def test_manga_episode_card_add_merges_and_read_state_syncs(self) -> None:
+        config = self.make_config()
+        result = server.add_manga_card(
+            config,
+            threading.Lock(),
+            {
+                "id": "magapoke-giant-killing-326",
+                "app": "マガポケ",
+                "series": "GIANT KILLING",
+                "episode": "#326",
+                "url": "https://pocket.shonenmagazine.com/title/00715/episode/249117",
+                "status_label": "レンタル済み・未読",
+            },
+        )
+        self.assertTrue(result["ok"])
+        state = server.build_state(config)
+        card = next(c for c in state["manga"] if c["id"] == "magapoke-giant-killing-326")
+        self.assertEqual("GIANT KILLING #326", card["title"])
+        self.assertEqual("マガポケ", card["app"])
+        self.assertFalse(card["checked"])
+        # Read state is server-side: checking once is visible to every client
+        # that reads /api/state afterwards (no device-local state).
+        server.apply_check(
+            config,
+            threading.Lock(),
+            {"kind": "manga", "id": "magapoke-giant-killing-326", "checked": True},
+        )
+        state2 = server.build_state(config)
+        card2 = next(c for c in state2["manga"] if c["id"] == "magapoke-giant-killing-326")
+        self.assertTrue(card2["checked"])
+
+    def test_manga_card_requires_id_and_url(self) -> None:
+        with self.assertRaises(server.BadRequestError):
+            server.add_manga_card(
+                self.make_config(), threading.Lock(), {"id": "x", "url": "javascript:1"}
+            )
 
 if __name__ == "__main__":
     unittest.main()

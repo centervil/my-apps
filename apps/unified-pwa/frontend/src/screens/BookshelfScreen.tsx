@@ -1,18 +1,29 @@
+import { useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
 import CardActions from "@mui/material/CardActions";
 import CardContent from "@mui/material/CardContent";
-import Checkbox from "@mui/material/Checkbox";
-import FormControlLabel from "@mui/material/FormControlLabel";
+import CardMedia from "@mui/material/CardMedia";
+import Chip from "@mui/material/Chip";
 import List from "@mui/material/List";
 import ListItem from "@mui/material/ListItem";
 import ListItemText from "@mui/material/ListItemText";
+import Snackbar from "@mui/material/Snackbar";
+import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { logEvent } from "../activity";
-import type { ApiState } from "../types";
+import type { ApiState, MangaItem } from "../types";
 
-// 本棚: ライブラリ型（Kindle / Apple Books）。カードの棚＋読んだもの。
+// 本棚: Duet3入口の形。読んでいる作品の未読話だけをカードで出し、
+// リンクはサイトホームではなくその話のページへ直接飛ぶ。
+// 「読んだ」はアプリ内の明示操作で記録され（サーバー保存・全端末同期）、
+// 未読一覧から消える。開いただけでは既読にならない。
+//
+// リンクは target=_blank にしない。インストール済みPWAで同一ウィンドウ
+// 遷移すると、ChromeがPWAの上にCustom Tab的なブラウザバーを出して開き、
+// ✕でアプリへ戻れる（Gmailでリンクを開いたときの体験）。
+// target=_blank は別ブラウザのタブへ切り替わってしまう。
 export default function BookshelfScreen({
   data,
   onCheck,
@@ -20,16 +31,23 @@ export default function BookshelfScreen({
   data: ApiState;
   onCheck: (kind: "waiting" | "manga", id: string | number, checked: boolean) => void;
 }) {
+  const [undoItem, setUndoItem] = useState<MangaItem | null>(null);
   const active = data.manga.filter((item) => !item.checked);
   const read = data.manga.filter((item) => item.checked);
+
+  const markRead = (item: MangaItem) => {
+    onCheck("manga", item.id, true);
+    setUndoItem(item);
+  };
+
   return (
     <Box>
       <Typography variant="h6" component="h2" sx={{ mb: 1 }}>
-        本棚（{active.length}）
+        未読（{active.length}）
       </Typography>
       {!active.length ? (
         <Typography color="text.secondary" sx={{ mb: 3 }}>
-          本棚はありません。
+          全部読み終わりました。おつかれさまでした。
         </Typography>
       ) : (
         <Box
@@ -47,10 +65,33 @@ export default function BookshelfScreen({
               data-screen-title={item.title || item.id}
               sx={{ display: "flex", flexDirection: "column" }}
             >
+              {item.thumb && (
+                <CardMedia
+                  component="img"
+                  image={item.thumb}
+                  alt={`${item.series || item.title} 代表画像`}
+                  sx={{ height: 120, objectFit: "cover" }}
+                />
+              )}
               <CardContent sx={{ flex: 1 }}>
+                <Stack direction="row" spacing={1} sx={{ mb: 1, flexWrap: "wrap" }}>
+                  {item.app && <Chip label={item.app} size="small" />}
+                  <Chip
+                    label={item.status_label || "未読"}
+                    size="small"
+                    color="success"
+                    variant="outlined"
+                  />
+                </Stack>
                 <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                  {item.title || item.id}
+                  {item.series || item.title}
+                  {item.episode ? ` ${item.episode}` : ""}
                 </Typography>
+                {item.subtitle && (
+                  <Typography color="text.secondary" variant="body2">
+                    {item.subtitle}
+                  </Typography>
+                )}
                 {item.note && (
                   <Typography color="text.secondary" variant="body2">
                     {item.note}
@@ -62,24 +103,18 @@ export default function BookshelfScreen({
                   <Button
                     variant="contained"
                     href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => logEvent("link_open", { href: item.url!.slice(0, 300) })}
+                    onClick={() =>
+                      logEvent("link_open", { href: item.url!.slice(0, 300) })
+                    }
                   >
-                    開く
+                    ビューワーを開く
                   </Button>
                 ) : (
                   <Typography color="text.secondary">URL未設定</Typography>
                 )}
-                <FormControlLabel
-                  control={
-                    <Checkbox
-                      slotProps={{ input: { "aria-label": `${item.title} を読んだ` } }}
-                      onChange={(e) => onCheck("manga", item.id, e.target.checked)}
-                    />
-                  }
-                  label="読んだ"
-                />
+                <Button variant="outlined" onClick={() => markRead(item)}>
+                  読んだ
+                </Button>
               </CardActions>
             </Card>
           ))}
@@ -94,20 +129,43 @@ export default function BookshelfScreen({
       ) : (
         <List disablePadding>
           {read.map((item) => (
-            <ListItem key={item.id} disableGutters data-screen-title={item.title || item.id}>
-              <Checkbox
-                checked
-                slotProps={{ input: { "aria-label": `${item.title} を読んだ` } }}
-                onChange={(e) => onCheck("manga", item.id, e.target.checked)}
-              />
+            <ListItem
+              key={item.id}
+              disableGutters
+              data-screen-title={item.title || item.id}
+              secondaryAction={
+                <Button size="small" onClick={() => onCheck("manga", item.id, false)}>
+                  未読に戻す
+                </Button>
+              }
+            >
               <ListItemText
                 primary={item.title || item.id}
-                secondary="チェックを外すと本棚へ戻ります"
+                secondary={item.app || undefined}
               />
             </ListItem>
           ))}
         </List>
       )}
+
+      <Snackbar
+        open={!!undoItem}
+        autoHideDuration={8000}
+        onClose={() => setUndoItem(null)}
+        message={undoItem ? `${undoItem.title} を読んだことにしました` : ""}
+        action={
+          <Button
+            color="inherit"
+            size="small"
+            onClick={() => {
+              if (undoItem) onCheck("manga", undoItem.id, false);
+              setUndoItem(null);
+            }}
+          >
+            取り消す
+          </Button>
+        }
+      />
     </Box>
   );
 }

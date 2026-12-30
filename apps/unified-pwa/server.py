@@ -7,6 +7,7 @@ existing data sources without becoming a source of truth itself:
 - GET  /healthz
 - GET  /api/state
 - POST /api/check
+- POST /api/manga/cards    (add an unread episode card, server-side)
 - POST /api/chat
 - POST /api/activity       (operation log ingest, batched)
 - GET  /api/activity       (recent operation log)
@@ -160,6 +161,7 @@ class Config:
     muse_queue_path: Path = APP_DIR / "data" / "muse-queue.json"
     repo_dir: Path = APP_DIR.parents[1]
     activity_log_path: Path = APP_DIR / "data" / "activity-log.jsonl"
+    manga_cards_path: Path = APP_DIR / "data" / "manga-cards.json"
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
 
 
@@ -203,6 +205,9 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         status_path=path_value("STATUS_JSON", evidence_dir / "status.json"),
         manga_path=path_value("MANGA_JSON", DEFAULT_MANGA_PATH),
         checks_path=path_value("CHECKS_PATH", DEFAULT_CHECKS_PATH),
+        manga_cards_path=path_value(
+            "MANGA_CARDS_PATH", evidence_dir / "manga-cards.json"
+        ),
         public_dir=path_value("PUBLIC_DIR", base / "public"),
         opencode_base_url=base_url.rstrip("/"),
         opencode_timeout=timeout,
@@ -326,17 +331,23 @@ def _derive_waiting(
     return result
 
 
+# "Overnight" completions must be recent. Without a window the top-5 done
+# items were weeks old and read as last night's progress (2026-12-30).
+OVERNIGHT_DONE_WINDOW_HOURS = 48
+
+
 def _derive_status(
     config: Config,
     warnings: list[str],
-) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], str | None]:
     raw = _read_json_file(config.status_path, warnings, "status.json")
     empty = {"done": [], "failed": [], "approval": []}
     if raw is None:
-        return empty, []
+        return empty, [], None
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
         warnings.append("status.json: items 配列が見つかりません")
-        return empty, []
+        return empty, [], None
+    generated_at = _str_or_none(raw.get("generated_at"))
 
     ops: list[dict[str, Any]] = []
     done_candidates: list[tuple[str, int, dict[str, Any]]] = []
@@ -370,8 +381,61 @@ def _derive_status(
             approval.append(summary)
 
     done_candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
-    done = [entry for _, _, entry in done_candidates[:OVERNIGHT_DONE_LIMIT]]
-    return {"done": done, "failed": failed, "approval": approval}, ops
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        hours=OVERNIGHT_DONE_WINDOW_HOURS
+    )
+    recent = []
+    for completed_at, _index, entry in done_candidates:
+        parsed = _parse_stamp(completed_at)
+        if parsed is not None and parsed.astimezone(timezone.utc) >= cutoff:
+            recent.append(entry)
+    done = recent[:OVERNIGHT_DONE_LIMIT]
+    return {"done": done, "failed": failed, "approval": approval}, ops, generated_at
+
+
+def _manga_card(entry: Any, checks: dict[str, dict[str, bool]]) -> dict[str, Any] | None:
+    """One unread-episode card (Duet3入口 shape): a specific episode of a
+    series the user follows, linking straight to that episode's page.
+    Site-home links are not cards."""
+    if not isinstance(entry, dict):
+        return None
+    item_id = entry.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        return None
+    item_id = item_id.strip()
+    series = entry.get("series") if isinstance(entry.get("series"), str) else ""
+    episode = entry.get("episode") if isinstance(entry.get("episode"), str) else ""
+    title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+    if not title:
+        title = (series + " " + episode).strip() or item_id
+    return {
+        "id": item_id,
+        "title": title,
+        "series": series,
+        "episode": episode,
+        "subtitle": entry.get("subtitle") if isinstance(entry.get("subtitle"), str) else "",
+        "app": entry.get("app") if isinstance(entry.get("app"), str) else "",
+        "url": _safe_http_url(entry.get("url")),
+        "thumb": _safe_http_url(entry.get("thumb")),
+        "note": entry.get("note") if isinstance(entry.get("note"), str) else "",
+        "status_label": (
+            entry.get("status_label")
+            if isinstance(entry.get("status_label"), str)
+            else ""
+        ),
+        "added_at": _str_or_none(entry.get("added_at")),
+        "checked": bool(checks["manga"].get(item_id)),
+    }
+
+
+def _manga_items_from(raw: Any) -> list[Any]:
+    if isinstance(raw, dict):
+        items = raw.get("items")
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        items = None
+    return items if isinstance(items, list) else []
 
 
 def _derive_manga(
@@ -379,35 +443,61 @@ def _derive_manga(
     checks: dict[str, dict[str, bool]],
     warnings: list[str],
 ) -> list[dict[str, Any]]:
-    raw = _read_json_file(config.manga_path, warnings, "manga.json")
-    if raw is None:
-        return []
-    if isinstance(raw, dict):
-        raw_items = raw.get("items")
-    elif isinstance(raw, list):
-        raw_items = raw
-    else:
-        raw_items = None
-    if not isinstance(raw_items, list):
-        warnings.append("manga.json: items 配列が見つかりません")
-        return []
-    result: list[dict[str, Any]] = []
-    for entry in raw_items:
-        if not isinstance(entry, dict):
-            continue
-        item_id = entry.get("id")
-        if not isinstance(item_id, str) or not item_id.strip():
-            continue
-        result.append(
-            {
-                "id": item_id.strip(),
-                "title": entry.get("title") if isinstance(entry.get("title"), str) else "",
-                "url": _safe_http_url(entry.get("url")),
-                "note": entry.get("note") if isinstance(entry.get("note"), str) else "",
-                "checked": bool(checks["manga"].get(item_id.strip())),
-            }
+    # Seed cards ship in the repo (data/manga.json); cards added at runtime
+    # (daily rental routine, agents) live server-side in manga-cards.json so
+    # every device sees the same shelf. Server cards win on id collision.
+    by_id: dict[str, dict[str, Any]] = {}
+    seed = _read_json_file(config.manga_path, warnings, "manga.json")
+    for entry in _manga_items_from(seed):
+        card = _manga_card(entry, checks)
+        if card:
+            by_id[card["id"]] = card
+    if config.manga_cards_path.is_file():
+        extra = _read_json_file(config.manga_cards_path, warnings, "manga-cards.json")
+        for entry in _manga_items_from(extra):
+            card = _manga_card(entry, checks)
+            if card:
+                by_id[card["id"]] = card
+    cards = list(by_id.values())
+    cards.sort(key=lambda c: (c.get("added_at") or "", c["id"]))
+    return cards
+
+
+def add_manga_card(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Append/replace one episode card in the server-side cards file."""
+    card = _manga_card(payload, _empty_checks())
+    if card is None or not card["url"]:
+        raise BadRequestError(400, "id and url are required")
+    stored = {k: v for k, v in card.items() if k != "checked"}
+    if not stored.get("added_at"):
+        stored["added_at"] = iso_now()
+    with lock:
+        existing: list[Any] = []
+        if config.manga_cards_path.is_file():
+            try:
+                existing = _manga_items_from(
+                    json.loads(config.manga_cards_path.read_text(encoding="utf-8"))
+                )
+            except (OSError, json.JSONDecodeError):
+                existing = []
+        merged = [
+            e
+            for e in existing
+            if not (isinstance(e, dict) and e.get("id") == stored["id"])
+        ]
+        merged.append(stored)
+        config.manga_cards_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = config.manga_cards_path.with_name(
+            f".{config.manga_cards_path.name}.tmp"
         )
-    return result
+        tmp_path.write_text(
+            json.dumps({"items": merged}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, config.manga_cards_path)
+    return {"ok": True, "id": stored["id"]}
 
 
 def client_version(config: Config) -> str:
@@ -422,15 +512,42 @@ def client_version(config: Config) -> str:
     return version if isinstance(version, str) and version else APP_VERSION
 
 
+def _source_freshness(path: Path, stamp: str | None = None) -> dict[str, Any]:
+    """When a data source last changed, so the UI can show data age
+    instead of presenting stale data as current (2026-12-30 feedback)."""
+    parsed = _parse_stamp(stamp) if stamp else None
+    if parsed is None:
+        try:
+            parsed = datetime.fromtimestamp(path.stat().st_mtime, tz=JST)
+        except OSError:
+            return {"updated_at": None, "age_minutes": None}
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return {
+        "updated_at": parsed.astimezone(JST).isoformat(timespec="seconds"),
+        "age_minutes": max(0, int(age.total_seconds() // 60)),
+    }
+
+
 def build_state(config: Config) -> dict[str, Any]:
     warnings: list[str] = []
     checks = load_checks(config.checks_path)
     waiting = _derive_waiting(config, checks, warnings)
-    overnight, ops = _derive_status(config, warnings)
+    overnight, ops, status_generated_at = _derive_status(config, warnings)
     manga = _derive_manga(config, checks, warnings)
+    manga_stamp = max(
+        (c["added_at"] for c in manga if c.get("added_at")), default=None
+    )
     return {
         "app_version": client_version(config),
         "generated_at": iso_now(),
+        "sources": {
+            "waiting": _source_freshness(config.waiting_path),
+            "status": _source_freshness(config.status_path, status_generated_at),
+            "manga": _source_freshness(config.manga_cards_path, manga_stamp)
+            if manga_stamp or config.manga_cards_path.is_file()
+            else _source_freshness(config.manga_path),
+            "checks": _source_freshness(config.checks_path),
+        },
         "waiting": waiting,
         "overnight": overnight,
         "ops": ops,
@@ -1342,6 +1459,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/check":
                 payload = self._read_json_body()
                 result = apply_check(
+                    self.unified_server.config,
+                    self.unified_server.checks_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/manga/cards":
+                payload = self._read_json_body()
+                result = add_manga_card(
                     self.unified_server.config,
                     self.unified_server.checks_lock,
                     payload,

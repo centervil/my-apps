@@ -331,3 +331,12 @@ waiting.json の定期同期は、Muse側の既存ジョブ
   - hook `unified-pwa-muse-queue` の指示文には、質問処理前に
     `GET http://127.0.0.1:8317/api/context` で直近ログと画面状態を
     取得して参照する手順を組み込むこと。
+
+## データ鮮度・同期・本棚（2026-12-30 本人フィードバック、Issue #294）
+
+- `/api/state` は `sources`（waiting / status / manga / checks の最終更新時刻と経過分）を返す。画面はタブごとに対象データの時点を表示し、2時間以上古い場合は警告表示する。古いデータを現在のものとして見せない。
+- 運用データ（status.json）は OCI 上で `unified-pwa-status-refresh.timer` が毎時再生成する（`deploy/refresh-status.sh`。my-life の refresh.py をスクラッチコピーで実行し、`~/workspace/unified-pwa-data/status.json` へ書く。サーバの `STATUS_JSON` はこちらを指す）。Muse 側 cron の6時間間隔＋夜間スキップに依存しない。
+- 対応待ち台帳（waiting.json）は引き続き Muse VM が正本で `sync-waiting.sh` で同期する。鮮度は画面に表示される。
+- 状態はすべてサーバー側に残る：要対応チェック・本棚の既読は `CHECKS_PATH`、本棚カードは `MANGA_CARDS_PATH`、会話・操作ログ・画面状態もサーバー保存。端末ローカルに残るのは端末IDのみで、チェック・既読は全端末で一致する。
+- 本棚は未読話カード（Duet3入口の形）。カードは作品・話・話ページURLを持ち、サイトホームへのリンクは置かない。新話の追加は `POST /api/manga/cards`（`id` / `app` / `series` / `episode` / `url` / `status_label` 等）でサーバー側ファイルへ入り、全端末に反映される。初期カードは `data/manga.json`。
+- 話リンクは `target=_blank` にしない。インストール済みPWAで同一ウィンドウ遷移すると Chrome がPWAの上に Custom Tab 的なブラウザバーを出して開き、✕で戻れる。`target=_blank` は別ブラウザのタブへ切り替わる。
