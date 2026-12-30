@@ -97,6 +97,15 @@ export default function BookshelfScreen({
                     {item.note}
                   </Typography>
                 )}
+                {item.added_at && (
+                  <Typography color="text.secondary" variant="body2">
+                    {new Date(item.added_at).toLocaleDateString("ja-JP", {
+                      month: "numeric",
+                      day: "numeric",
+                    })}
+                    追加
+                  </Typography>
+                )}
               </CardContent>
               <CardActions sx={{ justifyContent: "space-between", px: 2, pb: 2 }}>
                 {item.url ? (

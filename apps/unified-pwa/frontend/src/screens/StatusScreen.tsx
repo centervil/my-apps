@@ -74,6 +74,10 @@ export default function StatusScreen({
 
       <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>
         全 {data.ops.length} 件: {summary || "なし"}
+        {data.ops.some((item) => item.stale)
+          ? `（うち長期未更新 ${data.ops.filter((item) => item.stale).length} 件）`
+          : ""}
+        。新しい順に表示しています。
       </Typography>
 
       {!items.length ? (

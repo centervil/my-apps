@@ -36,7 +36,10 @@ function WaitingRow({
         </ListItemIcon>
         <ListItemText
           primary={item.title}
-          secondary={item.thread || "スレッド未設定"}
+          secondary={
+            (item.thread || "スレッド未設定") +
+            (item.due ? `／期限: ${item.due}` : "")
+          }
           slotProps={{ primary: { sx: { fontWeight: 600, overflowWrap: "anywhere" } } }}
         />
       </ListItemButton>

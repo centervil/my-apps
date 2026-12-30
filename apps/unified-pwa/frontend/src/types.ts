@@ -13,17 +13,22 @@ export const TAB_LABELS: Record<TabKey, string> = {
 export interface StatusItem {
   id: string;
   title: string;
+  kind?: string;
   status: string;
   status_label?: string;
   next_action?: string;
   due?: string;
   completed_at?: string;
+  updated_at?: string | null;
+  age_days?: number | null;
+  stale?: boolean;
 }
 
 export interface WaitingItem {
   number: number;
   title: string;
   thread?: string;
+  due?: string | null;
   checked: boolean;
 }
 
@@ -107,4 +112,19 @@ export const STATUS_LABELS: Record<string, string> = {
 
 export function statusLabel(item: StatusItem): string {
   return item.status_label || STATUS_LABELS[item.status] || item.status || "不明";
+}
+
+// Per-item freshness: generation time being fresh does not make an item
+// fresh. Every status item shows its own date and age so weeks-old items
+// never read as current state (2026-12-31 feedback).
+export function itemAgeLabel(item: StatusItem): string | null {
+  if (!item.updated_at) return null;
+  const d = new Date(item.updated_at);
+  if (Number.isNaN(d.getTime())) return null;
+  const date = `${d.getMonth() + 1}/${d.getDate()}`;
+  const age = item.age_days;
+  if (age == null) return `${date}更新`;
+  if (age === 0) return `${date}更新（今日）`;
+  if (age === 1) return `${date}更新（昨日）`;
+  return `${date}更新（${age}日前）`;
 }
