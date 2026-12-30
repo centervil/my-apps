@@ -12,11 +12,16 @@ describe("buildMuseContinueLink", () => {
   it("opens the Muse Android app via intent URL with web fallback", () => {
     const link = buildMuseContinueLink(undefined, ANDROID_UA);
     expect(link.href).toBe(
-      "intent://chat#Intent;scheme=hatch;package=com.facebook.aura;" +
+      "intent://chat#Intent;action=android.intent.action.VIEW;" +
+        "category=android.intent.category.BROWSABLE;scheme=hatch;" +
+        "package=com.facebook.aura;" +
         "S.browser_fallback_url=https%3A%2F%2Fmuse.ai;end",
     );
     expect(link.webUrl).toBe("https://muse.ai");
     expect(link.opensApp).toBe(true);
+    // Installed-PWA intent taps can fail silently (2026-12-30 measured),
+    // so Android also needs the caller's timed web fallback.
+    expect(link.needsTimedFallback).toBe(true);
   });
 
   it("targets the owning thread on Android when continue_url has one", () => {

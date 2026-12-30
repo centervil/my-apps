@@ -351,8 +351,8 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
     }
     logEvent("link_open", { href: "muse-continue" });
     if (continueLink.needsTimedFallback) {
-      // iOS hatch:// has no declarative fallback: if the app did not take
-      // over (page never hid), open the web app instead.
+      // App links (Android intent://, iOS hatch://) can fail silently:
+      // if the app did not take over (page never hid), open the web app.
       let leftPage = false;
       const markLeft = () => {
         if (document.hidden) leftPage = true;
