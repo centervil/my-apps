@@ -39,6 +39,8 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.checks_path = self.root / "checks.json"
         self.chat_log_path = self.root / "chat-log.json"
         self.muse_queue_path = self.root / "muse-queue.json"
+        self.activity_log_path = self.root / "activity-log.jsonl"
+        self.screen_state_path = self.root / "screen-state.json"
         self.write_json(
             self.waiting_path,
             {
@@ -153,6 +155,8 @@ class UnifiedPwaServerTest(unittest.TestCase):
             chat_directory=str(self.root),
             repo_dir=self.root,
             muse_queue_path=self.muse_queue_path,
+            activity_log_path=self.activity_log_path,
+            screen_state_path=self.screen_state_path,
         )
 
     def start_server(self, config: server.Config | None = None):
@@ -491,6 +495,160 @@ class UnifiedPwaServerTest(unittest.TestCase):
             self.assertEqual(404, status)
         finally:
             self.stop_server(httpd, thread)
+
+    def _screen_state_payload(self) -> dict:
+        return {
+            "at": "2026-12-30T16:20:00+09:00",
+            "tab": "waiting",
+            "tab_label": "判断・対応待ち",
+            "device": {"id": "dev-1", "label": "Androidスマホ", "viewport": {"w": 412, "h": 915}},
+            "visible_items": [
+                {"title": "対応待ちA", "status": ""},
+                {"title": "対応待ちB", "status": ""},
+            ],
+            "open_details": [],
+            "counts": {"対応待ち未対応": 2, "承諾待ち": 1},
+            "chat_open": True,
+            "scroll_y": 120,
+        }
+
+    def test_activity_log_records_and_prunes(self) -> None:
+        httpd, thread, base = self.start_server()
+        try:
+            status, body = self.post_json(
+                f"{base}/api/activity",
+                {
+                    "events": [
+                        {
+                            "type": "tab_switch",
+                            "at": "2026-12-30T16:15:00+09:00",
+                            "tab": "waiting",
+                            "device": {"id": "dev-1", "label": "Androidスマホ"},
+                            "detail": {"from": "morning", "to": "waiting"},
+                        },
+                        {
+                            "type": "check_toggle",
+                            "at": "2026-12-30T16:15:30+09:00",
+                            "tab": "waiting",
+                            "device": {"id": "dev-1", "label": "Androidスマホ"},
+                            "detail": {"kind": "waiting", "id": "10", "checked": True, "title": "対応待ちA"},
+                        },
+                        {"type": "", "detail": {}},
+                    ]
+                },
+            )
+            self.assertEqual(200, status)
+            self.assertEqual(2, body["accepted"])
+
+            status, listing = self.get_json(f"{base}/api/activity?limit=10")
+            self.assertEqual(200, status)
+            self.assertEqual(
+                ["tab_switch", "check_toggle"],
+                [e["type"] for e in listing["events"]],
+            )
+            self.assertEqual("dev-1", listing["events"][0]["device"]["id"])
+            self.assertTrue(listing["events"][0]["received_at"])
+
+            status, _ = self.post_json(f"{base}/api/activity", {"events": []})
+            self.assertEqual(400, status)
+            status, _ = self.post_json(
+                f"{base}/api/activity",
+                {"events": [{"type": "x"}] * (server.ACTIVITY_BATCH_MAX + 1)},
+            )
+            self.assertEqual(400, status)
+        finally:
+            self.stop_server(httpd, thread)
+
+        # Retention: count cap and age cap prune oldest first.
+        config = self.make_config()
+        lock = threading.RLock()
+        old = {
+            "type": "app_open",
+            "at": "2020-01-01T00:00:00+09:00",
+            "received_at": "2020-01-01T00:00:00+09:00",
+            "tab": "morning",
+            "device": {"id": "dev-1", "label": "", "viewport": {"w": None, "h": None}},
+            "detail": {},
+        }
+        self.activity_log_path.write_text(
+            json.dumps(old, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        with mock.patch.object(server, "ACTIVITY_LOG_MAX_EVENTS", 3):
+            for i in range(5):
+                server.append_activity(
+                    config, lock, {"events": [{"type": f"e{i}", "tab": "morning"}]}
+                )
+        events = server.recent_activity(config, 100)
+        self.assertEqual(["e2", "e3", "e4"], [e["type"] for e in events])
+
+    def test_screen_state_roundtrip_and_context_api(self) -> None:
+        httpd, thread, base = self.start_server()
+        try:
+            status, body = self.post_json(
+                f"{base}/api/screen-state",
+                {"screen_state": self._screen_state_payload()},
+            )
+            self.assertEqual(200, status)
+            self.assertTrue(body["ok"])
+
+            status, body = self.get_json(f"{base}/api/screen-state")
+            self.assertEqual(200, status)
+            self.assertEqual("waiting", body["screen_state"]["tab"])
+            self.assertEqual(
+                "対応待ちA", body["screen_state"]["visible_items"][0]["title"]
+            )
+
+            self.post_json(
+                f"{base}/api/activity",
+                {"events": [{"type": "tab_switch", "tab": "waiting",
+                             "detail": {"to": "waiting"}}]},
+            )
+            status, context = self.get_json(f"{base}/api/context?limit=10")
+            self.assertEqual(200, status)
+            self.assertIn("判断・対応待ち", context["screen_state_summary"])
+            self.assertIn("対応待ちA", context["screen_state_summary"])
+            self.assertEqual(1, len(context["recent_activity"]))
+            self.assertIn("tab_switch", context["recent_activity_summary"])
+        finally:
+            self.stop_server(httpd, thread)
+
+    def test_chat_attaches_screen_state_and_dispatch_carries_context(self) -> None:
+        calls: list[tuple[str, dict]] = []
+        config = self.make_config()
+        lock = threading.RLock()
+        server.append_activity(
+            config,
+            lock,
+            {"events": [{"type": "tab_switch", "tab": "waiting",
+                         "detail": {"to": "waiting"}}]},
+        )
+        with mock.patch.object(
+            server,
+            "urlopen",
+            side_effect=self._fake_opencode("[[MUSE]]\nMuseに聞いています。", calls),
+        ):
+            result = server.handle_chat(
+                config,
+                lock,
+                {
+                    "source": "unified-pwa",
+                    "text": "これどう思う？",
+                    "screen_state": self._screen_state_payload(),
+                },
+            )
+        self.assertTrue(result["dispatched"])
+        # Fast agent prompt carries the compact screen summary + recent ops.
+        prompt = calls[1][1]["parts"][0]["text"]
+        self.assertIn("ユーザーが今見ている画面", prompt)
+        self.assertIn("対応待ちA", prompt)
+        self.assertIn("tab_switch", prompt)
+        # Dispatched Muse item carries the structured context.
+        pending = server.muse_queue_list(config, pending_only=True)["items"]
+        self.assertEqual("waiting", pending[0]["screen_state"]["tab"])
+        self.assertIn("対応待ちA", pending[0]["screen_state_summary"])
+        self.assertEqual(1, len(pending[0]["recent_activity"]))
+        # Screen state was persisted as latest.
+        self.assertEqual("waiting", server.latest_screen_state(config)["tab"])
 
 
 if __name__ == "__main__":

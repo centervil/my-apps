@@ -8,6 +8,11 @@ existing data sources without becoming a source of truth itself:
 - GET  /api/state
 - POST /api/check
 - POST /api/chat
+- POST /api/activity       (operation log ingest, batched)
+- GET  /api/activity       (recent operation log)
+- POST /api/screen-state   (latest screen snapshot from the client)
+- GET  /api/screen-state
+- GET  /api/context        (screen state + recent activity, for Muse dispatch)
 
 Data paths and the OpenCode Web API endpoint are configured via environment
 variables. Missing or corrupt data files never crash the server; they are
@@ -101,6 +106,8 @@ class Config:
     chat_timeout: float = 30.0
     muse_queue_path: Path = APP_DIR / "data" / "muse-queue.json"
     repo_dir: Path = APP_DIR.parents[1]
+    activity_log_path: Path = APP_DIR / "data" / "activity-log.jsonl"
+    screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
 
 
 def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) -> Config:
@@ -155,6 +162,8 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         chat_timeout=_float_value(values.get("CHAT_TIMEOUT"), 30.0),
         muse_queue_path=path_value("MUSE_QUEUE_PATH", evidence_dir / "muse-queue.json"),
         repo_dir=path_value("REPO_DIR", base.parents[1]),
+        activity_log_path=path_value("ACTIVITY_LOG_PATH", evidence_dir / "activity-log.jsonl"),
+        screen_state_path=path_value("SCREEN_STATE_PATH", evidence_dir / "screen-state.json"),
     )
 
 
@@ -535,10 +544,277 @@ def _fast_chat_reply(config: Config, prefix: str, text: str) -> str:
     return _extract_reply(message)
 
 
-def _dispatch_to_muse(
-    config: Config, lock: threading.Lock, text: str, interim: str
+# --- Operation log + screen state (2026-12-30, user request) ---------------
+# The client streams operation events (tab switches, checks, chat sends...)
+# and periodic screen snapshots so agents can always see what the user is
+# looking at. Data stays on the tailnet host only. Retention is bounded:
+# at most ACTIVITY_LOG_MAX_EVENTS events and ACTIVITY_LOG_MAX_AGE_DAYS days,
+# pruned oldest-first on append. Screen state keeps only the latest snapshot
+# per device (bounded device count).
+
+ACTIVITY_LOG_MAX_EVENTS = 5000
+ACTIVITY_LOG_MAX_AGE_DAYS = 14
+ACTIVITY_BATCH_MAX = 100
+SCREEN_STATE_MAX_DEVICES = 8
+_SCREEN_ITEMS_MAX = 30
+_TEXT_MAX = 300
+
+
+def _clip(value: Any, limit: int = _TEXT_MAX) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:limit]
+
+
+def _sanitize_device(raw: Any) -> dict[str, Any]:
+    device = raw if isinstance(raw, dict) else {}
+    viewport = device.get("viewport") if isinstance(device.get("viewport"), dict) else {}
+    return {
+        "id": _clip(device.get("id"), 64),
+        "label": _clip(device.get("label"), 80),
+        "viewport": {
+            "w": viewport.get("w") if isinstance(viewport.get("w"), int) else None,
+            "h": viewport.get("h") if isinstance(viewport.get("h"), int) else None,
+        },
+    }
+
+
+def _sanitize_detail(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    detail: dict[str, Any] = {}
+    for key, value in list(raw.items())[:12]:
+        if not isinstance(key, str):
+            continue
+        if isinstance(value, bool) or isinstance(value, (int, float)):
+            detail[key[:40]] = value
+        elif isinstance(value, str):
+            detail[key[:40]] = _clip(value)
+    return detail
+
+
+def _sanitize_event(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    event_type = _clip(raw.get("type"), 40)
+    if not event_type:
+        return None
+    return {
+        "type": event_type,
+        "at": _clip(raw.get("at"), 40) or iso_now(),
+        "received_at": iso_now(),
+        "tab": _clip(raw.get("tab"), 40),
+        "device": _sanitize_device(raw.get("device")),
+        "detail": _sanitize_detail(raw.get("detail")),
+    }
+
+
+def _load_activity_events(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, OSError):
+        return []
+    events: list[dict[str, Any]] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            events.append(item)
+    return events
+
+
+def _prune_activity(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cutoff = datetime.now(timezone.utc).timestamp() - ACTIVITY_LOG_MAX_AGE_DAYS * 86400
+    kept: list[dict[str, Any]] = []
+    for event in events:
+        stamp = event.get("received_at") or event.get("at") or ""
+        try:
+            moment = datetime.fromisoformat(str(stamp)).timestamp()
+        except ValueError:
+            moment = cutoff + 1  # unparseable stamps are kept until count cap
+        if moment >= cutoff:
+            kept.append(event)
+    return kept[-ACTIVITY_LOG_MAX_EVENTS:]
+
+
+def append_activity(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    item = _enqueue_muse(config, lock, text)
+    raw_events = payload.get("events")
+    if not isinstance(raw_events, list) or not raw_events:
+        raise BadRequestError(400, "events array is required")
+    if len(raw_events) > ACTIVITY_BATCH_MAX:
+        raise BadRequestError(400, f"events batch too large (max {ACTIVITY_BATCH_MAX})")
+    events = [e for e in (_sanitize_event(raw) for raw in raw_events) if e is not None]
+    if not events:
+        raise BadRequestError(400, "no valid events")
+    with lock:
+        existing = _load_activity_events(config.activity_log_path)
+        merged = _prune_activity(existing + events)
+        config.activity_log_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = config.activity_log_path.with_name(
+            f".{config.activity_log_path.name}.tmp"
+        )
+        tmp_path.write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in merged),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, config.activity_log_path)
+    return {"ok": True, "accepted": len(events), "stored": len(merged)}
+
+
+def recent_activity(config: Config, limit: int = 100) -> list[dict[str, Any]]:
+    limit = max(1, min(limit, 500))
+    return _load_activity_events(config.activity_log_path)[-limit:]
+
+
+def _sanitize_screen_state(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    items: list[dict[str, Any]] = []
+    raw_items = raw.get("visible_items")
+    if isinstance(raw_items, list):
+        for entry in raw_items[:_SCREEN_ITEMS_MAX]:
+            if not isinstance(entry, dict):
+                continue
+            title = _clip(entry.get("title"), 200)
+            if not title:
+                continue
+            items.append(
+                {"title": title, "status": _clip(entry.get("status"), 60)}
+            )
+    open_details = []
+    if isinstance(raw.get("open_details"), list):
+        open_details = [
+            _clip(v, 200) for v in raw["open_details"][:10] if _clip(v, 200)
+        ]
+    counts = {}
+    if isinstance(raw.get("counts"), dict):
+        for key, value in list(raw["counts"].items())[:10]:
+            if isinstance(key, str) and isinstance(value, int):
+                counts[key[:40]] = value
+    return {
+        "at": _clip(raw.get("at"), 40) or iso_now(),
+        "received_at": iso_now(),
+        "tab": _clip(raw.get("tab"), 40),
+        "tab_label": _clip(raw.get("tab_label"), 80),
+        "device": _sanitize_device(raw.get("device")),
+        "visible_items": items,
+        "open_details": open_details,
+        "counts": counts,
+        "chat_open": raw.get("chat_open") is True,
+        "scroll_y": raw.get("scroll_y") if isinstance(raw.get("scroll_y"), int) else None,
+    }
+
+
+def _load_screen_states(path: Path) -> dict[str, dict[str, Any]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def save_screen_state(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    snapshot = _sanitize_screen_state(payload.get("screen_state", payload))
+    if snapshot is None:
+        raise BadRequestError(400, "screen_state object is required")
+    device_id = snapshot["device"]["id"] or "unknown"
+    with lock:
+        states = _load_screen_states(config.screen_state_path)
+        states[device_id] = snapshot
+        # Keep only the most recently updated devices.
+        ordered = sorted(
+            states.items(), key=lambda kv: kv[1].get("received_at", ""), reverse=True
+        )[:SCREEN_STATE_MAX_DEVICES]
+        states = dict(ordered)
+        config.screen_state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = config.screen_state_path.with_name(
+            f".{config.screen_state_path.name}.tmp"
+        )
+        tmp_path.write_text(
+            json.dumps(states, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        os.replace(tmp_path, config.screen_state_path)
+    return {"ok": True, "device": device_id}
+
+
+def latest_screen_state(config: Config) -> dict[str, Any] | None:
+    states = _load_screen_states(config.screen_state_path)
+    if not states:
+        return None
+    return max(states.values(), key=lambda s: s.get("received_at", ""))
+
+
+def screen_state_summary(snapshot: dict[str, Any] | None) -> str:
+    """Compact text form agents can read at a glance."""
+    if not snapshot:
+        return ""
+    lines = [
+        f"表示中タブ: {snapshot.get('tab_label') or snapshot.get('tab') or '不明'}"
+        f"（端末: {snapshot['device'].get('label') or '不明'}、"
+        f"{snapshot.get('at', '')} 時点）"
+    ]
+    counts = snapshot.get("counts") or {}
+    if counts:
+        lines.append(
+            "件数: " + " / ".join(f"{k} {v}" for k, v in counts.items())
+        )
+    items = snapshot.get("visible_items") or []
+    if items:
+        lines.append("見えている項目:")
+        for item in items[:15]:
+            status = f"（{item['status']}）" if item.get("status") else ""
+            lines.append(f"- {item['title']}{status}")
+        if len(items) > 15:
+            lines.append(f"- …他 {len(items) - 15} 件")
+    open_details = snapshot.get("open_details") or []
+    if open_details:
+        lines.append("開いている詳細: " + " / ".join(open_details))
+    return "\n".join(lines)
+
+
+def activity_summary(events: list[dict[str, Any]]) -> str:
+    lines = []
+    for event in events[-10:]:
+        detail = event.get("detail") or {}
+        hint = detail.get("title") or detail.get("label") or detail.get("to") or ""
+        suffix = f" {hint}" if hint else ""
+        lines.append(
+            f"- {str(event.get('at', ''))[11:19]} {event.get('type', '')}"
+            f"（タブ: {event.get('tab') or '-'}）{suffix}"
+        )
+    return "\n".join(lines)
+
+
+def context_payload(config: Config, limit: int = 50) -> dict[str, Any]:
+    snapshot = latest_screen_state(config)
+    events = recent_activity(config, limit)
+    return {
+        "screen_state": snapshot,
+        "screen_state_summary": screen_state_summary(snapshot),
+        "recent_activity": events,
+        "recent_activity_summary": activity_summary(events),
+    }
+
+
+def _dispatch_to_muse(
+    config: Config,
+    lock: threading.Lock,
+    text: str,
+    interim: str,
+    screen_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    item = _enqueue_muse(config, lock, text, screen_state=screen_state)
     _append_chat_log(config, lock, "system", interim)
     return {"reply": interim, "dispatched": True, "queue_id": item["id"]}
 
@@ -557,10 +833,30 @@ def handle_chat(
     if not isinstance(text, str) or not text.strip():
         raise ChatError(400, "text is required")
     text = text.strip()
+    # The client attaches what the user is looking at right now. Persist it
+    # as the latest screen state and hand a compact summary to both the
+    # fast sidebar agent and (on dispatch) Muse.
+    snapshot = None
     if source == "unified-pwa":
         _append_chat_log(config, lock, "user", text)
+        if isinstance(payload.get("screen_state"), dict):
+            try:
+                save_screen_state(config, lock, payload)
+            except BadRequestError:
+                pass
+            snapshot = _sanitize_screen_state(payload["screen_state"])
+        if snapshot is None:
+            snapshot = latest_screen_state(config)
+    context_text = ""
+    if snapshot:
+        context_text = (
+            "\n【ユーザーが今見ている画面】\n" + screen_state_summary(snapshot) + "\n---\n"
+        )
+    recent = activity_summary(recent_activity(config, 10))
+    if recent:
+        context_text += "\n【直近の操作】\n" + recent + "\n---\n"
     try:
-        reply = _fast_chat_reply(config, prefix, text)
+        reply = _fast_chat_reply(config, prefix + context_text, text)
     except Exception as exc:  # noqa: BLE001 - fall back to Muse dispatch
         if source != "unified-pwa":
             if isinstance(exc, ChatError):
@@ -571,10 +867,11 @@ def handle_chat(
             lock,
             text,
             "即時エージェントが応答できないため、Museに聞いています。返答はここに追記されます。",
+            screen_state=snapshot,
         )
     if source == "unified-pwa" and reply.lstrip().startswith(DISPATCH_MARKER):
         interim = reply.lstrip()[len(DISPATCH_MARKER):].strip() or "Museに聞いています。返答はここに追記されます。"
-        return _dispatch_to_muse(config, lock, text, interim)
+        return _dispatch_to_muse(config, lock, text, interim, screen_state=snapshot)
     if source == "unified-pwa":
         _append_chat_log(config, lock, "assistant", reply)
     return {"reply": reply, "dispatched": False}
@@ -614,7 +911,14 @@ def _save_muse_queue(path: Path, items: list[dict[str, Any]]) -> None:
     os.replace(tmp_path, path)
 
 
-def _enqueue_muse(config: Config, lock: threading.Lock, text: str) -> dict[str, Any]:
+def _enqueue_muse(
+    config: Config,
+    lock: threading.Lock,
+    text: str,
+    screen_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    snapshot = screen_state if screen_state is not None else latest_screen_state(config)
+    events = recent_activity(config, 30)
     item = {
         "id": uuid.uuid4().hex[:12],
         "text": text.strip(),
@@ -622,6 +926,13 @@ def _enqueue_muse(config: Config, lock: threading.Lock, text: str) -> dict[str, 
         "reply": "",
         "created_at": iso_now(),
         "answered_at": None,
+        # What the user was looking at and doing when they asked, so the
+        # dispatched Muse can answer in context. Fresh data is also
+        # available via GET /api/context.
+        "screen_state": snapshot,
+        "screen_state_summary": screen_state_summary(snapshot),
+        "recent_activity": events,
+        "recent_activity_summary": activity_summary(events),
     }
     with lock:
         items = _load_muse_queue(config.muse_queue_path)
@@ -785,6 +1096,34 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     200, muse_queue_list(self.unified_server.config, pending_only=True)
                 )
+            elif path == "/api/activity":
+                params = parse_qs(urlsplit(self.path).query)
+                try:
+                    limit = int((params.get("limit") or ["100"])[0])
+                except ValueError:
+                    limit = 100
+                self._send_json(
+                    200,
+                    {
+                        "events": recent_activity(
+                            self.unified_server.config, limit
+                        )
+                    },
+                )
+            elif path == "/api/screen-state":
+                self._send_json(
+                    200,
+                    {"screen_state": latest_screen_state(self.unified_server.config)},
+                )
+            elif path == "/api/context":
+                params = parse_qs(urlsplit(self.path).query)
+                try:
+                    limit = int((params.get("limit") or ["50"])[0])
+                except ValueError:
+                    limit = 50
+                self._send_json(
+                    200, context_payload(self.unified_server.config, limit)
+                )
             elif path.startswith("/api/"):
                 self._send_json(404, {"ok": False, "error": "not found"})
             else:
@@ -824,6 +1163,22 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/muse-queue/reply":
                 payload = self._read_json_body()
                 result = muse_queue_reply(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/activity":
+                payload = self._read_json_body()
+                result = append_activity(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/screen-state":
+                payload = self._read_json_body()
+                result = save_screen_state(
                     self.unified_server.config,
                     self.unified_server.queue_lock,
                     payload,
