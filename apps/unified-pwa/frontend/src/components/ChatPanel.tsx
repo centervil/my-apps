@@ -8,6 +8,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { fetchChatHistory, postChat } from "../api";
 import { buildScreenState, flushActivity, logEvent } from "../activity";
+import { buildMuseContinueLink } from "../museLink";
 import type { ApiState, ChatMessage, MusePending, TabKey } from "../types";
 
 // Sidebar conversation. The fast agent answers immediately; anything that
@@ -18,8 +19,9 @@ import type { ApiState, ChatMessage, MusePending, TabKey } from "../types";
 // fast agent is thinking, and while a dispatched Muse item is pending, a
 // progress bubble with elapsed time stays in the log. Muse replies carry a
 // "continue in Muse" button so the conversation can move to the owning
-// Muse thread; until a per-thread deep link is available the button copies
-// the exchange for pasting and opens Muse.
+// Muse thread; the button copies the exchange for pasting and opens the
+// Muse app when installed (deep link, thread target best-effort), else
+// the muse.ai web app (see museLink.ts).
 export default function ChatPanel({
   data,
   tab,
@@ -330,6 +332,10 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
       py: 0.5,
     },
   };
+  const continueLink = buildMuseContinueLink(
+    message.continue_url,
+    typeof navigator === "undefined" ? "" : navigator.userAgent,
+  );
   const continueInMuse = () => {
     // Copy the exchange so it can be pasted into the owning Muse thread.
     // Best effort: opening Muse must not depend on clipboard permission.
@@ -344,6 +350,23 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
       // clipboard unavailable; the link still opens
     }
     logEvent("link_open", { href: "muse-continue" });
+    if (continueLink.needsTimedFallback) {
+      // iOS hatch:// has no declarative fallback: if the app did not take
+      // over (page never hid), open the web app instead.
+      let leftPage = false;
+      const markLeft = () => {
+        if (document.hidden) leftPage = true;
+      };
+      document.addEventListener("visibilitychange", markLeft);
+      window.addEventListener("pagehide", markLeft);
+      window.setTimeout(() => {
+        document.removeEventListener("visibilitychange", markLeft);
+        window.removeEventListener("pagehide", markLeft);
+        if (!leftPage && document.visibilityState === "visible") {
+          window.location.href = continueLink.webUrl;
+        }
+      }, 1600);
+    }
   };
   return (
     <Box
@@ -378,8 +401,8 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
           <Button
             size="small"
             variant="outlined"
-            href={message.continue_url || "https://muse.ai"}
-            target="_blank"
+            href={continueLink.href}
+            target={continueLink.opensApp ? undefined : "_blank"}
             rel="noreferrer"
             onClick={continueInMuse}
             sx={{ minHeight: 44 }}
@@ -391,7 +414,7 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
             color="text.secondary"
             sx={{ display: "block", mt: 0.5 }}
           >
-            続きの文脈をコピーしてMuseを開きます。担当スレッドに貼って続けてください。
+            アプリがあればMuseアプリで、なければWebで開きます。続きの文脈もコピーするので、担当スレッドに貼って続けてください。
           </Typography>
         </Box>
       )}
