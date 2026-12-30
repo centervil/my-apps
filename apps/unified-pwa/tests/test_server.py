@@ -361,15 +361,19 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertTrue(
             calls[1][1]["parts"][0]["text"].startswith(server.SOURCE_PREFIXES["unified-pwa"])
         )
-        history = server.chat_history(config, "unified-pwa")["messages"]
+        history = server.chat_history(config, "unified-pwa")
         self.assertEqual(
             [
-                {"role": "user", "text": "やあ"},
-                {"role": "assistant", "text": "こんにちは！"},
-                {"role": "user", "text": "続き"},
-                {"role": "assistant", "text": "こんにちは！"},
+                ("user", "やあ"),
+                ("assistant", "こんにちは！"),
+                ("user", "続き"),
+                ("assistant", "こんにちは！"),
             ],
-            history,
+            [(m["role"], m["text"]) for m in history["messages"]],
+        )
+        self.assertTrue(all(m["at"] for m in history["messages"]))
+        self.assertEqual(
+            {"count": 0, "oldest_created_at": None}, history["muse_pending"]
         )
 
     def test_chat_dispatch_marker_routes_to_muse_queue(self) -> None:
@@ -390,8 +394,10 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(1, len(pending))
         self.assertEqual("この画面の色を変えて", pending[0]["text"])
         self.assertEqual(result["queue_id"], pending[0]["id"])
-        history = server.chat_history(config, "unified-pwa")["messages"]
-        self.assertEqual("system", history[-1]["role"])
+        history = server.chat_history(config, "unified-pwa")
+        self.assertEqual("system", history["messages"][-1]["role"])
+        self.assertEqual(1, history["muse_pending"]["count"])
+        self.assertTrue(history["muse_pending"]["oldest_created_at"])
 
     def test_chat_falls_back_to_muse_dispatch_on_error(self) -> None:
         config = self.make_config()
@@ -485,9 +491,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
 
             status, history = self.get_json(f"{base}/api/chat/history?source=unified-pwa")
             self.assertEqual(200, status)
-            self.assertEqual(
-                {"role": "muse", "text": "Museの返答"}, history["messages"][-1]
-            )
+            self.assertEqual("muse", history["messages"][-1]["role"])
+            self.assertEqual("Museの返答", history["messages"][-1]["text"])
+            self.assertEqual(0, history["muse_pending"]["count"])
 
             status, _ = self.post_json(f"{base}/api/muse-queue", {"text": ""})
             self.assertEqual(400, status)

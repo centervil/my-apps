@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import CircularProgress from "@mui/material/CircularProgress";
+import LinearProgress from "@mui/material/LinearProgress";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { fetchChatHistory, postChat } from "../api";
 import { buildScreenState, flushActivity, logEvent } from "../activity";
-import type { ApiState, ChatMessage, TabKey } from "../types";
+import type { ApiState, ChatMessage, MusePending, TabKey } from "../types";
 
 // Sidebar conversation. The fast agent answers immediately; anything that
 // needs the user's context, judgment, or an app change is dispatched to
 // Muse automatically and the reply is appended here (2026-12-30 design).
+//
+// Waiting must never look like silence (2026-12-30 user request): while the
+// fast agent is thinking, and while a dispatched Muse item is pending, a
+// progress bubble with elapsed time stays in the log. Muse replies carry a
+// "continue in Muse" button so the conversation can move to the owning
+// Muse thread; until a per-thread deep link is available the button copies
+// the exchange for pasting and opens Muse.
 export default function ChatPanel({
   data,
   tab,
@@ -22,7 +31,13 @@ export default function ChatPanel({
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busySince, setBusySince] = useState<number | null>(null);
+  const [musePending, setMusePending] = useState<MusePending>({
+    count: 0,
+    oldest_created_at: null,
+  });
+  const [now, setNow] = useState(() => Date.now());
+  const busy = busySince !== null;
   const historyJson = useRef("");
   const boxRef = useRef<HTMLDivElement | null>(null);
   const dataRef = useRef(data);
@@ -31,6 +46,8 @@ export default function ChatPanel({
   tabRef.current = tab;
   const chatOpenRef = useRef(chatOpen);
   chatOpenRef.current = chatOpen;
+  const pendingRef = useRef(0);
+  pendingRef.current = musePending.count;
 
   const scrollToBottom = () => {
     const box = boxRef.current;
@@ -39,27 +56,42 @@ export default function ChatPanel({
 
   useEffect(() => {
     let cancelled = false;
+    let lastLoad = 0;
     const load = async () => {
+      // Poll faster while a Muse reply is outstanding so the progress
+      // bubble clears promptly when the reply lands.
+      const interval = pendingRef.current > 0 ? 3000 : 10000;
+      if (Date.now() - lastLoad < interval - 500) return;
+      lastLoad = Date.now();
       const history = await fetchChatHistory();
       if (cancelled || history === null) return;
       const json = JSON.stringify(history);
       if (json === historyJson.current) return;
       historyJson.current = json;
-      if (!history.length) return;
+      setMusePending(history.musePending);
+      if (!history.messages.length) return;
       const box = boxRef.current;
       const nearBottom = box
         ? box.scrollHeight - box.scrollTop - box.clientHeight < 80
         : true;
-      setMessages(history);
+      setMessages(history.messages);
       if (nearBottom) requestAnimationFrame(scrollToBottom);
     };
     load();
-    const timer = window.setInterval(load, 10000);
+    const timer = window.setInterval(load, 3000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
   }, []);
+
+  // Tick once a second only while something is in flight, for elapsed time.
+  useEffect(() => {
+    if (!busy && musePending.count === 0) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy, musePending.count]);
 
   const send = async () => {
     const text = input.trim();
@@ -69,7 +101,7 @@ export default function ChatPanel({
     requestAnimationFrame(scrollToBottom);
     logEvent("chat_send", { length: text.length });
     flushActivity();
-    setBusy(true);
+    setBusySince(Date.now());
     try {
       const screenState = buildScreenState(tabRef.current, dataRef.current, chatOpenRef.current);
       const result = await postChat(text, screenState);
@@ -80,6 +112,14 @@ export default function ChatPanel({
           text: result.reply || "（返答がありませんでした）",
         },
       ]);
+      if (result.dispatched) {
+        // Show the Muse progress bubble immediately; the next history poll
+        // replaces this optimistic value with the server's pending state.
+        setMusePending((prev) => ({
+          count: prev.count + 1,
+          oldest_created_at: prev.oldest_created_at || new Date().toISOString(),
+        }));
+      }
       historyJson.current = "";
     } catch (err) {
       setMessages((prev) => [
@@ -87,10 +127,14 @@ export default function ChatPanel({
         { role: "error", text: "送信できませんでした: " + (err as Error).message },
       ]);
     } finally {
-      setBusy(false);
+      setBusySince(null);
       requestAnimationFrame(scrollToBottom);
     }
   };
+
+  const pendingSince = musePending.oldest_created_at
+    ? Date.parse(musePending.oldest_created_at)
+    : NaN;
 
   return (
     <Stack spacing={1.5} sx={{ flex: 1, minHeight: 0, p: 2 }}>
@@ -116,14 +160,38 @@ export default function ChatPanel({
           bgcolor: "background.default",
         }}
       >
-        {!messages.length && (
+        {!messages.length && !busy && musePending.count === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ alignSelf: "center" }}>
             メッセージを送ると、ここに返答が表示されます。
           </Typography>
         )}
         {messages.map((message, index) => (
-          <Bubble key={index} message={message} />
+          <Bubble
+            key={index}
+            message={message}
+            question={precedingQuestion(messages, index)}
+          />
         ))}
+        {busy && (
+          <ProgressBubble
+            label="エージェントが考え中"
+            since={busySince}
+            now={now}
+          />
+        )}
+        {!busy && musePending.count > 0 && (
+          <ProgressBubble
+            label={
+              musePending.count > 1
+                ? `Museが対応中（${musePending.count}件）`
+                : "Museが対応中"
+            }
+            note="返答はここに追記されます"
+            since={Number.isNaN(pendingSince) ? null : pendingSince}
+            now={now}
+            muse
+          />
+        )}
       </Box>
       <Stack direction="row" spacing={1} sx={{ alignItems: "flex-end" }}>
         <TextField
@@ -143,18 +211,83 @@ export default function ChatPanel({
           fullWidth
           autoComplete="off"
         />
-        <Button variant="contained" onClick={() => void send()} disabled={busy}>
-          送信
+        <Button
+          variant="contained"
+          onClick={() => void send()}
+          disabled={busy}
+          startIcon={busy ? <CircularProgress size={16} color="inherit" /> : undefined}
+        >
+          {busy ? "送信中" : "送信"}
         </Button>
       </Stack>
-      <Typography variant="body2" color="text.secondary" role="status">
-        {busy ? "考え中…" : ""}
-      </Typography>
     </Stack>
   );
 }
 
-function Bubble({ message }: { message: ChatMessage }) {
+function precedingQuestion(messages: ChatMessage[], index: number): string {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (messages[i].role === "user") return messages[i].text;
+  }
+  return "";
+}
+
+function elapsedLabel(since: number | null, now: number): string {
+  if (since === null) return "";
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  if (seconds < 60) return `${seconds}秒`;
+  return `${Math.floor(seconds / 60)}分${seconds % 60}秒`;
+}
+
+// Indeterminate progress with elapsed time: the common chat pattern for
+// "working, not stuck" when no real percentage exists.
+function ProgressBubble({
+  label,
+  note,
+  since,
+  now,
+  muse = false,
+}: {
+  label: string;
+  note?: string;
+  since: number | null;
+  now: number;
+  muse?: boolean;
+}) {
+  const elapsed = elapsedLabel(since, now);
+  return (
+    <Box
+      role="status"
+      aria-label={`${label}${elapsed ? `、経過${elapsed}` : ""}`}
+      sx={{
+        alignSelf: "flex-start",
+        maxWidth: "92%",
+        minWidth: 220,
+        px: 1.5,
+        py: 1.25,
+        borderRadius: "14px",
+        borderBottomLeftRadius: 4,
+        bgcolor: muse ? "background.paper" : "action.selected",
+        border: muse ? 1 : 0,
+        borderColor: "primary.main",
+      }}
+    >
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+        <CircularProgress size={16} aria-hidden />
+        <Typography variant="body2">
+          {label}…{elapsed && ` 経過${elapsed}`}
+        </Typography>
+      </Stack>
+      <LinearProgress sx={{ mt: 1, borderRadius: 1 }} aria-hidden />
+      {note && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+          {note}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+function Bubble({ message, question }: { message: ChatMessage; question: string }) {
   const label =
     message.role === "user"
       ? "あなた"
@@ -197,6 +330,21 @@ function Bubble({ message }: { message: ChatMessage }) {
       py: 0.5,
     },
   };
+  const continueInMuse = () => {
+    // Copy the exchange so it can be pasted into the owning Muse thread.
+    // Best effort: opening Muse must not depend on clipboard permission.
+    const text =
+      "【Museホームの続き】\n" +
+      (question ? `質問: ${question}\n` : "") +
+      `Museの返答: ${message.text}\n` +
+      "この続きを話したい。";
+    try {
+      void navigator.clipboard?.writeText(text);
+    } catch {
+      // clipboard unavailable; the link still opens
+    }
+    logEvent("link_open", { href: "muse-continue" });
+  };
   return (
     <Box
       sx={{
@@ -225,6 +373,28 @@ function Bubble({ message }: { message: ChatMessage }) {
       </Box>
       {message.role === "muse" && <strong>Muse: </strong>}
       {message.text}
+      {message.role === "muse" && (
+        <Box sx={{ mt: 1, whiteSpace: "normal" }}>
+          <Button
+            size="small"
+            variant="outlined"
+            href={message.continue_url || "https://muse.ai"}
+            target="_blank"
+            rel="noreferrer"
+            onClick={continueInMuse}
+            sx={{ minHeight: 44 }}
+          >
+            Museで続きを話す
+          </Button>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ display: "block", mt: 0.5 }}
+          >
+            続きの文脈をコピーしてMuseを開きます。担当スレッドに貼って続けてください。
+          </Typography>
+        </Box>
+      )}
     </Box>
   );
 }

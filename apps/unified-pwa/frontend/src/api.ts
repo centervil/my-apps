@@ -1,4 +1,4 @@
-import type { ApiState, ChatMessage, ScreenState } from "./types";
+import type { ApiState, ChatMessage, MusePending, ScreenState } from "./types";
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
   try {
@@ -47,14 +47,25 @@ export async function postChat(text: string, screenState: ScreenState): Promise<
   };
 }
 
-export async function fetchChatHistory(): Promise<ChatMessage[] | null> {
+export interface ChatHistory {
+  messages: ChatMessage[];
+  musePending: MusePending;
+}
+
+export async function fetchChatHistory(): Promise<ChatHistory | null> {
   try {
     const response = await fetch("/api/chat/history?source=unified-pwa", {
       cache: "no-store",
     });
     if (!response.ok) return null;
-    const data = (await response.json()) as { messages?: ChatMessage[] };
-    return data.messages || [];
+    const data = (await response.json()) as {
+      messages?: ChatMessage[];
+      muse_pending?: MusePending;
+    };
+    return {
+      messages: data.messages || [],
+      musePending: data.muse_pending || { count: 0, oldest_created_at: null },
+    };
   } catch {
     return null; // history is best-effort
   }
