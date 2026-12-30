@@ -447,16 +447,21 @@ class UnifiedPwaServerTest(unittest.TestCase):
         with mock.patch.object(
             server,
             "urlopen",
-            side_effect=self._fake_opencode("[[MUSE]]\nMuseに聞いています。", calls),
+            side_effect=self._fake_opencode(
+                "[[MUSE]]\n色変更の件、引き継ぎメモです。", calls
+            ),
         ):
             result = server.handle_chat(
                 config, lock, {"source": "unified-pwa", "text": "この画面の色を変えて"}
             )
         self.assertTrue(result["dispatched"])
-        self.assertEqual("Museに聞いています。", result["reply"])
+        # Display text is the fixed server-side sentence; the model's
+        # handoff memo must not be shown to the user (2026-12-31).
+        self.assertEqual(server.DISPATCH_INTERIM, result["reply"])
         pending = server.muse_queue_list(config, pending_only=True)["items"]
         self.assertEqual(1, len(pending))
         self.assertEqual("この画面の色を変えて", pending[0]["text"])
+        self.assertEqual("色変更の件、引き継ぎメモです。", pending[0]["handoff_note"])
         self.assertEqual(result["queue_id"], pending[0]["id"])
         history = server.chat_history(config, "unified-pwa")
         self.assertEqual("system", history["messages"][-1]["role"])
