@@ -284,3 +284,33 @@ Muse側のhook `unified-pwa-muse-queue` が `GET /api/muse-queue/pending` を
 waiting.json の定期同期は、Muse側の既存ジョブ
 `dashboard-status-refresh`（6時間ごと、夜間除く）に相乗りしている（実行枠節約のため）。
 文脈ファイルの同期は廃止済み。
+
+## 操作ログと画面状態（エージェント参照用、2026-12-30追加）
+
+本人の指示で、PWA操作中のログを随時記録し、エージェント会話の際に
+「いまユーザーが見ている状態」を常に参照できるようにした。
+データは本人のものとしてtailnet内のOCIホストにのみ置き、外部へ出さない。
+
+- クライアントは操作イベント（`app_open` / `tab_switch` / `check_toggle` /
+  `chat_send` / `sheet_toggle` / `ops_filter_change` / `details_toggle` /
+  `link_open` / `visibility`）をバッファして `POST /api/activity`
+  （`{"events": [...]}`、最大100件/バッチ）へ随時送る。時刻・タブ・端末
+  （id/ラベル/viewport）・詳細付き。
+- 保存先は `data/activity-log.jsonl`（環境変数 `ACTIVITY_LOG_PATH`）。
+  保持は最大5,000件かつ14日までで、追記時に古いものから捨てる。
+- 画面状態は構造化スナップショット（表示中タブ、画面内に見えている項目の
+  件名最大30件、開いている詳細、件数、チャット開閉、スクロール位置）を
+  `POST /api/screen-state` で送り、端末ごとに最新1件だけ
+  `data/screen-state.json`（`SCREEN_STATE_PATH`）に保持する（最大8端末）。
+  タブ切替・60秒間隔・画面離脱時・チャット送信時に更新される。
+- チャット送信時は `screen_state` が添付され、即時エージェントの
+  プロンプトに画面要約＋直近操作10件が入る。Museへディスパッチされる
+  キュー項目にも `screen_state` / `screen_state_summary` /
+  `recent_activity`（直近30件）/ `recent_activity_summary` が添付される。
+- Muse（hook経路）参照用API：
+  - `GET /api/context?limit=50` … `{screen_state, screen_state_summary,
+    recent_activity, recent_activity_summary}` を一括で返す（推奨）。
+  - `GET /api/activity?limit=100`（最大500）、`GET /api/screen-state` も可。
+  - hook `unified-pwa-muse-queue` の指示文には、質問処理前に
+    `GET http://127.0.0.1:8317/api/context` で直近ログと画面状態を
+    取得して参照する手順を組み込むこと。

@@ -595,6 +595,126 @@
 
       const $ = (selector) => document.querySelector(selector);
 
+      // --- Operation log + screen state (2026-12-30, user request) -------
+      // Stream operation events to the backend and keep a structured
+      // snapshot of what is on screen, so agents can always reference what
+      // the user is looking at. Best-effort: logging never blocks the UI.
+      const deviceId = (() => {
+        try {
+          let id = window.localStorage.getItem("unified-pwa-device-id");
+          if (!id) {
+            id = "dev-" + Math.random().toString(36).slice(2, 10);
+            window.localStorage.setItem("unified-pwa-device-id", id);
+          }
+          return id;
+        } catch (e) {
+          return "dev-unknown";
+        }
+      })();
+
+      function deviceInfo() {
+        const ua = navigator.userAgent || "";
+        const kind = /Android/i.test(ua)
+          ? (Math.min(window.innerWidth, window.innerHeight) >= 600 ? "Androidタブレット" : "Androidスマホ")
+          : /iPhone|iPad/i.test(ua) ? "iOS"
+          : "PC/ChromeOS";
+        return {
+          id: deviceId,
+          label: kind,
+          viewport: { w: window.innerWidth, h: window.innerHeight }
+        };
+      }
+
+      let currentTab = "morning";
+      const activityBuffer = [];
+      let activityTimer = null;
+
+      function logEvent(type, detail) {
+        activityBuffer.push({
+          type: type,
+          at: new Date().toISOString(),
+          tab: currentTab,
+          device: deviceInfo(),
+          detail: detail || {}
+        });
+        if (activityBuffer.length >= 20) flushActivity();
+        else if (!activityTimer) {
+          activityTimer = window.setTimeout(flushActivity, 5000);
+        }
+      }
+
+      function flushActivity(useBeacon) {
+        if (activityTimer) {
+          window.clearTimeout(activityTimer);
+          activityTimer = null;
+        }
+        if (!activityBuffer.length) return;
+        const events = activityBuffer.splice(0, activityBuffer.length);
+        const body = JSON.stringify({ events: events });
+        if (useBeacon && navigator.sendBeacon) {
+          navigator.sendBeacon("/api/activity", new Blob([body], { type: "application/json" }));
+          return;
+        }
+        fetch("/api/activity", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: body,
+          keepalive: true
+        }).catch(() => {});
+      }
+
+      function screenState() {
+        const tabButton = document.querySelector('.tab[data-tab="' + currentTab + '"]');
+        const panel = document.getElementById("panel-" + currentTab);
+        const visibleItems = [];
+        if (panel) {
+          const titles = panel.querySelectorAll(
+            ".check-title, .item summary span:first-child, .manga-card h3, .ops-row h3"
+          );
+          titles.forEach((node) => {
+            if (visibleItems.length >= 30) return;
+            const rect = node.getBoundingClientRect();
+            if (rect.bottom < 0 || rect.top > window.innerHeight) return;
+            const text = (node.textContent || "").trim();
+            if (text) visibleItems.push({ title: text.slice(0, 200), status: "" });
+          });
+        }
+        const openDetails = [];
+        if (panel) {
+          panel.querySelectorAll("details.item[open] summary span:first-child").forEach((node) => {
+            const text = (node.textContent || "").trim();
+            if (text && openDetails.length < 10) openDetails.push(text.slice(0, 200));
+          });
+        }
+        const counts = {};
+        if (state.data) {
+          counts["対応待ち未対応"] = state.data.waiting.filter((i) => !i.checked).length;
+          counts["承諾待ち"] = state.data.overnight.approval.length;
+          counts["今日読むもの"] = state.data.manga.filter((i) => !i.checked).length;
+          counts["運用状況"] = state.data.ops.length;
+        }
+        return {
+          at: new Date().toISOString(),
+          tab: currentTab,
+          tab_label: tabButton ? tabButton.textContent.trim() : currentTab,
+          device: deviceInfo(),
+          visible_items: visibleItems,
+          open_details: openDetails,
+          counts: counts,
+          chat_open: $("#chat-sidebar").classList.contains("sheet-open"),
+          scroll_y: Math.round(window.scrollY)
+        };
+      }
+
+      function pushScreenState() {
+        fetch("/api/screen-state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ screen_state: screenState() }),
+          keepalive: true
+        }).catch(() => {});
+      }
+
       function el(tag, attrs, ...children) {
         const node = document.createElement(tag);
         if (attrs) {
@@ -641,6 +761,8 @@
       }
 
       function setTab(name) {
+        const previous = currentTab;
+        currentTab = name;
         document.querySelectorAll(".tab").forEach((tab) => {
           const selected = tab.dataset.tab === name;
           tab.setAttribute("aria-selected", selected ? "true" : "false");
@@ -648,6 +770,10 @@
           const panel = document.getElementById(tab.getAttribute("aria-controls"));
           if (panel) panel.hidden = !selected;
         });
+        if (previous !== name) {
+          logEvent("tab_switch", { from: previous, to: name });
+          pushScreenState();
+        }
       }
 
       async function fetchChatHistory() {
@@ -1006,6 +1132,12 @@
         const previous = item.checked;
         item.checked = checked;
         renderAll();
+        logEvent("check_toggle", {
+          kind: kind,
+          id: String(id),
+          checked: checked,
+          title: (item.title || "").slice(0, 200)
+        });
         try {
           const response = await fetch("/api/check", {
             method: "POST",
@@ -1041,6 +1173,8 @@
         if (!text) return;
         input.value = "";
         appendMessage("user", text);
+        logEvent("chat_send", { length: text.length });
+        flushActivity();
         state.chatBusy = true;
         $("#chat-send").disabled = true;
         $("#chat-status").textContent = "考え中…";
@@ -1048,7 +1182,7 @@
           const response = await fetch("/api/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ source: "unified-pwa", text: text })
+            body: JSON.stringify({ source: "unified-pwa", text: text, screen_state: screenState() })
           });
           let body = {};
           try { body = await response.json(); } catch (e) { body = {}; }
@@ -1091,6 +1225,7 @@
         $("#sheet-toggle").addEventListener("click", () => {
           const open = !$("#chat-sidebar").classList.contains("sheet-open");
           setSheetOpen(open);
+          logEvent("sheet_toggle", { open: open });
         });
         $("#chat-form").addEventListener("submit", sendChat);
         $("#chat-input").addEventListener("keydown", (event) => {
@@ -1099,7 +1234,25 @@
             $("#chat-form").requestSubmit();
           }
         });
-        $("#ops-filter").addEventListener("change", renderAll);
+        $("#ops-filter").addEventListener("change", () => {
+          logEvent("ops_filter_change", { filter: $("#ops-filter").value });
+          renderAll();
+          pushScreenState();
+        });
+        document.addEventListener("toggle", (event) => {
+          const node = event.target;
+          if (node && node.matches && node.matches("details.item")) {
+            const titleNode = node.querySelector("summary span:first-child");
+            logEvent("details_toggle", {
+              open: node.open,
+              title: titleNode ? titleNode.textContent.trim().slice(0, 200) : ""
+            });
+          }
+        }, true);
+        document.addEventListener("click", (event) => {
+          const link = event.target.closest ? event.target.closest("a.open-link") : null;
+          if (link) logEvent("link_open", { href: link.href.slice(0, 300) });
+        });
 
         if ("serviceWorker" in navigator) {
           window.addEventListener("load", () => {
@@ -1107,11 +1260,22 @@
           });
         }
 
-        fetchState();
-        window.setInterval(fetchState, 60000);
-        document.addEventListener("visibilitychange", () => {
-          if (!document.hidden) fetchState();
+        fetchState().then(() => {
+          logEvent("app_open", {});
+          pushScreenState();
         });
+        window.setInterval(fetchState, 60000);
+        window.setInterval(pushScreenState, 60000);
+        document.addEventListener("visibilitychange", () => {
+          logEvent("visibility", { hidden: document.hidden });
+          if (document.hidden) {
+            flushActivity(true);
+            pushScreenState();
+          } else {
+            fetchState();
+          }
+        });
+        window.addEventListener("pagehide", () => flushActivity(true));
         window.addEventListener("focus", fetchState);
       }
 
