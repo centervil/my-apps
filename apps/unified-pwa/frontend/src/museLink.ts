@@ -4,7 +4,9 @@
 //
 // - Android: Chrome intent URL targeting the Muse app package with the
 //   hatch:// scheme; S.browser_fallback_url sends devices without the app
-//   to muse.ai instead. Note: third-party reports say the Android app
+//   to muse.ai instead. Measured 2026-12-30 on the installed PWA: the
+//   intent can fail silently (copy happened, no transition), so the caller
+//   also applies the timed web fallback when the page stays visible. Note: third-party reports say the Android app
 //   discards the deep-link destination from non-Meta-signed senders and
 //   opens its home screen, so a thread target is best-effort there; the
 //   copied context remains the reliable handover.
@@ -24,7 +26,7 @@ export interface MuseContinueLink {
   webUrl: string;
   /** True when href tries to open the Muse app (no target=_blank). */
   opensApp: boolean;
-  /** True on iOS, where the caller must implement the web fallback. */
+  /** True where the caller must implement the timed web fallback. */
   needsTimedFallback: boolean;
 }
 
@@ -39,12 +41,13 @@ export function buildMuseContinueLink(
   if (/Android/i.test(userAgent)) {
     return {
       href:
-        `intent://${appPath}#Intent;scheme=hatch;` +
+        `intent://${appPath}#Intent;action=android.intent.action.VIEW;` +
+        `category=android.intent.category.BROWSABLE;scheme=hatch;` +
         `package=${MUSE_ANDROID_PACKAGE};` +
         `S.browser_fallback_url=${encodeURIComponent(webUrl)};end`,
       webUrl,
       opensApp: true,
-      needsTimedFallback: false,
+      needsTimedFallback: true,
     };
   }
   if (/iPhone|iPad|iPod/i.test(userAgent)) {
