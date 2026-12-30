@@ -1,0 +1,90 @@
+// Shapes returned by the existing backend API (server.py). The API is
+// unchanged by the frontend migration (Issue #289).
+
+export type TabKey = "morning" | "manga" | "waiting" | "ops";
+
+export const TAB_LABELS: Record<TabKey, string> = {
+  morning: "今日",
+  manga: "本棚",
+  waiting: "要対応",
+  ops: "状態",
+};
+
+export interface StatusItem {
+  id: string;
+  title: string;
+  status: string;
+  status_label?: string;
+  next_action?: string;
+  due?: string;
+  completed_at?: string;
+}
+
+export interface WaitingItem {
+  number: number;
+  title: string;
+  thread?: string;
+  checked: boolean;
+}
+
+export interface MangaItem {
+  id: string;
+  title: string;
+  url?: string;
+  note?: string;
+  checked: boolean;
+}
+
+export interface ApiState {
+  app_version: string;
+  generated_at: string;
+  waiting: WaitingItem[];
+  overnight: {
+    done: StatusItem[];
+    failed: StatusItem[];
+    approval: StatusItem[];
+  };
+  ops: StatusItem[];
+  manga: MangaItem[];
+  counts: { waiting: number; approval: number };
+  live_edit: { dirty: boolean; files: string[] };
+  warnings: string[];
+}
+
+export type ChatRole = "user" | "assistant" | "muse" | "system" | "error";
+
+export interface ChatMessage {
+  role: ChatRole;
+  text: string;
+  at?: string;
+}
+
+export interface ScreenState {
+  at: string;
+  tab: TabKey;
+  tab_label: string;
+  device: DeviceInfo;
+  visible_items: { title: string; status: string }[];
+  open_details: string[];
+  counts: Record<string, number>;
+  chat_open: boolean;
+  scroll_y: number;
+}
+
+export interface DeviceInfo {
+  id: string;
+  label: string;
+  viewport: { w: number; h: number };
+}
+
+export const STATUS_LABELS: Record<string, string> = {
+  done: "完了",
+  stuck: "失敗・停滞",
+  decision_needed: "承諾待ち",
+  in_progress: "進行中",
+  waiting: "待ち",
+};
+
+export function statusLabel(item: StatusItem): string {
+  return item.status_label || STATUS_LABELS[item.status] || item.status || "不明";
+}

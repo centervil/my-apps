@@ -1,6 +1,7 @@
-# 統合アプリ（PWA）運用・配置ガイド
+# Museホーム（統合アプリPWA）運用・配置ガイド
 
-Issue #276 の統合 PWA（`apps/unified-pwa/`）を OCI ホストへ初回配置し、自動更新・PWA 追加・データ同期を行うための手順です。
+Issue #276 の統合 PWA（`apps/unified-pwa/`、表示名「Museホーム」）を OCI ホストへ初回配置し、自動更新・PWA 追加・データ同期を行うための手順です。
+フロントエンドは React + Vite + TypeScript + Material UI（Issue #289、2026-12-30 本人承諾）。画面は「今日／本棚／要対応／状態」（仮名で様子見中）。
 個人情報・実ホスト名・トークンはこのファイルには記載しません。
 
 ## 構成
@@ -8,12 +9,17 @@ Issue #276 の統合 PWA（`apps/unified-pwa/`）を OCI ホストへ初回配�
 ```text
 apps/unified-pwa/
 ├── server.py                  Python 標準ライブラリのみの HTTP サーバ（127.0.0.1:8317）
-├── public/                    単一 index.html + manifest + sw.js + icon.svg
+├── frontend/                  React + Vite + TypeScript + Material UI（画面の正本）
+│   ├── src/                   App・画面（今日/本棚/要対応/状態）・サイドバー・操作ログ
+│   └── public/                manifest + icon.svg + sw.js（ビルド時にコピー）
+├── public/                    ビルド成果物（gitignore。build-frontend.sh が生成）
+├── legacy/                    旧バニラJS版（検証完了まで退役させず、ロールバック用に保持）
 ├── data/manga.json            追跡作品の入口カード
 ├── tests/test_server.py       unittest
 └── deploy/
+    ├── build-frontend.sh      フロントビルド（public/ へ原子的に差し替え、版刻印）
     ├── install.sh             OCI 初回配置（clone・env・systemd user・tailscale serve）
-    ├── update.sh              自動更新（git pull、変更時のみ再起動）
+    ├── update.sh              自動更新（git pull→ビルド、変更時のみ再起動）
     ├── sync-waiting.sh        Muse VM → OCI へ waiting.json を同期
     ├── systemd/
     │   ├── unified-pwa.service
@@ -41,10 +47,11 @@ apps/unified-pwa/
 | `CHAT_MODEL_PROVIDER` / `CHAT_MODEL_ID` | 未指定 | 未指定ならOpenCode既定の高速モデル。課金モデルは本人承認が要る |
 | `CHAT_LOG_PATH` | `apps/unified-pwa/data/chat-log.json` | サイドバー会話履歴の保存先 |
 | `REPO_DIR` | アプリの2つ上のディレクトリ | 本番未反映変更（live_edit）の検出対象リポジトリ |
+| `PUBLIC_DIR` | `apps/unified-pwa/public` | 静的配信ディレクトリ。旧版へ戻す場合は `legacy/` を指定して再起動 |
 
 ## OCI ホストへの初回配置
 
-前提: OCI ホストに `git`、`python3`（3.10 以上目安）、`curl`、`tailscale` が入っており、
+前提: OCI ホストに `git`、`python3`（3.10 以上目安）、Node.js（`^20.19.0 || >=22.12.0`、フロントビルド用）、`curl`、`tailscale` が入っており、
 `systemd --user` が使えること。Tailscale 上でホスト名が解決できること。
 
 ```bash
@@ -86,7 +93,8 @@ bash apps/unified-pwa/deploy/install.sh
 `unified-pwa-update.timer` が15分ごとに `deploy/update.sh` を実行します。
 
 - `git fetch origin main` → 変更があれば `git pull --ff-only origin main`
-- HEAD が変わった場合のみ `systemctl --user restart unified-pwa.service`
+- HEAD が変わった場合のみ `deploy/build-frontend.sh`（npm ci＋ビルド）→ `systemctl --user restart unified-pwa.service`
+  - ビルド失敗時は旧 `public/` のまま再起動し、画面は旧版で動き続ける（ログに警告）
 - 作業ツリーに未コミット変更がある場合はスキップしてエラー終了（手動変更を上書きしない）
 
 手動確認:
@@ -102,7 +110,7 @@ journalctl --user -u unified-pwa-update.service -n 50
 - `/api/state` はリクエストごとにファイルを読むため、台帳・status.json・checks.json の更新は再デプロイ不要
 - 画面は60秒ごと＋フォーカス復帰時に `/api/state` を再取得
 - main マージ後のサーバ変更は timer による再起動で反映（最大15分＋遅延）
-- フロント変更はリロードで反映（Service Worker はナビゲーションを network-first、`/api/*` はキャッシュしない）
+- フロント変更はビルド後リロードで反映。バージョンはビルド時に自動刻印され（日付＋git短縮SHA、未コミット変更時は `-liveHHMMSS` 付き）、クライアント／`public/version.json`／SWキャッシュ名に同じ版が入る。版が変わると開いている画面が自動リロードする（Service Worker はナビゲーションを network-first、`/api/*` はキャッシュしない）
 
 ## 対応待ち台帳（waiting.json）の同期
 
@@ -151,10 +159,10 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 
 ### 共通の画面構成
 
-- メイン4画面タブ: 朝の俯瞰 / 今日読むもの / 判断・対応待ち / 運用状況
+- メイン4画面タブ: 今日（Today型）/ 本棚（ライブラリ型）/ 要対応（インボックス型）/ 状態（ステータスページ型）。部品は Material UI に統一
 - サイドバー上部: 状態ストリップ（承諾待ち件数・夜中進捗・未対応件数）
 - サイドバー: 即時エージェント（文脈なし・速度優先）がすぐ答え、文脈・判断・修正が要るものは自動でMuseへディスパッチされ、返答が同じ欄に追記される（2026-12-30設計変更）
-- チェック操作は即時に画面へ反映し、`POST /api/check` で永続化。対応待ちのチェック済み項目は「拾い待ち」に移動、マンガは「読んだもの」へ移動
+- チェック操作は即時に画面へ反映し、`POST /api/check` で永続化。要対応のチェック済み項目は「拾い待ち」に移動、マンガは「読んだもの」へ移動
 
 ## 共通チャット契約（ウォッチアシスタント #274 と共通化前提）
 
@@ -201,12 +209,12 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 
 ## 既知の制約
 
-- 依存追加なし（Python 標準ライブラリのみ）。単一プロセス・単一 `checks.json` で、認証はアプリ層に持たない（127.0.0.1 バインド＋Tailscale serve 前提）
+- サーバは依存追加なし（Python 標準ライブラリのみ）。フロントは React / Material UI 等の無料依存のみ（`frontend/package.json`）。単一プロセス・単一 `checks.json` で、認証はアプリ層に持たない（127.0.0.1 バインド＋Tailscale serve 前提）
 - `status.json` の `done` は `completed_at`（無ければ `updated_at`）降順で直近5件のみ「夜中の進捗」に出す。全件は運用状況タブに要約表示
 - `waiting.json` は `number` / `title` / `thread` のみ公開し、`note` / `chat_id` 等は返さない。正本は台帳側で、チェック状態は `CHECKS_PATH` に別保存
 - ファイルが無い・壊れている場合は空配列＋`warnings` を返して画面は動作継続
 - Muse 埋め込みは `https://muse.ai` 側の iframe 制限（X-Frame-Options/CSP）やログイン状態に依存する。表示できない場合は同梱の「別タブで開く」リンクを使う
-- Service Worker は `/api/*` と `/healthz` をキャッシュしない。静的資産のみキャッシュし、ナビゲーションは network-first。静的資産のキャッシュ名は `public/sw.js` の `CACHE_NAME` で管理
+- Service Worker は `/api/*` と `/healthz` をキャッシュしない。静的資産のみキャッシュし、ナビゲーションは network-first。キャッシュ名はビルド時に版から自動生成（手動バンプ不要）。ハッシュ付き `assets/` は immutable キャッシュ
 - 実機での PWA インストール・Tailscale 経由表示・OpenCode チャット応答は、マージ後の初回配置で Muse が確認する
 - マンガカードの URL は各サービスの公開トップ/入口。作品個別の深い URL は必要に応じて `data/manga.json` を更新する
 
@@ -221,9 +229,10 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 ```bash
 cd apps/unified-pwa
 python3 -m unittest discover -s tests -v
+cd frontend && npm ci && npm test && npm run build
 ```
 
-CI: `.github/workflows/unified-pwa.yml`（`apps/unified-pwa/**` 変更時のみ unittest を実行）。
+CI: `.github/workflows/unified-pwa.yml`（`apps/unified-pwa/**` 変更時のみ、unittest＋フロントテスト＋ビルドを実行）。
 
 
 ## サイドバーエージェントとClaudeディスパッチ（2026-12-30設計変更）
@@ -261,15 +270,23 @@ Muse側のhook `unified-pwa-muse-queue` が `GET /api/muse-queue/pending` を
 
 1. **即時変更**：ClaudeがOCI上の稼働コード（`~/workspace/my-apps/apps/unified-pwa/`）を
    直接編集して即反映する。リポジトリへはpushしない。
-   - `public/` の変更はリロードで反映。`server.py` の変更は
-     `systemctl --user restart unified-pwa` が要る。
-   - 編集前に動作確認（`python3 -m unittest discover -s tests` と実画面/API確認）。
+   - フロント変更は `frontend/src/` を編集し、
+     `bash deploy/build-frontend.sh --fast`（npm ci 省略、数秒）でビルドして
+     リロードで反映。版が自動で変わるため、開いている画面も自動リロードする。
+     `public/` はビルド成果物なので直接編集しない。
+   - `server.py` の変更は `systemctl --user restart unified-pwa` が要る。
+   - 編集前に動作確認（`python3 -m unittest discover -s tests`、
+     `cd frontend && npm test`、実画面/API確認）。
    - 未反映の本番変更は `/api/state` の `live_edit` に出て、状態ストリップに
      「本番未反映の変更 N件」と表示される。自動更新タイマーは作業ツリーが
      汚れている間スキップする（上書き防止）ため、未反映の間はmainの更新も止まる。
    - 壊れた場合の戻し方：`git -C ~/workspace/my-apps checkout -- apps/unified-pwa`
-     （未追跡ファイルは `git -C ~/workspace/my-apps clean -fd apps/unified-pwa`）。
+     （未追跡ファイルは `git -C ~/workspace/my-apps clean -fd apps/unified-pwa`）
+     してから `bash apps/unified-pwa/deploy/build-frontend.sh --fast` で再ビルド。
      `server.py` を戻したらサービス再起動。
+   - 新フロント自体が壊れた場合の緊急ロールバック：env に
+     `PUBLIC_DIR=~/workspace/my-apps/apps/unified-pwa/legacy` を設定して
+     サービス再起動すると旧バニラJS版に戻る（APIは共通）。
 2. **正規反映**：変更が固まったら、Claudeが本番差分をブランチ化し、
    PR＋テスト＋CIを通してmainへマージする。マージ後はOCI側チェックアウトを
    `git pull --ff-only` でmainに合わせ（作業ツリーをきれいにして）、

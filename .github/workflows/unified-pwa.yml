@@ -31,3 +31,30 @@ jobs:
       - name: Run unittest
         working-directory: apps/unified-pwa
         run: python3 -m unittest discover -s tests -v
+
+  frontend:
+    name: Test and build unified PWA frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/unified-pwa/frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: apps/unified-pwa/frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Run frontend tests
+        working-directory: apps/unified-pwa/frontend
+        run: npm test
+
+      - name: Build frontend
+        working-directory: apps/unified-pwa
+        run: bash deploy/build-frontend.sh --fast

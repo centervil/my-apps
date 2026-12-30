@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b57d0">
-  <meta name="description" content="タスク・マンガ・判断・運用状況とエージェント会話を統合したPWA">
-  <title>統合アプリ</title>
+  <meta name="description" content="今日・本棚・要対応・状態とMuseとの会話">
+  <title>Museホーム</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <style>
@@ -514,7 +514,7 @@
   <div class="app-shell">
     <main id="main-content" class="main-content" tabindex="-1">
       <header class="app-header">
-        <h1>統合アプリ</h1>
+        <h1>Museホーム</h1>
         <p id="updated-at" class="meta">読み込み中…</p>
       </header>
       <p id="load-error" class="load-error" role="alert" hidden></p>
@@ -522,10 +522,10 @@
       <div id="warnings" class="warnings" role="status" hidden></div>
 
       <nav class="tabs" role="tablist" aria-label="メイン画面">
-        <button class="tab" id="tab-morning" role="tab" aria-selected="true" aria-controls="panel-morning" tabindex="0" data-tab="morning">朝の俯瞰</button>
-        <button class="tab" id="tab-manga" role="tab" aria-selected="false" aria-controls="panel-manga" tabindex="-1" data-tab="manga">今日読むもの</button>
-        <button class="tab" id="tab-waiting" role="tab" aria-selected="false" aria-controls="panel-waiting" tabindex="-1" data-tab="waiting">判断・対応待ち</button>
-        <button class="tab" id="tab-ops" role="tab" aria-selected="false" aria-controls="panel-ops" tabindex="-1" data-tab="ops">運用状況</button>
+        <button class="tab" id="tab-morning" role="tab" aria-selected="true" aria-controls="panel-morning" tabindex="0" data-tab="morning">今日</button>
+        <button class="tab" id="tab-manga" role="tab" aria-selected="false" aria-controls="panel-manga" tabindex="-1" data-tab="manga">本棚</button>
+        <button class="tab" id="tab-waiting" role="tab" aria-selected="false" aria-controls="panel-waiting" tabindex="-1" data-tab="waiting">要対応</button>
+        <button class="tab" id="tab-ops" role="tab" aria-selected="false" aria-controls="panel-ops" tabindex="-1" data-tab="ops">状態</button>
       </nav>
 
       <section id="panel-morning" class="panel" role="tabpanel" aria-labelledby="tab-morning">
@@ -542,9 +542,9 @@
 
       <section id="panel-ops" class="panel" role="tabpanel" aria-labelledby="tab-ops" hidden>
         <div class="ops-controls">
-          <h2>運用状況</h2>
+          <h2>状態</h2>
           <label>表示
-            <select id="ops-filter" aria-label="運用状況の絞り込み">
+            <select id="ops-filter" aria-label="状態の絞り込み">
               <option value="all">すべて</option>
               <option value="attention">要対応（承諾待ち・停滞・待ち）</option>
               <option value="active">進行中</option>
@@ -560,7 +560,7 @@
       <div id="status-strip" class="status-strip" role="status" aria-label="状態ストリップ">
         <span class="status-pill">承諾待ち <strong id="strip-approval">-</strong> 件</span>
         <span class="status-pill">夜中 <strong id="strip-overnight">-</strong></span>
-        <span class="status-pill">対応待ち <strong id="strip-waiting">-</strong> 件</span>
+        <span class="status-pill">要対応 <strong id="strip-waiting">-</strong> 件</span>
         <span class="status-pill" id="strip-live-edit" hidden>本番未反映の変更 <strong id="strip-live-edit-count">0</strong> 件</span>
       </div>
 
@@ -625,7 +625,7 @@
         };
       }
 
-      const APP_VERSION = "2026-12-30.2";
+      const APP_VERSION = "2026-12-30.3";
       let currentTab = "morning";
       const activityBuffer = [];
       let activityTimer = null;
@@ -689,10 +689,10 @@
         }
         const counts = {};
         if (state.data) {
-          counts["対応待ち未対応"] = state.data.waiting.filter((i) => !i.checked).length;
+          counts["要対応未対応"] = state.data.waiting.filter((i) => !i.checked).length;
           counts["承諾待ち"] = state.data.overnight.approval.length;
-          counts["今日読むもの"] = state.data.manga.filter((i) => !i.checked).length;
-          counts["運用状況"] = state.data.ops.length;
+          counts["本棚"] = state.data.manga.filter((i) => !i.checked).length;
+          counts["状態"] = state.data.ops.length;
         }
         return {
           at: new Date().toISOString(),
@@ -899,14 +899,14 @@
                 el(
                   "div",
                   { class: "item-body" },
-                  el("h3", { text: "判断・対応待ちが " + pendingWaiting + " 件あります" }),
+                  el("h3", { text: "要対応が " + pendingWaiting + " 件あります" }),
                   el(
                     "button",
                     {
                       type: "button",
                       onclick: () => setTab("waiting")
                     },
-                    "判断・対応待ちを開く"
+                    "要対応を開く"
                   )
                 )
               )
@@ -922,9 +922,9 @@
         const active = data.manga.filter((item) => !item.checked);
         const read = data.manga.filter((item) => item.checked);
 
-        root.append(el("h2", { text: "今日読むもの（" + active.length + "）" }));
+        root.append(el("h2", { text: "本棚（" + active.length + "）" }));
         if (!active.length) {
-          root.append(el("p", { class: "empty", text: "今日読むものはありません。" }));
+          root.append(el("p", { class: "empty", text: "本棚はありません。" }));
         } else {
           const grid = el("div", { class: "manga-grid" });
           active.forEach((item) => {
@@ -976,7 +976,7 @@
                   "span",
                   { class: "check-text" },
                   el("span", { class: "check-title", text: item.title || item.id }),
-                  el("span", { class: "check-meta", text: "チェックを外すと今日読むものへ戻ります" })
+                  el("span", { class: "check-meta", text: "チェックを外すと本棚へ戻ります" })
                 )
               )
             );
@@ -990,7 +990,7 @@
         const active = data.waiting.filter((item) => !item.checked);
         const picked = data.waiting.filter((item) => item.checked);
 
-        root.append(el("h2", { text: "対応待ち（" + active.length + "）" }));
+        root.append(el("h2", { text: "要対応（" + active.length + "）" }));
         if (!active.length) {
           root.append(el("p", { class: "empty", text: "未対応の項目はありません。" }));
         } else {
@@ -1010,7 +1010,7 @@
       function waitingCheckItem(item, checked) {
         const checkbox = el("input", {
           type: "checkbox",
-          "aria-label": "対応待ち " + item.title
+          "aria-label": "要対応 " + item.title
         });
         checkbox.checked = checked;
         checkbox.addEventListener("change", () => handleCheck("waiting", item.number, checkbox.checked));
