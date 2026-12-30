@@ -1,7 +1,7 @@
 {
-  "name": "統合アプリ",
-  "short_name": "統合",
-  "description": "タスク・マンガ・判断・運用状況とエージェント会話を統合したPWA",
+  "name": "Museホーム",
+  "short_name": "Museホーム",
+  "description": "今日・本棚・要対応・状態とMuseとの会話",
   "lang": "ja",
   "start_url": "/",
   "scope": "/",

@@ -37,6 +37,9 @@ git pull --ff-only origin "$BRANCH"
 after="$(git rev-parse HEAD)"
 
 if [[ "$before" != "$after" ]]; then
+  if ! bash "$SCRIPT_DIR/build-frontend.sh"; then
+    echo "[update] フロントエンドのビルドに失敗しました。旧 public/ のまま再起動します。" >&2
+  fi
   systemctl --user restart "$SERVICE_NAME"
   log "更新を適用して再起動しました: $before -> $after"
 else

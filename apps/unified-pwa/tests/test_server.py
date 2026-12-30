@@ -41,6 +41,8 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.muse_queue_path = self.root / "muse-queue.json"
         self.activity_log_path = self.root / "activity-log.jsonl"
         self.screen_state_path = self.root / "screen-state.json"
+        self.public_dir = self.root / "public"
+        self.public_dir.mkdir()
         self.write_json(
             self.waiting_path,
             {
@@ -148,7 +150,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             status_path=self.status_path,
             manga_path=self.manga_path,
             checks_path=self.checks_path,
-            public_dir=server.DEFAULT_PUBLIC_DIR,
+            public_dir=self.public_dir,
             opencode_base_url="http://opencode.test:3002/",
             opencode_timeout=5.0,
             chat_log_path=self.chat_log_path,
@@ -764,6 +766,29 @@ class UnifiedPwaServerTest(unittest.TestCase):
     def test_state_carries_app_version_for_client_reload(self) -> None:
         state = server.build_state(self.make_config())
         self.assertEqual(server.APP_VERSION, state["app_version"])
+
+    def test_state_app_version_comes_from_built_frontend_version_json(self) -> None:
+        self.write_json(self.public_dir / "version.json", {"version": "2026-12-30+abc1234"})
+        state = server.build_state(self.make_config())
+        self.assertEqual("2026-12-30+abc1234", state["app_version"])
+
+    def test_public_dir_env_override_for_legacy_rollback(self) -> None:
+        config = server.load_config({"PUBLIC_DIR": str(self.root / "legacy")})
+        self.assertEqual(self.root / "legacy", config.public_dir)
+
+    def test_hashed_assets_get_immutable_cache(self) -> None:
+        assets = self.public_dir / "assets"
+        assets.mkdir()
+        (assets / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+        (self.public_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+        httpd, thread, base = self.start_server()
+        try:
+            with request.urlopen(f"{base}/assets/index-abc123.js", timeout=5) as response:
+                self.assertIn("immutable", response.headers["Cache-Control"])
+            with request.urlopen(f"{base}/", timeout=5) as response:
+                self.assertEqual("no-cache", response.headers["Cache-Control"])
+        finally:
+            self.stop_server(httpd, thread)
 
 
 if __name__ == "__main__":

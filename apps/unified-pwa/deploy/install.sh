@@ -53,6 +53,13 @@ if [[ ! -f "$WAITING_JSON" ]]; then
   warn "WAITING_JSON が見つかりません: $WAITING_JSON（sync-waiting.sh で同期するまで空表示になります）"
 fi
 
+if command -v npm >/dev/null 2>&1; then
+  log "フロントエンドをビルドします"
+  bash "$PWA_DIR/deploy/build-frontend.sh" || warn "フロントエンドのビルドに失敗しました。Node.js (^20.19.0 || >=22.12.0) を確認してください。"
+else
+  warn "npm が見つかりません。フロントエンドのビルドには Node.js (^20.19.0 || >=22.12.0) が必要です。"
+fi
+
 mkdir -p "$DATA_DIR" "$CONFIG_DIR" "$SYSTEMD_USER_DIR"
 
 umask 077
@@ -70,7 +77,7 @@ chmod 600 "$CONFIG_DIR/env"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa.service" "$SYSTEMD_USER_DIR/unified-pwa.service"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-update.service" "$SYSTEMD_USER_DIR/unified-pwa-update.service"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-update.timer" "$SYSTEMD_USER_DIR/unified-pwa-update.timer"
-chmod +x "$PWA_DIR/deploy/install.sh" "$PWA_DIR/deploy/update.sh" "$PWA_DIR/deploy/sync-waiting.sh"
+chmod +x "$PWA_DIR/deploy/install.sh" "$PWA_DIR/deploy/update.sh" "$PWA_DIR/deploy/sync-waiting.sh" "$PWA_DIR/deploy/build-frontend.sh"
 
 systemctl --user daemon-reload
 systemctl --user enable --now unified-pwa.service

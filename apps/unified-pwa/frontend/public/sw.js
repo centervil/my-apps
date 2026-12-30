@@ -1,7 +1,8 @@
 "use strict";
 
-// Bump together with APP_VERSION in server.py / index.html.
-const CACHE_NAME = "unified-pwa-2026-12-30.2";
+// __CACHE_VERSION__ is replaced by deploy/build-frontend.sh at build time
+// with the same version stamped into the client and public/version.json.
+const CACHE_NAME = "muse-home-__CACHE_VERSION__";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

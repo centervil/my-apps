@@ -61,10 +61,13 @@ OVERNIGHT_DONE_LIMIT = 5
 # user immediately with an interim message.
 DISPATCH_MARKER = "[[MUSE]]"
 
-# Bump on every client-visible change. The client compares this with the
-# version baked into index.html and reloads itself when they differ, so an
+# Fallback client version, used when public/version.json is absent (the
+# legacy vanilla frontend in legacy/, or before the first frontend build).
+# The React frontend build (deploy/build-frontend.sh) stamps its version
+# into public/version.json and the client bundle; the client compares it
+# with /api/state's app_version and reloads itself when they differ, so an
 # installed PWA resumed without navigation still picks up new code.
-APP_VERSION = "2026-12-30.2"
+APP_VERSION = "2026-12-30.3"
 
 SOURCE_PREFIXES = {
     "unified-pwa": (
@@ -87,6 +90,8 @@ SOURCE_PREFIXES = {
 }
 
 STATIC_CACHE_IMMUTABLE = "public, max-age=300"
+# Vite emits content-hashed files under assets/; they never change in place.
+STATIC_CACHE_ASSETS = "public, max-age=31536000, immutable"
 STATIC_CACHE_REVALIDATE = "no-cache"
 
 
@@ -198,7 +203,7 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         status_path=path_value("STATUS_JSON", evidence_dir / "status.json"),
         manga_path=path_value("MANGA_JSON", DEFAULT_MANGA_PATH),
         checks_path=path_value("CHECKS_PATH", DEFAULT_CHECKS_PATH),
-        public_dir=base / "public",
+        public_dir=path_value("PUBLIC_DIR", base / "public"),
         opencode_base_url=base_url.rstrip("/"),
         opencode_timeout=timeout,
         host=values.get("HOST") or DEFAULT_HOST,
@@ -405,6 +410,18 @@ def _derive_manga(
     return result
 
 
+def client_version(config: Config) -> str:
+    """Version of the built frontend in public_dir, stamped by
+    deploy/build-frontend.sh into version.json. Falls back to APP_VERSION
+    for the legacy frontend, which has no version.json."""
+    try:
+        raw = json.loads((config.public_dir / "version.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return APP_VERSION
+    version = raw.get("version") if isinstance(raw, dict) else None
+    return version if isinstance(version, str) and version else APP_VERSION
+
+
 def build_state(config: Config) -> dict[str, Any]:
     warnings: list[str] = []
     checks = load_checks(config.checks_path)
@@ -412,7 +429,7 @@ def build_state(config: Config) -> dict[str, Any]:
     overnight, ops = _derive_status(config, warnings)
     manga = _derive_manga(config, checks, warnings)
     return {
-        "app_version": APP_VERSION,
+        "app_version": client_version(config),
         "generated_at": iso_now(),
         "waiting": waiting,
         "overnight": overnight,
@@ -1204,11 +1221,12 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             content_type = "application/octet-stream"
         if content_type.startswith(("text/", "application/manifest+json", "application/json", "image/svg")):
             content_type += "; charset=utf-8"
-        cache = (
-            STATIC_CACHE_REVALIDATE
-            if target.name in ("index.html", "sw.js", "manifest.webmanifest")
-            else STATIC_CACHE_IMMUTABLE
-        )
+        if target.name in ("index.html", "sw.js", "manifest.webmanifest", "version.json"):
+            cache = STATIC_CACHE_REVALIDATE
+        elif rel.startswith("assets/"):
+            cache = STATIC_CACHE_ASSETS
+        else:
+            cache = STATIC_CACHE_IMMUTABLE
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))

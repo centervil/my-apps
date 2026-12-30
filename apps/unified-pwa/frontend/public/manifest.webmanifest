@@ -1,0 +1,19 @@
+{
+  "name": "Museホーム",
+  "short_name": "Museホーム",
+  "description": "今日・本棚・要対応・状態とMuseとの会話",
+  "lang": "ja",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fdfbff",
+  "theme_color": "#0b57d0",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,5 +1,8 @@
 packages:
   - 'apps/**'
+  # Museホームのフロントは独立した npm プロジェクト（OCI上で npm ci してビルドする。
+  # Issue #289）。pnpm ワークスペースには含めない。
+  - '!apps/unified-pwa/frontend'
 
 allowBuilds:
   esbuild: true
