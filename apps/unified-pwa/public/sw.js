@@ -1,7 +1,7 @@
 "use strict";
 
 // Bump together with APP_VERSION in server.py / index.html.
-const CACHE_NAME = "unified-pwa-2026-12-30.1";
+const CACHE_NAME = "unified-pwa-2026-12-30.2";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

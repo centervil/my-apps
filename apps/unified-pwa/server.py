@@ -36,6 +36,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_PUBLIC_DIR = APP_DIR / "public"
@@ -63,7 +64,7 @@ DISPATCH_MARKER = "[[MUSE]]"
 # Bump on every client-visible change. The client compares this with the
 # version baked into index.html and reloads itself when they differ, so an
 # installed PWA resumed without navigation still picks up new code.
-APP_VERSION = "2026-12-30.1"
+APP_VERSION = "2026-12-30.2"
 
 SOURCE_PREFIXES = {
     "unified-pwa": (
@@ -74,7 +75,10 @@ SOURCE_PREFIXES = {
         + " とだけ書き、2行目に本人への短い中継文（例：Museに聞いています）を書いてください。"
         "（a）本人の文脈・好み・過去の経緯が要る、（b）判断や承諾が要る、"
         "（c）このアプリの修正・機能追加の指示、（d）運用状況など実データの確認が要る、"
-        "（e）自信がない。一般知識や簡単な相談はそのまま答えてください。\n---\n"
+        "（e）自信がない。一般知識や簡単な相談はそのまま答えてください。"
+        "現在時刻は【現在時刻】だけを正とし、操作ログや画面状態の時刻を"
+        "現在と混同しないこと。直前の会話への言及（例：「長くね？」）は"
+        "【直近の会話】で判断し、判断できなければMuseへ回すこと。\n---\n"
     ),
     "watch-assistant": (
         "【ウォッチアシスタント】時計から送られた短いメッセージです。"
@@ -86,8 +90,47 @@ STATIC_CACHE_IMMUTABLE = "public, max-age=300"
 STATIC_CACHE_REVALIDATE = "no-cache"
 
 
+JST = ZoneInfo("Asia/Tokyo")
+
+# Context handed to the fast sidebar agent must be fresh: stale screen /
+# activity records (e.g. verification probes from hours earlier) were read
+# as "now" and produced wrong answers about the current time (2026-12-30).
+SCREEN_STATE_FRESH_MINUTES = 15
+ACTIVITY_FRESH_MINUTES = 60
+
+
 def iso_now() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    # The OCI host runs in UTC; the user lives in JST. Always stamp JST so
+    # chat-log / queue timestamps read as the user's wall clock.
+    return datetime.now(JST).isoformat(timespec="seconds")
+
+
+def _parse_stamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=JST)
+    return parsed
+
+
+def jst_label(value: Any) -> str:
+    """Render an ISO stamp in JST; never slice the raw string (UTC vs JST)."""
+    parsed = _parse_stamp(value)
+    if parsed is None:
+        return str(value or "")
+    return parsed.astimezone(JST).strftime("%Y-%m-%d %H:%M:%S JST")
+
+
+def _is_fresh(value: Any, max_age_minutes: int) -> bool:
+    parsed = _parse_stamp(value)
+    if parsed is None:
+        return False
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return timedelta(minutes=-5) <= age <= timedelta(minutes=max_age_minutes)
 
 
 @dataclass
@@ -795,7 +838,7 @@ def screen_state_summary(snapshot: dict[str, Any] | None) -> str:
     lines = [
         f"表示中タブ: {snapshot.get('tab_label') or snapshot.get('tab') or '不明'}"
         f"（端末: {snapshot['device'].get('label') or '不明'}、"
-        f"{snapshot.get('at', '')} 時点）"
+        f"{jst_label(snapshot.get('at') or snapshot.get('received_at'))} 時点）"
     ]
     counts = snapshot.get("counts") or {}
     if counts:
@@ -822,21 +865,15 @@ def screen_state_summary(snapshot: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
-JST = timezone(timedelta(hours=9))
-
-
 def now_jst_text() -> str:
     return datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _age_minutes(stamp: Any) -> float | None:
-    try:
-        moment = datetime.fromisoformat(str(stamp))
-    except (TypeError, ValueError):
+    moment = _parse_stamp(stamp)
+    if moment is None:
         return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - moment).total_seconds() / 60
+    return (datetime.now(timezone.utc) - moment.astimezone(timezone.utc)).total_seconds() / 60
 
 
 def activity_summary(events: list[dict[str, Any]]) -> str:
@@ -846,8 +883,8 @@ def activity_summary(events: list[dict[str, Any]]) -> str:
         hint = detail.get("title") or detail.get("label") or detail.get("to") or ""
         suffix = f" {hint}" if hint else ""
         lines.append(
-            f"- {str(event.get('at', ''))[11:19]} {event.get('type', '')}"
-            f"（タブ: {event.get('tab') or '-'}）{suffix}"
+            f"- {jst_label(event.get('at') or event.get('received_at'))} "
+            f"{event.get('type', '')}（タブ: {event.get('tab') or '-'}）{suffix}"
         )
     if events:
         age = _age_minutes(events[-1].get("received_at") or events[-1].get("at"))
@@ -863,6 +900,8 @@ def context_payload(config: Config, limit: int = 50) -> dict[str, Any]:
     snapshot = latest_screen_state(config)
     events = recent_activity(config, limit)
     return {
+        "now": iso_now(),
+        "now_jst": jst_label(iso_now()),
         "screen_state": snapshot,
         "screen_state_summary": screen_state_summary(snapshot),
         "recent_activity": events,
@@ -900,7 +939,12 @@ def handle_chat(
     # as the latest screen state and hand a compact summary to both the
     # fast sidebar agent and (on dispatch) Muse.
     snapshot = None
+    prior_chat: list[dict[str, Any]] = []
     if source == "unified-pwa":
+        # Capture history before appending the current message so the
+        # stateless fast agent can resolve references to the previous
+        # exchange (the chat log is the record; it was not being passed).
+        prior_chat = _load_chat_log(config.chat_log_path)[-8:]
         _append_chat_log(config, lock, "user", text)
         if isinstance(payload.get("screen_state"), dict):
             try:
@@ -910,19 +954,47 @@ def handle_chat(
             snapshot = _sanitize_screen_state(payload["screen_state"])
         if snapshot is None:
             snapshot = latest_screen_state(config)
+        if snapshot is not None and not _is_fresh(
+            snapshot.get("received_at") or snapshot.get("at"),
+            SCREEN_STATE_FRESH_MINUTES,
+        ):
+            snapshot = None  # stale snapshot: do not present it as "now"
     context_text = (
-        f"\n【現在時刻】{now_jst_text()} JST。"
+        f"\n【現在時刻】{jst_label(iso_now())}（Asia/Tokyo）。"
         "時刻や経過時間はこの現在時刻を使って答えてください。"
-        "操作ログや画面状態のタイムスタンプから現在時刻を推測しないでください。"
+        "以下の操作ログ・画面状態の時刻は過去の記録であり、現在時刻ではない。"
         "ログが古い・無い場合は、その旨を踏まえて答えてください。\n---\n"
     )
+    if source == "unified-pwa" and prior_chat:
+        role_labels = {
+            "user": "本人",
+            "assistant": "即時エージェント",
+            "muse": "Muse",
+            "system": "中継",
+        }
+        lines = [
+            f"- {role_labels.get(str(e.get('role')), str(e.get('role')))}: "
+            f"{str(e.get('text', ''))[:300]}"
+            for e in prior_chat
+            if isinstance(e.get("text"), str) and e["text"].strip()
+        ]
+        if lines:
+            context_text += "\n【直近の会話】\n" + "\n".join(lines) + "\n---\n"
     if snapshot:
-        context_text = (
+        context_text += (
             "\n【ユーザーが今見ている画面】\n" + screen_state_summary(snapshot) + "\n---\n"
         )
-    recent = activity_summary(recent_activity(config, 10))
-    if recent:
-        context_text += "\n【直近の操作】\n" + recent + "\n---\n"
+    if source == "unified-pwa":
+        fresh_events = [
+            e
+            for e in recent_activity(config, 30)
+            if _is_fresh(
+                e.get("received_at") or e.get("at"), ACTIVITY_FRESH_MINUTES
+            )
+        ]
+        recent = activity_summary(fresh_events)
+        if recent:
+            context_text += "\n【直近の操作】\n" + recent + "\n---\n"
     try:
         reply = _fast_chat_reply(config, prefix + context_text, text)
     except Exception as exc:  # noqa: BLE001 - fall back to Muse dispatch
@@ -986,6 +1058,10 @@ def _enqueue_muse(
     screen_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     snapshot = screen_state if screen_state is not None else latest_screen_state(config)
+    if snapshot is not None and not _is_fresh(
+        snapshot.get("received_at") or snapshot.get("at"), SCREEN_STATE_FRESH_MINUTES
+    ):
+        snapshot = None
     events = recent_activity(config, 30)
     item = {
         "id": uuid.uuid4().hex[:12],

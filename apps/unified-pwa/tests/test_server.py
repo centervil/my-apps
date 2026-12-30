@@ -682,10 +682,11 @@ class UnifiedPwaServerTest(unittest.TestCase):
         finally:
             self.stop_server(httpd, thread)
 
-    def test_chat_prompt_carries_current_jst_time_and_stale_log_note(self) -> None:
+    def test_chat_prompt_carries_current_jst_time_and_drops_stale_log(self) -> None:
         config = self.make_config()
         lock = threading.RLock()
-        # Stale verification-era event already sitting in the log file.
+        # Stale event already sitting in the log file: it must not be
+        # presented to the fast agent as recent activity at all.
         stale = {
             "type": "tab_switch",
             "at": "2026-12-30T16:30:05+09:00",
@@ -710,8 +711,55 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual("ok", result["reply"])
         self.assertIn("【現在時刻】", captured["prefix"])
         self.assertIn(server.now_jst_text()[:13], captured["prefix"])
-        self.assertIn("推測しないでください", captured["prefix"])
-        self.assertIn("最終の操作記録は約", captured["prefix"])
+        self.assertIn("現在時刻ではない", captured["prefix"])
+        self.assertNotIn("tab_switch", captured["prefix"])
+
+    def test_timestamps_are_jst_and_summaries_convert_utc(self) -> None:
+        # OCI host clock is UTC; stamps must read as the user's JST wall
+        # clock, and summaries must convert instead of slicing raw ISO.
+        self.assertTrue(server.iso_now().endswith("+09:00"))
+        summary = server.activity_summary(
+            [{"type": "tab_switch", "at": "2026-12-30T09:28:55+00:00",
+              "tab": "waiting", "detail": {"to": "waiting"}}]
+        )
+        self.assertIn("2026-12-30 18:28:55 JST", summary)
+        self.assertNotIn("09:28:55", summary)
+
+    def test_chat_context_has_now_history_and_drops_stale_activity(self) -> None:
+        calls: list[tuple[str, dict]] = []
+        config = self.make_config()
+        lock = threading.RLock()
+        self.write_json(
+            self.chat_log_path,
+            [{"role": "muse", "text": "優先対応の長い説明です",
+              "at": "2026-12-30T18:20:00+09:00"}],
+        )
+        stale = {
+            "type": "tab_switch", "at": "2026-12-30T16:30:05+09:00",
+            "received_at": "2026-12-30T16:17:03+09:00", "tab": "waiting",
+            "device": {"id": "dev-1", "label": "",
+                       "viewport": {"w": None, "h": None}},
+            "detail": {"to": "waiting"},
+        }
+        self.activity_log_path.write_text(
+            json.dumps(stale, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        with mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode("確かに長いですね。", calls),
+        ):
+            result = server.handle_chat(
+                config, lock, {"source": "unified-pwa", "text": "長くね？"}
+            )
+        self.assertFalse(result["dispatched"])
+        prompt = calls[1][1]["parts"][0]["text"]
+        self.assertIn("【現在時刻】", prompt)
+        self.assertIn("JST", prompt)
+        self.assertIn("【直近の会話】", prompt)
+        self.assertIn("優先対応の長い説明です", prompt)
+        # Hours-old activity must not be presented as recent.
+        self.assertNotIn("16:30:05", prompt)
+        self.assertNotIn("tab_switch", prompt)
 
     def test_state_carries_app_version_for_client_reload(self) -> None:
         state = server.build_state(self.make_config())
