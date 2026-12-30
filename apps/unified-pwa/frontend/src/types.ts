@@ -57,6 +57,13 @@ export interface ChatMessage {
   role: ChatRole;
   text: string;
   at?: string;
+  // Deep link to the owning Muse thread when the reply carries one.
+  continue_url?: string;
+}
+
+export interface MusePending {
+  count: number;
+  oldest_created_at: string | null;
 }
 
 export interface ScreenState {

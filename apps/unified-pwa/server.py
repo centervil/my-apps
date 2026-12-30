@@ -573,10 +573,19 @@ def _load_chat_log(path: Path) -> list[dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)]
 
 
-def _append_chat_log(config: Config, lock: threading.Lock, role: str, text: str) -> None:
+def _append_chat_log(
+    config: Config,
+    lock: threading.Lock,
+    role: str,
+    text: str,
+    extra: dict[str, Any] | None = None,
+) -> None:
     with lock:
         entries = _load_chat_log(config.chat_log_path)
-        entries.append({"role": role, "text": text, "at": iso_now()})
+        entry: dict[str, Any] = {"role": role, "text": text, "at": iso_now()}
+        if extra:
+            entry.update(extra)
+        entries.append(entry)
         entries = entries[-CHAT_LOG_LIMIT:]
         config.chat_log_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = config.chat_log_path.with_name(f".{config.chat_log_path.name}.tmp")
@@ -1039,14 +1048,38 @@ def chat_history(config: Config, source: str) -> dict[str, Any]:
         raise ChatError(400, f"unsupported source: {source}")
     if source != "unified-pwa":
         return {"messages": []}
-    messages = [
-        {"role": entry.get("role"), "text": entry.get("text")}
-        for entry in _load_chat_log(config.chat_log_path)
-        if entry.get("role") in ("user", "assistant", "muse", "system")
-        and isinstance(entry.get("text"), str)
-        and entry["text"].strip()
+    messages = []
+    for entry in _load_chat_log(config.chat_log_path):
+        if entry.get("role") not in ("user", "assistant", "muse", "system"):
+            continue
+        if not isinstance(entry.get("text"), str) or not entry["text"].strip():
+            continue
+        message: dict[str, Any] = {
+            "role": entry.get("role"),
+            "text": entry.get("text"),
+            "at": entry.get("at"),
+        }
+        # Optional deep link to the Muse thread that owns this reply, so the
+        # sidebar can offer "continue in Muse" (2026-12-30 user request).
+        if isinstance(entry.get("continue_url"), str) and entry["continue_url"]:
+            message["continue_url"] = entry["continue_url"]
+        messages.append(message)
+    # Pending Muse items drive the sidebar progress indicator: while the
+    # user waits for the dispatched reply, the UI shows elapsed time instead
+    # of silence (2026-12-30 user request).
+    pending = [
+        item
+        for item in _load_muse_queue(config.muse_queue_path)
+        if item.get("status") == "pending"
     ]
-    return {"messages": messages}
+    created = [str(item.get("created_at")) for item in pending if item.get("created_at")]
+    return {
+        "messages": messages,
+        "muse_pending": {
+            "count": len(pending),
+            "oldest_created_at": min(created) if created else None,
+        },
+    }
 
 
 def _load_muse_queue(path: Path) -> list[dict[str, Any]]:
@@ -1134,7 +1167,16 @@ def muse_queue_reply(config: Config, lock: threading.Lock, payload: dict[str, An
                 item["status"] = "answered"
                 item["answered_at"] = iso_now()
                 _save_muse_queue(config.muse_queue_path, items)
-                _append_chat_log(config, lock, "muse", reply)
+                extra: dict[str, Any] = {}
+                continue_url = payload.get("continue_url")
+                # Only accept Muse's own origin for the continue link.
+                if isinstance(continue_url, str) and continue_url.startswith(
+                    "https://muse.ai/"
+                ):
+                    extra["continue_url"] = continue_url
+                    item["continue_url"] = continue_url
+                    _save_muse_queue(config.muse_queue_path, items)
+                _append_chat_log(config, lock, "muse", reply, extra=extra)
                 return {"ok": True, "id": item_id, "status": "answered"}
     raise BadRequestError(404, "queue item not found")
 
