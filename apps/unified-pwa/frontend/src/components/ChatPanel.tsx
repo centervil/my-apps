@@ -437,7 +437,7 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
             color="text.secondary"
             sx={{ display: "block", mt: 0.5 }}
           >
-            アプリがあればMuseアプリで、なければWebで開きます。続きの文脈もコピーするので、担当スレッドに貼って続けてください。
+            ブラウザ（スマホではアプリ内ブラウザ）でMuse Webを開きます。続きの文脈もコピーするので、担当スレッドに貼って続けてください。
           </Typography>
         </Box>
       )}

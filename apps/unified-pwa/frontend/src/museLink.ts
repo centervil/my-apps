@@ -1,22 +1,21 @@
-// "Continue in Muse" link: prefer the Muse app, fall back to the web app
-// (2026-12-30 user request: the button used to land in the browser even on
-// a phone with the Muse app installed).
-//
-// - Android: Chrome intent URL targeting the Muse app package with the
-//   hatch:// scheme; S.browser_fallback_url sends devices without the app
-//   to muse.ai instead. Measured 2026-12-30 on the installed PWA: the
-//   intent can fail silently (copy happened, no transition), so the caller
-//   also applies the timed web fallback when the page stays visible. Note: third-party reports say the Android app
-//   discards the deep-link destination from non-Meta-signed senders and
-//   opens its home screen, so a thread target is best-effort there; the
-//   copied context remains the reliable handover.
-// - iOS: hatch:// scheme (hatch://thread/<id> opens that chat). There is
-//   no declarative fallback, so the caller navigates to webUrl itself if
-//   the page is still visible shortly after the tap.
+// "Continue in Muse" link.
+// Measured on the user's Android phone (installed PWA), 2026-12-30/31:
+// - Plain https link with target=_blank opens muse.ai in the in-app
+//   browser (Chrome Custom Tab). This is the known-good behaviour.
+// - intent:// with the hatch:// scheme pinned to the Muse app package
+//   failed silently (copy happened, no transition).
+// - intent:// with an https://muse.ai data URI pinned to the package
+//   also did not open the app; its browser fallback opened muse.ai in
+//   the external Chrome instead of the in-app browser (regression,
+//   reported 2026-12-31 02:35/02:38 JST).
+// So Android goes back to the plain https link. Do not claim the Muse
+// app opens from here; it does not, with the methods tried so far.
+// The copied context remains the handover to the owning thread.
+// - iOS: hatch:// scheme (unverified on a real device), with the caller
+//   navigating to webUrl if the page is still visible shortly after tap.
 // - Elsewhere (desktop, ChromeOS): plain https link to muse.ai.
 
 const MUSE_WEB_ORIGIN = "https://muse.ai";
-const MUSE_ANDROID_PACKAGE = "com.facebook.aura";
 const THREAD_PATH = /^\/thread\/([0-9a-fA-F-]{36})\/?$/;
 
 export interface MuseContinueLink {
@@ -39,16 +38,8 @@ export function buildMuseContinueLink(
   const appPath = threadId ? `thread/${threadId}` : "chat";
 
   if (/Android/i.test(userAgent)) {
-    return {
-      href:
-        `intent://${appPath}#Intent;action=android.intent.action.VIEW;` +
-        `category=android.intent.category.BROWSABLE;scheme=hatch;` +
-        `package=${MUSE_ANDROID_PACKAGE};` +
-        `S.browser_fallback_url=${encodeURIComponent(webUrl)};end`,
-      webUrl,
-      opensApp: true,
-      needsTimedFallback: true,
-    };
+    // Plain https + target=_blank (caller): opens in the in-app browser.
+    return { href: webUrl, webUrl, opensApp: false, needsTimedFallback: false };
   }
   if (/iPhone|iPad|iPod/i.test(userAgent)) {
     return {
