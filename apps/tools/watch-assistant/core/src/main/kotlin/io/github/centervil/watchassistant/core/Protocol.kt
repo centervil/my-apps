@@ -40,6 +40,11 @@ data class AssistantResponse(
     val serverTime: String?,
     val dispatched: Boolean = false,
     val queueId: String? = null,
+    val actionType: String? = null,
+    val actionSeconds: Int? = null,
+    val actionHour: Int? = null,
+    val actionMinute: Int? = null,
+    val actionStopwatch: String? = null,
 )
 
 sealed interface TransportResult {
@@ -166,4 +171,11 @@ object AssistantEvents {
     const val ASSIST_SESSION_SHOW = "assist_session_show"
     const val ASSIST_LAUNCH = "assist_launch"
     const val ASSIST_LAUNCH_FAILED = "assist_launch_failed"
+    const val STOPWATCH_ACTION = "stopwatch_action"
+    const val LOCAL_INFO_SHOWN = "local_info_shown"
+    const val FLASHLIGHT_OPEN = "flashlight_open"
+    const val FLASHLIGHT_CLOSE = "flashlight_close"
+    const val BACKEND_REPLY_SUPPRESSED = "backend_reply_suppressed"
+    const val ACTION_INTENT_EXECUTED = "action_intent_executed"
+    const val ACTION_INTENT_REJECTED = "action_intent_rejected"
 }

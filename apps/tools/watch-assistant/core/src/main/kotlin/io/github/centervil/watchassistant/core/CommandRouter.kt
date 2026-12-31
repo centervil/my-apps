@@ -1,8 +1,21 @@
 package io.github.centervil.watchassistant.core
 
+enum class StopwatchAction {
+    START,
+    STOP,
+    RESUME,
+    RESET,
+    STATUS,
+}
+
 sealed interface RouteDecision {
     data class SetTimer(val durationSeconds: Int, val confirmation: String) : RouteDecision
     data class SetAlarm(val hour: Int, val minute: Int, val confirmation: String) : RouteDecision
+    data class Stopwatch(val action: StopwatchAction) : RouteDecision
+    data object QueryTime : RouteDecision
+    data object QueryDate : RouteDecision
+    data object QueryBattery : RouteDecision
+    data object OpenFlashlight : RouteDecision
     data class AskBackend(val text: String) : RouteDecision
     data class LocalError(val message: String) : RouteDecision
     data object Empty : RouteDecision
@@ -34,21 +47,164 @@ object CommandRouter {
     private const val TIMER_KEYWORD = "タイマ"
     private const val ALARM_KEYWORD = "アラーム"
 
-    fun route(rawText: String): RouteDecision {
+    private val META_EXCLUSION_KEYWORDS = listOf(
+        "使い方", "つかいかた", "設定方法", "やり方", "方法", "とは", "意味", "おすすめ",
+        "選び方", "値段", "価格", "比較", "レビュー", "仕組み", "違い", "なぜ", "どうして",
+    )
+
+    private val STOPWATCH_CANONICAL_REGEX = Regex("ストップ\\s*ウ[オォ]?ッチ")
+    private val STOPWATCH_FILLER_REGEX = Regex("^(?:を|の|は|が|って|して|お願い|お願いします|ください|[。、.!！?？\\s])*$")
+
+    private val TIME_QUERY_PATTERNS = listOf(
+        Regex("^(?:今|いま|現在)?(?:って)?(?:何時|なんじ)(?:何分|なんぷん)?(?:ですか|ですかね|なの|かな|だよ)?[？?！!。]*$"),
+        Regex("^(?:現在時刻|時刻|今の時間|今の時刻|時間)(?:を|は)?(?:教えて|おしえて|確認|知りたい|何時)?(?:ください|ですか)?[？?！!。]*$"),
+    )
+
+    private val DATE_QUERY_PATTERNS = listOf(
+        Regex("^(?:今日|きょう)(?:は|って|の)?(?:何日|なんにち|何月何日|日付|何曜日|なんようび|曜日)(?:ですか|ですかね|なの|かな)?[？?！!。]*$"),
+        Regex("^(?:何日|なんにち|何曜日|なんようび)(?:ですか|ですかね|なの|かな)?[？?！!。]*$"),
+        Regex("^(?:今日の日付|日付|今日の曜日|曜日)(?:を|は)?(?:教えて|おしえて|確認|知りたい)?(?:ください|ですか)?[？?！!。]*$"),
+    )
+
+    private val BATTERY_TARGETS = listOf("電池", "バッテリー", "バッテリ", "充電")
+    private val BATTERY_ASK_WORDS = listOf(
+        "残量", "何パーセント", "何%", "どれくらい", "どのくらい", "どれぐらい", "いくつ", "教えて", "確認",
+    )
+    private val BATTERY_EXCLUSIONS = listOf(
+        "スマホ", "携帯", "イヤホン", "寿命", "減る", "理由", "交換", "充電器", "買い", "膨張", "壊れ",
+    )
+
+    private val FLASHLIGHT_PHRASES = setOf(
+        "懐中電灯", "懐中電灯つけて", "懐中電灯をつけて", "懐中電灯を点けて", "懐中電灯オン",
+        "ライトつけて", "ライトをつけて", "ライトを点けて", "ライトオン",
+        "画面を白くして", "画面白くして", "白画面にして",
+    )
+    private val FLASHLIGHT_EXCLUSIONS = listOf(
+        "部屋", "家", "リビング", "寝室", "玄関", "電気", "照明", "カメラ", "フラッシュ",
+    )
+
+    private val RELATIVE_TIMER_REGEX = Regex(
+        "(?:時間|分|秒)(?:半)?\\s*(?:後|ご|たったら|経ったら|したら|で)\\s*(?:に)?\\s*(?:教えて|おしえて|鳴らして|ならして|知らせて|しらせて|アラーム|タイマー|呼んで)",
+    )
+    private val MEASURE_TIMER_REGEX = Regex("(?:計|測|はか)(?:って|る|ろう)")
+    private val ALARM_WAKE_REGEX = Regex("(?:目覚まし|めざまし|起こして|おこして)")
+    private val NON_COMMAND_CONTEXT_WORDS = listOf(
+        "終わる", "かかる", "会議", "予定", "出発", "到着", "電車", "バス", "天気", "映画", "ゲーム", "動画",
+    )
+
+    fun route(rawText: String, stopwatchActive: Boolean = false): RouteDecision {
         val text = rawText.trim()
         if (text.isEmpty()) return RouteDecision.Empty
 
         val normalized = JapaneseTimeParser.normalize(text)
+        val compact = normalized.replace(Regex("[\\s、。,.!！?？]+"), "")
+
+        if (META_EXCLUSION_KEYWORDS.any { compact.contains(it) }) {
+            return RouteDecision.AskBackend(text)
+        }
+
+        routeStopwatch(normalized, compact, stopwatchActive)?.let { return it }
+
+        if (TIME_QUERY_PATTERNS.any { it.matches(compact) }) {
+            return RouteDecision.QueryTime
+        }
+        if (DATE_QUERY_PATTERNS.any { it.matches(compact) }) {
+            return RouteDecision.QueryDate
+        }
+        if (isBatteryQuery(compact)) {
+            return RouteDecision.QueryBattery
+        }
+        if (isFlashlightQuery(compact)) {
+            return RouteDecision.OpenFlashlight
+        }
+
+        if (NON_COMMAND_CONTEXT_WORDS.any { compact.contains(it) }) {
+            return RouteDecision.AskBackend(text)
+        }
+
+        // Relative timer phrases (including "3分後にアラーム") take precedence over alarm keyword
+        if (RELATIVE_TIMER_REGEX.containsMatchIn(normalized) || MEASURE_TIMER_REGEX.containsMatchIn(normalized)) {
+            val seconds = JapaneseTimeParser.parseDurationSeconds(text)
+            if (seconds != null) {
+                return RouteDecision.SetTimer(seconds, ReplyTextFormatter.timerStarted(seconds))
+            }
+        }
+
         if (normalized.contains(TIMER_KEYWORD)) {
             val seconds = JapaneseTimeParser.parseDurationSeconds(text)
-                ?: return RouteDecision.LocalError("タイマーの時間を認識できませんでした")
-            return RouteDecision.SetTimer(seconds, ReplyTextFormatter.timerStarted(seconds))
+            if (seconds != null) {
+                return RouteDecision.SetTimer(seconds, ReplyTextFormatter.timerStarted(seconds))
+            }
+            if (compact.contains("教えて") || compact.contains("知りたい") || compact.endsWith("とは")) {
+                return RouteDecision.AskBackend(text)
+            }
+            return RouteDecision.LocalError("タイマーの時間を認識できませんでした")
         }
-        if (normalized.contains(ALARM_KEYWORD)) {
+
+        if (normalized.contains(ALARM_KEYWORD) || ALARM_WAKE_REGEX.containsMatchIn(normalized)) {
             val time = JapaneseTimeParser.parseAlarmTime(text)
                 ?: return RouteDecision.LocalError("アラームの時刻を認識できませんでした")
             return RouteDecision.SetAlarm(time.hour, time.minute, ReplyTextFormatter.alarmSet(time.hour, time.minute))
         }
+
         return RouteDecision.AskBackend(text)
+    }
+
+    private fun routeStopwatch(
+        normalized: String,
+        compact: String,
+        stopwatchActive: Boolean,
+    ): RouteDecision.Stopwatch? {
+        if (STOPWATCH_CANONICAL_REGEX.containsMatchIn(normalized)) {
+            val tail = STOPWATCH_CANONICAL_REGEX.replace(normalized, "").replace(Regex("[\\s、。,.!！?？]+"), "")
+            return when {
+                tail.contains("リセット") || tail.contains("ゼロに戻") || tail.contains("0に戻") ||
+                    tail.contains("クリア") || tail.contains("初期化") ->
+                    RouteDecision.Stopwatch(StopwatchAction.RESET)
+                tail.contains("再開") || tail.contains("リジューム") || tail.contains("続き") ->
+                    RouteDecision.Stopwatch(StopwatchAction.RESUME)
+                tail.contains("停止") || tail.contains("一時停止") || tail.contains("止めて") ||
+                    tail.contains("とめて") || tail.contains("ストップ") || tail.contains("ポーズ") ->
+                    RouteDecision.Stopwatch(StopwatchAction.STOP)
+                tail.contains("何秒") || tail.contains("何分") || tail.contains("経過") ||
+                    tail.contains("確認") || tail.contains("どれくらい") ->
+                    RouteDecision.Stopwatch(StopwatchAction.STATUS)
+                tail.contains("起動") || tail.contains("開始") || tail.contains("始めて") ||
+                    tail.contains("はじめて") || tail.contains("スタート") || tail.contains("つけて") ||
+                    tail.contains("動かして") || STOPWATCH_FILLER_REGEX.matches(tail) ->
+                    RouteDecision.Stopwatch(StopwatchAction.START)
+                else -> null
+            }
+        }
+
+        if (!stopwatchActive) return null
+
+        val cleaned = compact
+            .removeSuffix("ください")
+            .removeSuffix("お願いします")
+            .removeSuffix("お願い")
+            .removeSuffix("して")
+        return when (cleaned) {
+            "止めて", "とめて", "停止", "一時停止", "ストップ" ->
+                RouteDecision.Stopwatch(StopwatchAction.STOP)
+            "再開" ->
+                RouteDecision.Stopwatch(StopwatchAction.RESUME)
+            "リセット", "ゼロに戻", "0に戻", "クリア" ->
+                RouteDecision.Stopwatch(StopwatchAction.RESET)
+            "何秒", "今何秒", "何秒経った", "何秒たった", "経過", "経過時間", "経過を教えて" ->
+                RouteDecision.Stopwatch(StopwatchAction.STATUS)
+            else -> null
+        }
+    }
+
+    private fun isBatteryQuery(compact: String): Boolean {
+        if (BATTERY_EXCLUSIONS.any { compact.contains(it) }) return false
+        if (!BATTERY_TARGETS.any { compact.contains(it) }) return false
+        return BATTERY_ASK_WORDS.any { compact.contains(it) }
+    }
+
+    private fun isFlashlightQuery(compact: String): Boolean {
+        if (FLASHLIGHT_EXCLUSIONS.any { compact.contains(it) }) return false
+        return FLASHLIGHT_PHRASES.contains(compact)
     }
 }

@@ -607,23 +607,44 @@ class UnifiedPwaServerTest(unittest.TestCase):
         pending = server.muse_queue_list(config, pending_only=True)["items"]
         self.assertEqual("状況は？", pending[0]["text"])
 
-    def test_chat_watch_assistant_source_stays_direct(self) -> None:
+    def test_voice_chat_structured_action_returns_action_payload(self) -> None:
         calls: list[tuple[str, dict]] = []
+        config = self.make_config()
+        lock = threading.RLock()
         with mock.patch.object(
-            server, "urlopen", side_effect=self._fake_opencode("了解", calls)
+            server,
+            "urlopen",
+            side_effect=self._fake_opencode('{"action":{"type":"set_timer","seconds":180},"reply":"3分タイマーを開始"}', calls),
         ):
             result = server.handle_chat(
-                self.make_config(),
-                threading.RLock(),
-                {"source": "watch-assistant", "text": "3分タイマー"},
+                config,
+                lock,
+                {"source": "watch", "text": "3分タイマー"},
             )
-        self.assertEqual("了解", result["reply"])
         self.assertFalse(result["dispatched"])
-        self.assertTrue(
-            calls[1][1]["parts"][0]["text"].startswith(
-                server.SOURCE_PREFIXES["watch-assistant"]
+        self.assertEqual("3分タイマーを開始", result["reply"])
+        self.assertEqual({"type": "set_timer", "seconds": 180}, result["action"])
+        prompt = calls[1][1]["parts"][0]["text"]
+        self.assertIn("set_timer", prompt)
+        self.assertIn("stopwatch", prompt)
+        self.assertIn("open_flashlight", prompt)
+
+    def test_voice_chat_malformed_action_falls_back_to_muse(self) -> None:
+        calls: list[tuple[str, dict]] = []
+        config = self.make_config()
+        lock = threading.RLock()
+        with mock.patch.object(
+            server,
+            "urlopen",
+            side_effect=self._fake_opencode('{"action":"invalid_action_type"}', calls),
+        ):
+            result = server.handle_chat(
+                config,
+                lock,
+                {"source": "watch", "text": "不正アクション発話"},
             )
-        )
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(server.FALLBACK_INTERIM_BY_SOURCE["watch"], result["reply"])
 
     def test_chat_rejects_invalid_payloads(self) -> None:
         httpd, thread, base = self.start_server()

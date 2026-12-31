@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +27,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.centervil.watchassistant.core.ActionIntentParser
 import io.github.centervil.watchassistant.core.ArcMode
 import io.github.centervil.watchassistant.core.AssistantEvents
 import io.github.centervil.watchassistant.core.AssistantProtocol
@@ -32,16 +35,21 @@ import io.github.centervil.watchassistant.core.AssistantRequest
 import io.github.centervil.watchassistant.core.AssistantUiState
 import io.github.centervil.watchassistant.core.CommandRouter
 import io.github.centervil.watchassistant.core.ErrorCodes
+import io.github.centervil.watchassistant.core.FillerFilter
 import io.github.centervil.watchassistant.core.ListenLatencyMetrics
+import io.github.centervil.watchassistant.core.LocalInfoFormatter
 import io.github.centervil.watchassistant.core.ReplyTextFormatter
 import io.github.centervil.watchassistant.core.RouteDecision
+import io.github.centervil.watchassistant.core.StopwatchAction
+import io.github.centervil.watchassistant.core.StopwatchFormatter
+import io.github.centervil.watchassistant.core.StopwatchState
 import io.github.centervil.watchassistant.core.TimerCountdown
 import io.github.centervil.watchassistant.core.TransportResult
+import io.github.centervil.watchassistant.core.UtteranceAccumulator
 import io.github.centervil.watchassistant.core.WearUiPolicy
 import io.github.centervil.watchassistant.wear.debug.DebugUtterance
 import io.github.centervil.watchassistant.wear.logging.EventLogger
 import io.github.centervil.watchassistant.wear.logging.WearSettings
-import io.github.centervil.watchassistant.wear.messaging.QueueReplyBridge
 import io.github.centervil.watchassistant.wear.messaging.WearDataLayerTransport
 import io.github.centervil.watchassistant.wear.recognition.RecognitionServiceResolver
 import io.github.centervil.watchassistant.wear.speech.AssistantSpeaker
@@ -55,6 +63,7 @@ import io.github.centervil.watchassistant.wear.update.UpdateScheduler
 import io.github.centervil.watchassistant.wear.util.Haptics
 import io.github.centervil.watchassistant.wear.util.RoundInsetLinearLayout
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -70,6 +79,8 @@ class MainActivity : Activity() {
     private lateinit var arcView: ArcView
     private lateinit var mainRoot: View
     private lateinit var timerRoot: View
+    private lateinit var stopwatchRoot: View
+    private lateinit var flashlightRoot: View
     private lateinit var clockView: TextView
     private lateinit var centerView: TextView
     private lateinit var hintView: TextView
@@ -77,9 +88,16 @@ class MainActivity : Activity() {
     private lateinit var timerRingView: TimerRingView
     private lateinit var timerCloseButton: PillButton
     private lateinit var timerRepeatButton: PillButton
+    private lateinit var stopwatchTimeView: TextView
+    private lateinit var stopwatchStatusView: TextView
+    private lateinit var stopwatchToggleButton: PillButton
+    private lateinit var stopwatchResetButton: PillButton
 
     private var currentUiState = AssistantUiState.IDLE
     private var timerScreenVisible = false
+    private var stopwatchScreenVisible = false
+    private var flashlightScreenVisible = false
+    private var savedScreenBrightness: Float? = null
     private var activityResumed = false
     private var timerDurationSeconds = 0
     private var timerTotalSeconds = 0
@@ -96,6 +114,9 @@ class MainActivity : Activity() {
     private var activeInputSource = "speech"
     private var pendingRequestId: String? = null
     private var pendingTimeout: Runnable? = null
+    private var autoFinishRunnable: Runnable? = null
+    private var speechTimeoutRunnable: Runnable? = null
+    private val utteranceAccumulator = UtteranceAccumulator()
     private var source = "launcher"
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -118,6 +139,17 @@ class MainActivity : Activity() {
             timerRingView.update(remaining, timerTotalSeconds)
             if (remaining > 0 && activityResumed) {
                 mainHandler.postDelayed(this, TIMER_TICK_MILLIS)
+            }
+        }
+    }
+
+    private val stopwatchTicker = object : Runnable {
+        override fun run() {
+            if (!stopwatchScreenVisible) return
+            val state = settings.loadStopwatch()
+            renderStopwatchState(state)
+            if (state.running && activityResumed) {
+                mainHandler.postDelayed(this, STOPWATCH_TICK_MILLIS)
             }
         }
     }
@@ -146,11 +178,11 @@ class MainActivity : Activity() {
         }
         if (debugUiApplied) return
         if (handleTimerFiredIntent(intent)) return
+        clearSuppressedQueueReplies(intent)
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
         if (injected) return
-        if (handleQueueReplyIntent(intent) || consumePendingQueueReply()) return
         ensurePermissionThenStart()
     }
 
@@ -160,6 +192,7 @@ class MainActivity : Activity() {
         source = mapSource(intent.action)
         launchStartedAt = SystemClock.elapsedRealtime()
         cancelPendingBackend()
+        cancelAutoFinish()
         listeningActive = false
         logger.log(
             AssistantEvents.APP_START,
@@ -176,8 +209,8 @@ class MainActivity : Activity() {
         }
         if (debugUiApplied) return
         if (handleTimerFiredIntent(intent)) return
-        hideTimerScreen()
-        if (handleQueueReplyIntent(intent) || consumePendingQueueReply()) return
+        hideOverlayScreens()
+        clearSuppressedQueueReplies(intent)
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
@@ -189,33 +222,33 @@ class MainActivity : Activity() {
         super.onResume()
         activityResumed = true
         arcView.onHostResume()
-        QueueReplyBridge.setActiveListener { reply, queueId ->
-            runOnUiThread {
-                if (activityResumed && !isFinishing && !isDestroyed) {
-                    showQueueReply(reply, queueId, "foreground")
-                }
-            }
-        }
         mainHandler.removeCallbacks(clockTicker)
         mainHandler.post(clockTicker)
         if (timerScreenVisible) startTimerTicker()
-        if (consumePendingQueueReply()) return
+        if (stopwatchScreenVisible) {
+            renderStopwatchState(settings.loadStopwatch())
+            startStopwatchTicker()
+        }
+        settings.clearPendingQueueReply()
     }
 
     override fun onPause() {
         activityResumed = false
-        QueueReplyBridge.setActiveListener(null)
         mainHandler.removeCallbacks(clockTicker)
         stopTimerTicker()
+        stopStopwatchTicker()
+        restoreBrightnessIfNeeded()
         arcView.onHostPause()
         super.onPause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        QueueReplyBridge.setActiveListener(null)
         cancelPendingBackend()
+        cancelAutoFinish()
         stopTimerTicker()
+        stopStopwatchTicker()
+        restoreBrightnessIfNeeded()
         mainHandler.removeCallbacks(clockTicker)
         resetRecognizer()
         arcView.stopAnimation()
@@ -270,6 +303,8 @@ class MainActivity : Activity() {
         )
         mainRoot = buildMainScreen()
         timerRoot = buildTimerScreen()
+        stopwatchRoot = buildStopwatchScreen()
+        flashlightRoot = buildFlashlightScreen()
         root.addView(
             mainRoot,
             FrameLayout.LayoutParams(
@@ -284,7 +319,23 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
+        root.addView(
+            stopwatchRoot,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.addView(
+            flashlightRoot,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
         timerRoot.visibility = View.GONE
+        stopwatchRoot.visibility = View.GONE
+        flashlightRoot.visibility = View.GONE
         setContentView(root)
         setUiState(AssistantUiState.IDLE)
     }
@@ -400,22 +451,127 @@ class MainActivity : Activity() {
         return root
     }
 
+    private fun buildStopwatchScreen(): View {
+        val root = RoundInsetLinearLayout(this, dp(10)).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+        stopwatchTimeView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }
+        stopwatchStatusView = TextView(this).apply {
+            setTextColor(Color.parseColor("#90A4AE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(2)
+            }
+        }
+        stopwatchToggleButton = PillButton(this, "停止").apply {
+            setOnClickListener { onStopwatchToggleClicked() }
+        }
+        stopwatchResetButton = PillButton(this, "リセット").apply {
+            setOnClickListener { onStopwatchResetClicked() }
+        }
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        val buttonHeight = dp(WearUiPolicy.STOPWATCH_BUTTON_HEIGHT_DP)
+        buttonRow.addView(
+            stopwatchToggleButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, buttonHeight),
+        )
+        buttonRow.addView(
+            stopwatchResetButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                buttonHeight,
+            ).apply {
+                marginStart = dp(WearUiPolicy.STOPWATCH_BUTTON_GAP_DP)
+            },
+        )
+        root.addView(stopwatchTimeView)
+        root.addView(stopwatchStatusView)
+        root.addView(buttonRow)
+        return root
+    }
+
+    private fun buildFlashlightScreen(): View {
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { closeFlashlightScreen() }
+        }
+        val label = TextView(this).apply {
+            text = "タップで終了"
+            setTextColor(Color.parseColor("#757575"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            ).apply {
+                bottomMargin = dp(24)
+            }
+        }
+        root.addView(label)
+        return root
+    }
+
     private fun setUiState(state: AssistantUiState) {
         currentUiState = state
-        if (!timerScreenVisible) {
+        if (!timerScreenVisible && !stopwatchScreenVisible && !flashlightScreenVisible) {
             arcView.setState(state)
         }
     }
 
-    private fun hideTimerScreen() {
+    private fun hideOverlayScreens() {
         timerScreenVisible = false
+        stopwatchScreenVisible = false
+        flashlightScreenVisible = false
         stopTimerTicker()
+        stopStopwatchTicker()
+        restoreBrightnessIfNeeded()
         timerRoot.visibility = View.GONE
+        stopwatchRoot.visibility = View.GONE
+        flashlightRoot.visibility = View.GONE
         mainRoot.visibility = View.VISIBLE
         arcView.setState(currentUiState)
     }
 
+    private fun hideTimerScreen() {
+        hideOverlayScreens()
+    }
+
     private fun showTimerScreen(durationSeconds: Int, alreadyCompleted: Boolean = false) {
+        cancelAutoFinish()
+        stopwatchScreenVisible = false
+        flashlightScreenVisible = false
+        stopStopwatchTicker()
+        restoreBrightnessIfNeeded()
+        stopwatchRoot.visibility = View.GONE
+        flashlightRoot.visibility = View.GONE
         timerDurationSeconds = durationSeconds.coerceAtLeast(0)
         timerTotalSeconds = timerDurationSeconds
         timerScreenVisible = true
@@ -431,6 +587,127 @@ class MainActivity : Activity() {
         val remaining = TimerCountdown.remainingSeconds(timerEndElapsedMillis, SystemClock.elapsedRealtime())
         timerRingView.update(remaining, timerTotalSeconds)
         startTimerTicker()
+    }
+
+    private fun showStopwatchScreen(state: StopwatchState) {
+        cancelAutoFinish()
+        timerScreenVisible = false
+        flashlightScreenVisible = false
+        stopTimerTicker()
+        restoreBrightnessIfNeeded()
+        timerRoot.visibility = View.GONE
+        flashlightRoot.visibility = View.GONE
+        stopwatchScreenVisible = true
+        mainRoot.visibility = View.GONE
+        stopwatchRoot.visibility = View.VISIBLE
+        arcView.setMode(ArcMode.HIDDEN)
+        renderStopwatchState(state)
+        if (state.running) {
+            startStopwatchTicker()
+        } else {
+            stopStopwatchTicker()
+        }
+    }
+
+    private fun renderStopwatchState(state: StopwatchState) {
+        val elapsed = state.elapsedMillis(SystemClock.elapsedRealtime())
+        stopwatchTimeView.text = StopwatchFormatter.formatDisplay(elapsed)
+        stopwatchStatusView.text = when {
+            state.running -> "計測中"
+            elapsed > 0L -> "停止中"
+            else -> "待機中"
+        }
+        stopwatchToggleButton.text = when {
+            state.running -> "停止"
+            elapsed > 0L -> "再開"
+            else -> "開始"
+        }
+    }
+
+    private fun startStopwatchTicker() {
+        mainHandler.removeCallbacks(stopwatchTicker)
+        if (!stopwatchScreenVisible || !activityResumed) return
+        stopwatchTicker.run()
+    }
+
+    private fun stopStopwatchTicker() {
+        mainHandler.removeCallbacks(stopwatchTicker)
+    }
+
+    private fun onStopwatchToggleClicked() {
+        val now = SystemClock.elapsedRealtime()
+        val current = settings.loadStopwatch(now)
+        val next = if (current.running) current.stop(now) else current.start(now)
+        settings.saveStopwatch(next, now)
+        logger.log(
+            AssistantEvents.STOPWATCH_ACTION,
+            meta = mapOf(
+                "action" to if (next.running) "start" else "stop",
+                "elapsedMs" to next.elapsedMillis(now).toString(),
+                "input" to "button",
+            ),
+        )
+        Haptics.vibrate(this, 80L)
+        showStopwatchScreen(next)
+    }
+
+    private fun onStopwatchResetClicked() {
+        val now = SystemClock.elapsedRealtime()
+        val next = settings.loadStopwatch(now).reset()
+        settings.saveStopwatch(next, now)
+        logger.log(
+            AssistantEvents.STOPWATCH_ACTION,
+            meta = mapOf("action" to "reset", "elapsedMs" to "0", "input" to "button"),
+        )
+        Haptics.vibrate(this, 80L)
+        showStopwatchScreen(next)
+    }
+
+    private fun showFlashlightScreen() {
+        cancelAutoFinish()
+        timerScreenVisible = false
+        stopwatchScreenVisible = false
+        stopTimerTicker()
+        stopStopwatchTicker()
+        timerRoot.visibility = View.GONE
+        stopwatchRoot.visibility = View.GONE
+        mainRoot.visibility = View.GONE
+        flashlightScreenVisible = true
+        flashlightRoot.visibility = View.VISIBLE
+        arcView.setMode(ArcMode.HIDDEN)
+        try {
+            val attrs = window.attributes
+            if (savedScreenBrightness == null) {
+                savedScreenBrightness = attrs.screenBrightness
+            }
+            attrs.screenBrightness = 1.0f
+            window.attributes = attrs
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Throwable) {
+        }
+        Haptics.vibrate(this, 80L)
+        logger.log(
+            AssistantEvents.FLASHLIGHT_OPEN,
+            meta = mapOf("input" to activeInputSource),
+        )
+    }
+
+    private fun closeFlashlightScreen() {
+        flashlightScreenVisible = false
+        restoreBrightnessIfNeeded()
+        logger.log(AssistantEvents.FLASHLIGHT_CLOSE)
+        finish()
+    }
+
+    private fun restoreBrightnessIfNeeded() {
+        val saved = savedScreenBrightness ?: return
+        savedScreenBrightness = null
+        try {
+            val attrs = window.attributes
+            attrs.screenBrightness = saved
+            window.attributes = attrs
+        } catch (_: Throwable) {
+        }
     }
 
     private fun startTimerTicker() {
@@ -475,6 +752,8 @@ class MainActivity : Activity() {
         cancelPendingBackend()
         when (state.lowercase()) {
             "timer" -> showTimerScreen(if (timerSeconds > 0) timerSeconds else 180)
+            "stopwatch" -> showStopwatchScreen(settings.loadStopwatch())
+            "flashlight" -> showFlashlightScreen()
             "listening", "partial" -> {
                 hideTimerScreen()
                 retryButton.visibility = View.GONE
@@ -523,43 +802,24 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun handleQueueReplyIntent(intent: Intent?): Boolean {
-        val reply = intent?.getStringExtra(EXTRA_QUEUE_REPLY)?.trim().orEmpty()
-        if (reply.isEmpty()) return false
-        val queueId = intent?.getStringExtra(EXTRA_QUEUE_REPLY_ID).orEmpty()
-        settings.clearPendingQueueReply()
-        showQueueReply(reply, queueId, "intent")
-        return true
-    }
-
-    private fun consumePendingQueueReply(): Boolean {
-        val reply = settings.pendingQueueReply.trim()
-        if (reply.isEmpty()) return false
-        val queueId = settings.pendingQueueReplyId
-        settings.clearPendingQueueReply()
-        showQueueReply(reply, queueId, "pending")
-        return true
-    }
-
-    private fun showQueueReply(reply: String, queueId: String, surface: String) {
-        cancelPendingBackend()
-        listeningActive = false
-        retryButton.visibility = View.GONE
-        resetRecognizer()
-        hideTimerScreen()
-        logger.log(
-            AssistantEvents.QUEUE_REPLY_RECEIVED,
-            meta = mapOf(
-                "queueId" to queueId,
-                "length" to reply.length.toString(),
-                "surface" to surface,
-            ),
-        )
-        finishWithReply(
-            reply,
-            statusText = "Museから返答",
-            state = AssistantUiState.RESULT,
-        )
+    private fun clearSuppressedQueueReplies(intent: Intent?) {
+        val pending = settings.pendingQueueReply
+        if (pending.isNotEmpty()) {
+            settings.clearPendingQueueReply()
+            logger.log(
+                AssistantEvents.BACKEND_REPLY_SUPPRESSED,
+                meta = mapOf("surface" to "pending_cleared", "replyLen" to pending.length.toString()),
+            )
+        }
+        val extra = intent?.getStringExtra(EXTRA_QUEUE_REPLY)
+        if (!extra.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_QUEUE_REPLY)
+            intent.removeExtra(EXTRA_QUEUE_REPLY_ID)
+            logger.log(
+                AssistantEvents.BACKEND_REPLY_SUPPRESSED,
+                meta = mapOf("surface" to "intent_cleared", "replyLen" to extra.length.toString()),
+            )
+        }
     }
 
     private fun ensurePermissionThenStart() {
@@ -619,11 +879,13 @@ class MainActivity : Activity() {
     }
 
     private fun startListening() {
-        hideTimerScreen()
+        cancelAutoFinish()
+        hideOverlayScreens()
+        utteranceAccumulator.reset()
         retryButton.visibility = View.GONE
         centerView.text = ""
-        hintView.text = "聞き取り中…"
-        setUiState(AssistantUiState.LISTENING)
+        hintView.text = "聞き取り準備中…"
+        setUiState(AssistantUiState.PREPARING)
         speechEndedAt = null
         recognizedAt = 0L
         activeInputSource = "speech"
@@ -687,6 +949,9 @@ class MainActivity : Activity() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ja-JP")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
         }
         try {
             speechRecognizer?.startListening(recognizeIntent)
@@ -764,6 +1029,7 @@ class MainActivity : Activity() {
             if (!listeningActive) return
             val now = SystemClock.elapsedRealtime()
             hintView.text = "どうぞ話してください"
+            setUiState(AssistantUiState.LISTENING)
             logger.log(
                 AssistantEvents.LISTEN_READY,
                 latencyMs = (now - launchStartedAt).coerceAtLeast(0),
@@ -807,11 +1073,12 @@ class MainActivity : Activity() {
                 ?.firstOrNull()
                 ?.trim()
                 .orEmpty()
-            if (text.isEmpty()) {
-                onSpeechFailure("empty_result", "empty")
+            val accumulated = utteranceAccumulator.onFinal(text)
+            if (accumulated.isEmpty() || FillerFilter.isFillerOnly(accumulated)) {
+                onSpeechFailure("empty_result", "empty_or_filler")
                 return
             }
-            beginRouting(text, "speech", logSpeechResult = true)
+            beginRouting(accumulated, "speech", logSpeechResult = true)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -821,7 +1088,8 @@ class MainActivity : Activity() {
                 ?.firstOrNull()
                 .orEmpty()
             if (partial.isNotEmpty()) {
-                centerView.text = partial
+                val accumulated = utteranceAccumulator.onPartial(partial)
+                centerView.text = accumulated
                 hintView.text = "聞き取り中…"
                 if (currentUiState != AssistantUiState.LISTENING) {
                     setUiState(AssistantUiState.LISTENING)
@@ -853,21 +1121,38 @@ class MainActivity : Activity() {
     }
 
     private fun routeRecognizedText(text: String, inputSource: String) {
-        val decision = CommandRouter.route(text)
-        val routeName = when (decision) {
-            is RouteDecision.SetTimer -> "timer"
-            is RouteDecision.SetAlarm -> "alarm"
-            is RouteDecision.AskBackend -> "backend"
-            is RouteDecision.LocalError -> "local_error"
-            RouteDecision.Empty -> "empty"
-        }
+        val stopwatchState = settings.loadStopwatch()
+        val decision = CommandRouter.route(text, stopwatchActive = stopwatchState.isActive)
+        val routeName = routeNameFor(decision)
         logger.log(
             AssistantEvents.ROUTE,
             meta = mapOf("route" to routeName, "text" to text, "input" to inputSource),
         )
+        executeDecision(decision)
+    }
+
+    private fun routeNameFor(decision: RouteDecision): String = when (decision) {
+        is RouteDecision.SetTimer -> "timer"
+        is RouteDecision.SetAlarm -> "alarm"
+        is RouteDecision.Stopwatch -> "stopwatch"
+        RouteDecision.QueryTime -> "time"
+        RouteDecision.QueryDate -> "date"
+        RouteDecision.QueryBattery -> "battery"
+        RouteDecision.OpenFlashlight -> "flashlight"
+        is RouteDecision.AskBackend -> "backend"
+        is RouteDecision.LocalError -> "local_error"
+        RouteDecision.Empty -> "empty"
+    }
+
+    private fun executeDecision(decision: RouteDecision) {
         when (decision) {
             is RouteDecision.SetTimer -> handleTimer(decision)
             is RouteDecision.SetAlarm -> handleAlarm(decision)
+            is RouteDecision.Stopwatch -> handleStopwatch(decision.action)
+            RouteDecision.QueryTime -> handleQueryTime()
+            RouteDecision.QueryDate -> handleQueryDate()
+            RouteDecision.QueryBattery -> handleQueryBattery()
+            RouteDecision.OpenFlashlight -> showFlashlightScreen()
             is RouteDecision.AskBackend -> sendToBackend(decision.text)
             is RouteDecision.LocalError -> finishWithReply(
                 decision.message,
@@ -882,6 +1167,133 @@ class MainActivity : Activity() {
                 retryButton.visibility = View.VISIBLE
             }
         }
+    }
+
+    private fun handleStopwatch(action: StopwatchAction) {
+        val now = SystemClock.elapsedRealtime()
+        val current = settings.loadStopwatch(now)
+        val latency = (now - recognizedAt).coerceAtLeast(0)
+        if (action == StopwatchAction.START || action == StopwatchAction.RESUME) {
+            if (timerLauncher.launchStopwatchApp()) {
+                logger.log(
+                    AssistantEvents.STOPWATCH_ACTION,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "action" to action.name.lowercase(),
+                        "mode" to "samsung_native",
+                        "input" to activeInputSource,
+                    ),
+                )
+                speaker.speak("ストップウォッチを開始")
+                Haptics.vibrate(this, 80L)
+                clearKeepScreenFlag()
+                finish()
+                return
+            }
+        }
+        val next = when (action) {
+            StopwatchAction.START, StopwatchAction.RESUME -> current.start(now)
+            StopwatchAction.STOP -> current.stop(now)
+            StopwatchAction.RESET -> current.reset()
+            StopwatchAction.STATUS -> current
+        }
+        if (action != StopwatchAction.STATUS) {
+            settings.saveStopwatch(next, now)
+        }
+        val elapsed = next.elapsedMillis(now)
+        val spoken = when (action) {
+            StopwatchAction.START -> if (current.running) {
+                "計測中 ${StopwatchFormatter.formatSpokenDuration(elapsed)}"
+            } else if (current.accumulatedMillis > 0L) {
+                "ストップウォッチを再開"
+            } else {
+                "ストップウォッチを開始"
+            }
+            StopwatchAction.RESUME -> if (current.running) {
+                "計測中 ${StopwatchFormatter.formatSpokenDuration(elapsed)}"
+            } else {
+                "ストップウォッチを再開"
+            }
+            StopwatchAction.STOP -> if (current.running) {
+                "${StopwatchFormatter.formatSpokenDuration(elapsed)}で停止"
+            } else {
+                "停止中です ${StopwatchFormatter.formatSpokenDuration(elapsed)}"
+            }
+            StopwatchAction.RESET -> "ストップウォッチをリセット"
+            StopwatchAction.STATUS -> "経過は${StopwatchFormatter.formatSpokenDuration(elapsed)}です"
+        }
+        logger.log(
+            AssistantEvents.STOPWATCH_ACTION,
+            latencyMs = latency,
+            meta = mapOf(
+                "action" to action.name.lowercase(),
+                "running" to next.running.toString(),
+                "elapsedMs" to elapsed.toString(),
+                "input" to activeInputSource,
+            ),
+        )
+        speaker.speak(spoken)
+        Haptics.vibrate(this, 80L)
+        logger.log(
+            AssistantEvents.RESPONSE_SPOKEN,
+            meta = mapOf("input" to activeInputSource),
+        )
+        clearKeepScreenFlag()
+        showStopwatchScreen(next)
+    }
+
+    private fun handleQueryTime() {
+        val cal = Calendar.getInstance()
+        val msg = LocalInfoFormatter.formatTime(
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+        )
+        val latency = (SystemClock.elapsedRealtime() - recognizedAt).coerceAtLeast(0)
+        logger.log(
+            AssistantEvents.LOCAL_INFO_SHOWN,
+            latencyMs = latency,
+            meta = mapOf("kind" to "time", "input" to activeInputSource),
+        )
+        finishWithReply(msg, statusText = "現在時刻", state = AssistantUiState.RESULT)
+    }
+
+    private fun handleQueryDate() {
+        val cal = Calendar.getInstance()
+        val msg = LocalInfoFormatter.formatDate(
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.DAY_OF_WEEK),
+        )
+        val latency = (SystemClock.elapsedRealtime() - recognizedAt).coerceAtLeast(0)
+        logger.log(
+            AssistantEvents.LOCAL_INFO_SHOWN,
+            latencyMs = latency,
+            meta = mapOf("kind" to "date", "input" to activeInputSource),
+        )
+        finishWithReply(msg, statusText = "今日の日付", state = AssistantUiState.RESULT)
+    }
+
+    private fun handleQueryBattery() {
+        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val percent = if (level >= 0 && scale > 0) {
+            (level * 100) / scale
+        } else {
+            val bm = getSystemService(BatteryManager::class.java)
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        }
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val msg = LocalInfoFormatter.formatBattery(percent, isCharging)
+        val latency = (SystemClock.elapsedRealtime() - recognizedAt).coerceAtLeast(0)
+        logger.log(
+            AssistantEvents.LOCAL_INFO_SHOWN,
+            latencyMs = latency,
+            meta = mapOf("kind" to "battery", "level" to percent.toString(), "input" to activeInputSource),
+        )
+        finishWithReply(msg, statusText = "電池残量", state = AssistantUiState.RESULT)
     }
 
     private fun handleTimer(decision: RouteDecision.SetTimer) {
@@ -1014,16 +1426,49 @@ class MainActivity : Activity() {
                 when (result) {
                     is TransportResult.Success -> {
                         val response = result.response
-                        val replyText = if (response.ok) {
-                            response.text?.takeIf { it.isNotBlank() }
+                        val actionDecision = if (response.ok && response.actionType != null) {
+                            ActionIntentParser.parse(
+                                response.actionType,
+                                response.actionSeconds,
+                                response.actionHour,
+                                response.actionMinute,
+                                response.actionStopwatch,
+                            )
                         } else {
                             null
                         }
-                        if (replyText != null) {
+                        if (actionDecision != null) {
+                            logger.log(
+                                AssistantEvents.ACTION_INTENT_EXECUTED,
+                                latencyMs = roundTripMs,
+                                meta = mapOf(
+                                    "requestId" to id,
+                                    "input" to inputSource,
+                                    "actionType" to response.actionType.orEmpty(),
+                                    "route" to routeNameFor(actionDecision),
+                                ),
+                            )
+                            executeDecision(actionDecision)
+                            return@runOnUiThread
+                        }
+                        if (response.ok && response.actionType != null) {
+                            logger.log(
+                                AssistantEvents.ACTION_INTENT_REJECTED,
+                                latencyMs = roundTripMs,
+                                meta = mapOf(
+                                    "requestId" to id,
+                                    "input" to inputSource,
+                                    "actionType" to response.actionType.orEmpty(),
+                                ),
+                            )
+                            acknowledgeThrowIn(statusText = "記録しました")
+                            return@runOnUiThread
+                        }
+                        if (response.ok) {
                             logger.log(
                                 AssistantEvents.BACKEND_RESPONSE,
                                 latencyMs = roundTripMs,
-                                meta = buildMap {
+                                meta = buildMap<String, String> {
                                     put("requestId", id)
                                     put("input", inputSource)
                                     put(
@@ -1033,6 +1478,7 @@ class MainActivity : Activity() {
                                     response.serverTime?.let { put("serverTime", it) }
                                     put("dispatched", response.dispatched.toString())
                                     response.queueId?.let { put("queueId", it) }
+                                    put("suppressed", "true")
                                 },
                             )
                             if (response.dispatched) {
@@ -1045,10 +1491,16 @@ class MainActivity : Activity() {
                                     ),
                                 )
                             }
-                            finishWithReply(
-                                replyText,
-                                statusText = "返答を受信",
-                                state = AssistantUiState.RESULT,
+                            logger.log(
+                                AssistantEvents.BACKEND_REPLY_SUPPRESSED,
+                                meta = mapOf(
+                                    "requestId" to id,
+                                    "replyLen" to (response.text?.length ?: 0).toString(),
+                                    "dispatched" to response.dispatched.toString(),
+                                ),
+                            )
+                            acknowledgeThrowIn(
+                                statusText = if (response.dispatched) "記録しました" else "受け付けました",
                             )
                         } else {
                             val code = response.errorCode ?: ErrorCodes.BAD_RESPONSE
@@ -1099,6 +1551,33 @@ class MainActivity : Activity() {
         pendingTimeout = null
     }
 
+    private fun acknowledgeThrowIn(statusText: String) {
+        setUiState(AssistantUiState.RESULT)
+        centerView.text = "受け付けました"
+        hintView.text = statusText
+        retryButton.visibility = View.GONE
+        Haptics.vibrate(this, 100L)
+        clearKeepScreenFlag()
+        scheduleAutoFinish(THROW_IN_AUTO_FINISH_MILLIS)
+    }
+
+    private fun scheduleAutoFinish(delayMillis: Long) {
+        cancelAutoFinish()
+        val runnable = Runnable {
+            autoFinishRunnable = null
+            if (!isFinishing && !isDestroyed && !timerScreenVisible && !stopwatchScreenVisible && !flashlightScreenVisible) {
+                finish()
+            }
+        }
+        autoFinishRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMillis)
+    }
+
+    private fun cancelAutoFinish() {
+        autoFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoFinishRunnable = null
+    }
+
     private fun finishWithReply(
         message: String,
         statusText: String = "完了",
@@ -1142,5 +1621,7 @@ class MainActivity : Activity() {
         private const val REQUEST_RECORD_AUDIO = 1001
         private const val REQUEST_POST_NOTIFICATIONS = 1002
         private const val TIMER_TICK_MILLIS = 250L
+        private const val STOPWATCH_TICK_MILLIS = 100L
+        private const val THROW_IN_AUTO_FINISH_MILLIS = 2200L
     }
 }

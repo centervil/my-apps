@@ -65,3 +65,14 @@
 - [x] 52. wear `VoiceServices.kt` と phone `PhoneAssistServices.kt` / `AssistActivity.kt` を `onShow()` 起動・`setUiEnabled(false)`・`finish()`・構造化ログ対応へ修正
 - [x] 53. `docs/issues/298/`（`setting_home_key_long_press` 訂正記録含む）と日本語開発ログを更新、core/backend テスト・`kotlinc` コンパイル確認
 - [ ] 54. CI 合格確認・マージ・タグ `watch-assistant-v0.4.2`・署名・配布・実機2周検証（Muse / 親）
+
+## 追加: ローカル定型拡大・返答非表示・高速モデル意図判定（v0.5.0）
+- [x] 55. core `CommandRouter` 拡張（ストップウォッチ、時刻、日付、電池、タイマー/アラーム言い回し拡張、画面ライト）と JVM 単体テスト固定
+- [x] 56. wear/phone ストップウォッチ状態管理・計算ロジック（`StopwatchState`, `StopwatchRecovery`）と永続化
+- [x] 57. ウォッチ返答表示の停止（バックエンド応答・キュー配送のウォッチ表示/TTSなし化、ログ記録のみ、受け付け振動維持）
+- [x] 58. サーバー側（`unified-pwa/server.py` `/api/chat`）の意図判定・JSONアクション生成とテスト固定（watch/earbuds、遅延予算内）
+- [x] 59. 聞き取り準備中表示（`PREPARING` 状態・アークアニメーション・`onReadyForSpeech` で `LISTENING` 遷移）
+- [x] 60. Samsung 純正時計アプリ連携（タイマー/アラームは `EXTRA_SKIP_UI=false` 遷移、ストップウォッチ起動優先、自前フォールバック）
+- [x] 61. 無言5秒許容・部分結果蓄積/継ぎ足し（`UtteranceAccumulator`）・フィラーのみ拒否（`FillerFilter`）
+- [x] 62. docs/issues/298/ requirements.md, design.md, tasks.md, README.md, 日本語開発ログ更新
+- [x] 63. 全単体テスト・ビルドの確認、PR 作成（Actions 見積り明記）

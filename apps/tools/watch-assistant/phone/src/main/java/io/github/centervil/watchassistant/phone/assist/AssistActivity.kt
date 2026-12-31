@@ -27,6 +27,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.centervil.watchassistant.core.ActionIntentParser
 import io.github.centervil.watchassistant.core.AssistantEvents
 import io.github.centervil.watchassistant.core.AudioOutputKind
 import io.github.centervil.watchassistant.core.AudioRoutePolicy
@@ -35,16 +36,20 @@ import io.github.centervil.watchassistant.core.CommandRouter
 import io.github.centervil.watchassistant.core.CompanionEvents
 import io.github.centervil.watchassistant.core.CompanionProtocol
 import io.github.centervil.watchassistant.core.ErrorCodes
+import io.github.centervil.watchassistant.core.LocalInfoFormatter
 import io.github.centervil.watchassistant.core.MuseQueue
 import io.github.centervil.watchassistant.core.OutboxPolicy
 import io.github.centervil.watchassistant.core.OutboxRequest
 import io.github.centervil.watchassistant.core.ReplyTextChunker
 import io.github.centervil.watchassistant.core.RouteDecision
+import io.github.centervil.watchassistant.core.StopwatchAction
+import io.github.centervil.watchassistant.core.StopwatchFormatter
 import io.github.centervil.watchassistant.phone.backend.HttpBackendClient
 import io.github.centervil.watchassistant.phone.hub.CompanionHubService
 import io.github.centervil.watchassistant.phone.hub.CompanionHubStore
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
+import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -233,6 +238,9 @@ class AssistActivity : Activity() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ja-JP")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
         }
         try {
             speechRecognizer?.startListening(recognizeIntent)
@@ -327,10 +335,16 @@ class AssistActivity : Activity() {
             CompanionEvents.ASSIST_RESULT,
             meta = mapOf("textLen" to text.length.toString(), "input" to "speech"),
         )
-        val decision = CommandRouter.route(text)
+        val stopwatchState = settings.loadStopwatch()
+        val decision = CommandRouter.route(text, stopwatchActive = stopwatchState.isActive)
         val routeName = when (decision) {
             is RouteDecision.SetTimer -> "timer"
             is RouteDecision.SetAlarm -> "alarm"
+            is RouteDecision.Stopwatch -> "stopwatch"
+            RouteDecision.QueryTime -> "time"
+            RouteDecision.QueryDate -> "date"
+            RouteDecision.QueryBattery -> "battery"
+            RouteDecision.OpenFlashlight -> "flashlight"
             is RouteDecision.AskBackend -> "backend"
             is RouteDecision.LocalError -> "local_error"
             RouteDecision.Empty -> "empty"
@@ -339,9 +353,18 @@ class AssistActivity : Activity() {
             CompanionEvents.ASSIST_ROUTE,
             meta = mapOf("route" to routeName, "input" to "earbuds"),
         )
+        executeDecision(decision)
+    }
+
+    private fun executeDecision(decision: RouteDecision) {
         when (decision) {
             is RouteDecision.SetTimer -> handleTimer(decision)
             is RouteDecision.SetAlarm -> handleAlarm(decision)
+            is RouteDecision.Stopwatch -> handleStopwatch(decision.action)
+            RouteDecision.QueryTime -> handleQueryTime()
+            RouteDecision.QueryDate -> handleQueryDate()
+            RouteDecision.QueryBattery -> handleQueryBattery()
+            RouteDecision.OpenFlashlight -> reply("スマホの画面ライトは対象外です", isError = true, logMode = null)
             is RouteDecision.AskBackend -> sendToBackend(decision.text)
             is RouteDecision.LocalError -> reply(decision.message, isError = true, logMode = null)
             RouteDecision.Empty -> {
@@ -349,6 +372,100 @@ class AssistActivity : Activity() {
                 reply("聞き取れませんでした", isError = true, logMode = null)
             }
         }
+    }
+
+    private fun handleStopwatch(action: StopwatchAction) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val current = settings.loadStopwatch(now)
+        val next = when (action) {
+            StopwatchAction.START, StopwatchAction.RESUME -> current.start(now)
+            StopwatchAction.STOP -> current.stop(now)
+            StopwatchAction.RESET -> current.reset()
+            StopwatchAction.STATUS -> current
+        }
+        if (action != StopwatchAction.STATUS) {
+            settings.saveStopwatch(next, now)
+        }
+        val elapsed = next.elapsedMillis(now)
+        val spoken = when (action) {
+            StopwatchAction.START -> if (current.running) {
+                "計測中 ${StopwatchFormatter.formatSpokenDuration(elapsed)}"
+            } else if (current.accumulatedMillis > 0L) {
+                "ストップウォッチを再開"
+            } else {
+                "ストップウォッチを開始"
+            }
+            StopwatchAction.RESUME -> if (current.running) {
+                "計測中 ${StopwatchFormatter.formatSpokenDuration(elapsed)}"
+            } else {
+                "ストップウォッチを再開"
+            }
+            StopwatchAction.STOP -> if (current.running) {
+                "${StopwatchFormatter.formatSpokenDuration(elapsed)}で停止"
+            } else {
+                "停止中です ${StopwatchFormatter.formatSpokenDuration(elapsed)}"
+            }
+            StopwatchAction.RESET -> "ストップウォッチをリセット"
+            StopwatchAction.STATUS -> "経過は${StopwatchFormatter.formatSpokenDuration(elapsed)}です"
+        }
+        logger.log(
+            AssistantEvents.STOPWATCH_ACTION,
+            meta = mapOf(
+                "action" to action.name.lowercase(),
+                "running" to next.running.toString(),
+                "elapsedMs" to elapsed.toString(),
+                "input" to "earbuds",
+            ),
+        )
+        reply(spoken, isError = false, logMode = null)
+    }
+
+    private fun handleQueryTime() {
+        val cal = Calendar.getInstance()
+        val msg = LocalInfoFormatter.formatTime(
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+        )
+        logger.log(
+            AssistantEvents.LOCAL_INFO_SHOWN,
+            meta = mapOf("kind" to "time", "input" to "earbuds"),
+        )
+        reply(msg, isError = false, logMode = null)
+    }
+
+    private fun handleQueryDate() {
+        val cal = Calendar.getInstance()
+        val msg = LocalInfoFormatter.formatDate(
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.DAY_OF_WEEK),
+        )
+        logger.log(
+            AssistantEvents.LOCAL_INFO_SHOWN,
+            meta = mapOf("kind" to "date", "input" to "earbuds"),
+        )
+        reply(msg, isError = false, logMode = null)
+    }
+
+    private fun handleQueryBattery() {
+        val batteryIntent = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryIntent?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val percent = if (level >= 0 && scale > 0) {
+            (level * 100) / scale
+        } else {
+            val bm = getSystemService(android.os.BatteryManager::class.java)
+            bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        }
+        val status = batteryIntent?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        val msg = LocalInfoFormatter.formatBattery(percent, isCharging)
+        logger.log(
+            AssistantEvents.LOCAL_INFO_SHOWN,
+            meta = mapOf("kind" to "battery", "level" to percent.toString(), "input" to "earbuds"),
+        )
+        reply(msg, isError = false, logMode = null)
     }
 
     private fun handleTimer(decision: RouteDecision.SetTimer) {
@@ -475,6 +592,30 @@ class AssistActivity : Activity() {
                     ),
                 )
                 reply(outcome.reply, isError = false, logMode = null)
+            }
+            is ChatOutcome.LocalAction -> {
+                logger.log(
+                    CompanionEvents.CHAT_ACTION,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to requestId,
+                        "source" to CompanionProtocol.SOURCE_EARBUDS,
+                        "actionType" to (ActionIntentParser.toPayload(outcome.decision)?.type ?: "unknown"),
+                    ),
+                )
+                executeDecision(outcome.decision)
+            }
+            is ChatOutcome.RejectedAction -> {
+                logger.log(
+                    CompanionEvents.CHAT_ACTION_REJECTED,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to requestId,
+                        "source" to CompanionProtocol.SOURCE_EARBUDS,
+                        "actionType" to (outcome.rawActionType ?: ""),
+                    ),
+                )
+                reply(outcome.fallbackReply, isError = false, logMode = null)
             }
             is ChatOutcome.Dispatched -> {
                 logger.log(

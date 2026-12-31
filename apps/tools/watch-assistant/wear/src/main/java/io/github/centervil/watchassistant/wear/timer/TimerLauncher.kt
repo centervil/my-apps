@@ -1,8 +1,9 @@
 package io.github.centervil.watchassistant.wear.timer
 
-import android.content.ActivityNotFoundException
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -21,7 +22,7 @@ class TimerLauncher(private val context: Context, private val logger: EventLogge
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, durationSeconds)
             putExtra(AlarmClock.EXTRA_MESSAGE, "音声タイマー ${ReplyTextFormatter.durationText(durationSeconds)}")
-            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
@@ -42,7 +43,7 @@ class TimerLauncher(private val context: Context, private val logger: EventLogge
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute)
-            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
@@ -51,6 +52,31 @@ class TimerLauncher(private val context: Context, private val logger: EventLogge
             } else {
                 context.startActivity(intent)
                 true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun launchStopwatchApp(): Boolean {
+        val samsungIntent = Intent().apply {
+            component = ComponentName("com.sec.android.app.clockpackage", "com.sec.android.app.clockpackage.stopwatch.StopwatchActivity")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            if (samsungIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(samsungIntent)
+                true
+            } else {
+                val genericIntent = Intent("android.intent.action.SHOW_STOPWATCH").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (genericIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(genericIntent)
+                    true
+                } else {
+                    false
+                }
             }
         } catch (_: Throwable) {
             false

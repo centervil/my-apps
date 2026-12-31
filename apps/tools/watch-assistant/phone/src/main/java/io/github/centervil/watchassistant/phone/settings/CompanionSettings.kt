@@ -1,8 +1,11 @@
 package io.github.centervil.watchassistant.phone.settings
 
 import android.content.Context
+import android.os.SystemClock
 import io.github.centervil.watchassistant.core.BackendEndpoint
 import io.github.centervil.watchassistant.core.ProvisioningPolicy
+import io.github.centervil.watchassistant.core.StopwatchRecovery
+import io.github.centervil.watchassistant.core.StopwatchState
 
 class CompanionSettings(context: Context) {
     private val prefs = context.applicationContext
@@ -93,6 +96,45 @@ class CompanionSettings(context: Context) {
 
     fun isConfigured(): Boolean = ProvisioningPolicy.isConfigured(backendUrl)
 
+    fun loadStopwatch(
+        nowElapsedMillis: Long = SystemClock.elapsedRealtime(),
+        nowWallMillis: Long = System.currentTimeMillis(),
+    ): StopwatchState {
+        val (state, recovered) = StopwatchRecovery.loadOrRecover(
+            running = prefs.getBoolean(KEY_SW_RUNNING, false),
+            accumulatedMillis = prefs.getLong(KEY_SW_ACCUMULATED_MS, 0L),
+            startedAtElapsedMillis = prefs.getLong(KEY_SW_STARTED_AT_ELAPSED_MS, 0L),
+            savedBootWallMillis = prefs.getLong(KEY_SW_BOOT_WALL_MS, 0L),
+            savedStartedWallMillis = prefs.getLong(KEY_SW_STARTED_WALL_MS, 0L),
+            nowElapsedMillis = nowElapsedMillis,
+            nowWallMillis = nowWallMillis,
+        )
+        if (recovered) {
+            saveStopwatch(state, nowElapsedMillis, nowWallMillis)
+        }
+        return state
+    }
+
+    fun saveStopwatch(
+        state: StopwatchState,
+        nowElapsedMillis: Long = SystemClock.elapsedRealtime(),
+        nowWallMillis: Long = System.currentTimeMillis(),
+    ) {
+        val bootWallMs = nowWallMillis - nowElapsedMillis
+        val startedWallMs = if (state.running) {
+            nowWallMillis - (nowElapsedMillis - state.startedAtElapsedMillis).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        prefs.edit()
+            .putBoolean(KEY_SW_RUNNING, state.running)
+            .putLong(KEY_SW_ACCUMULATED_MS, state.accumulatedMillis.coerceAtLeast(0L))
+            .putLong(KEY_SW_STARTED_AT_ELAPSED_MS, state.startedAtElapsedMillis)
+            .putLong(KEY_SW_BOOT_WALL_MS, bootWallMs)
+            .putLong(KEY_SW_STARTED_WALL_MS, startedWallMs)
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "companion_settings"
         private const val KEY_BACKEND_URL = "backend_url"
@@ -105,5 +147,10 @@ class CompanionSettings(context: Context) {
         private const val KEY_PROVISIONING_ISSUED_AT = "provisioning_issued_at_ms"
         private const val KEY_PROVISIONING_FAILED_ATTEMPTS = "provisioning_failed_attempts"
         private const val KEY_PROVISIONING_LOCKED = "provisioning_locked"
+        private const val KEY_SW_RUNNING = "sw_running"
+        private const val KEY_SW_ACCUMULATED_MS = "sw_accumulated_ms"
+        private const val KEY_SW_STARTED_AT_ELAPSED_MS = "sw_started_at_elapsed_ms"
+        private const val KEY_SW_BOOT_WALL_MS = "sw_boot_wall_ms"
+        private const val KEY_SW_STARTED_WALL_MS = "sw_started_wall_ms"
     }
 }

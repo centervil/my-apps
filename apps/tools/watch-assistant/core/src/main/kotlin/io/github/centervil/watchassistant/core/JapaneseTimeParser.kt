@@ -16,8 +16,8 @@ object JapaneseTimeParser {
     private const val MAX_KANJI_NUMBER = 999
 
     private val numberPattern = "(?:[0-9]+|[〇零一二三四五六七八九十百]+)"
-    private val durationRegex = Regex("($numberPattern)\\s*(時間|分|秒)")
-    private val alarmRegex = Regex("($numberPattern)\\s*時(?!間)(?:\\s*($numberPattern)\\s*分)?")
+    private val durationRegex = Regex("($numberPattern)\\s*(時間|分|秒)(半)?")
+    private val alarmRegex = Regex("(午前|午後|朝|昼|夕方|夜)?\\s*($numberPattern)\\s*時(?!間)(?:\\s*(半|($numberPattern)\\s*分))?")
 
     data class AlarmTime(val hour: Int, val minute: Int)
 
@@ -36,13 +36,19 @@ object JapaneseTimeParser {
         for (match in durationRegex.findAll(normalized)) {
             val number = parseNumber(match.groupValues[1]) ?: return null
             if (number <= 0) return null
-            val unitSeconds = when (match.groupValues[2]) {
+            val unit = match.groupValues[2]
+            val unitSeconds = when (unit) {
                 "時間" -> 3600
                 "分" -> 60
                 "秒" -> 1
                 else -> return null
             }
-            val added = number.toLong() * unitSeconds
+            val halfSeconds = if (match.groupValues[3] == "半" && (unit == "時間" || unit == "分")) {
+                unitSeconds / 2
+            } else {
+                0
+            }
+            val added = number.toLong() * unitSeconds + halfSeconds
             if (added > MAX_TIMER_SECONDS) return null
             total = (total.toLong() + added).let {
                 if (it > MAX_TIMER_SECONDS) return null
@@ -56,9 +62,20 @@ object JapaneseTimeParser {
     fun parseAlarmTime(raw: String): AlarmTime? {
         val normalized = normalize(raw)
         for (match in alarmRegex.findAll(normalized)) {
-            val hour = parseNumber(match.groupValues[1]) ?: continue
-            val minuteText = match.groupValues[2]
-            val minute = if (minuteText.isEmpty()) 0 else (parseNumber(minuteText) ?: continue)
+            val period = match.groupValues[1]
+            val rawHour = parseNumber(match.groupValues[2]) ?: continue
+            val minOrHalf = match.groupValues[3]
+            val minNumberText = match.groupValues[4]
+            val minute = when {
+                minOrHalf.isEmpty() -> 0
+                minOrHalf == "半" -> 30
+                else -> parseNumber(minNumberText) ?: continue
+            }
+            val hour = when (period) {
+                "午後", "夕方", "夜" -> if (rawHour in 1..11) rawHour + 12 else rawHour
+                "午前" -> if (rawHour == 12) 0 else rawHour
+                else -> rawHour
+            }
             if (hour in 0..23 && minute in 0..59) {
                 return AlarmTime(hour, minute)
             }

@@ -33,6 +33,9 @@ object ResponseDispatcher {
             val obj = JSONObject(json)
             val id = obj.optString("id", "")
             if (id.isEmpty()) return null
+            val actionObj = obj.optJSONObject("action")
+            val actionType = actionObj?.let { optNullableString(it, "type") }
+                ?: optNullableString(obj, "actionType")
             AssistantResponse(
                 id = id,
                 ok = obj.optBoolean("ok", false),
@@ -47,9 +50,24 @@ object ResponseDispatcher {
                 serverTime = optNullableString(obj, "serverTime"),
                 dispatched = obj.optBoolean("dispatched", false),
                 queueId = optNullableString(obj, "queue_id"),
+                actionType = actionType,
+                actionSeconds = optIntOrNull(actionObj, "seconds"),
+                actionHour = optIntOrNull(actionObj, "hour"),
+                actionMinute = optIntOrNull(actionObj, "minute"),
+                actionStopwatch = actionObj?.let { optNullableString(it, "command") ?: optNullableString(it, "action") },
             )
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    private fun optIntOrNull(obj: JSONObject?, key: String): Int? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        val value = obj.opt(key)
+        return when (value) {
+            is Number -> value.toInt()
+            is String -> value.toIntOrNull()
+            else -> null
         }
     }
 

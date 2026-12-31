@@ -3,6 +3,8 @@ package io.github.centervil.watchassistant.phone.messaging
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
+import io.github.centervil.watchassistant.core.ActionIntentParser
+import io.github.centervil.watchassistant.core.ActionPayload
 import io.github.centervil.watchassistant.core.AssistantProtocol
 import io.github.centervil.watchassistant.core.ChatOutcome
 import io.github.centervil.watchassistant.core.CompanionEvents
@@ -64,6 +66,16 @@ class PhoneAssistantListenerService : WearableListenerService() {
                 if (response.serverTime != null) put("serverTime", response.serverTime)
                 put("dispatched", response.dispatched)
                 if (response.queueId != null) put("queue_id", response.queueId)
+                if (response.action != null) {
+                    val actionJson = JSONObject().apply {
+                        put("type", response.action.type)
+                        response.action.seconds?.let { put("seconds", it) }
+                        response.action.hour?.let { put("hour", it) }
+                        response.action.minute?.let { put("minute", it) }
+                        response.action.command?.let { put("command", it) }
+                    }
+                    put("action", actionJson)
+                }
             }.toString().toByteArray(Charsets.UTF_8)
             try {
                 Wearable.getMessageClient(applicationContext)
@@ -115,6 +127,7 @@ class PhoneAssistantListenerService : WearableListenerService() {
         val serverTime: String? = null,
         val dispatched: Boolean = false,
         val queueId: String? = null,
+        val action: ActionPayload? = null,
     )
 
     private fun handleRequest(id: String, text: String): ResponseData? {
@@ -209,6 +222,44 @@ class PhoneAssistantListenerService : WearableListenerService() {
                     latencyMillis = latency,
                     dispatched = true,
                     queueId = outcome.queueId,
+                )
+            }
+            is ChatOutcome.LocalAction -> {
+                val actionPayload = ActionIntentParser.toPayload(outcome.decision)
+                logger.log(
+                    CompanionEvents.CHAT_ACTION,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to id,
+                        "source" to CompanionProtocol.SOURCE_WATCH,
+                        "actionType" to (actionPayload?.type ?: "unknown"),
+                    ),
+                )
+                ResponseData(
+                    ok = true,
+                    text = outcome.reply.ifEmpty { null },
+                    error = null,
+                    errorCode = null,
+                    latencyMillis = latency,
+                    action = actionPayload,
+                )
+            }
+            is ChatOutcome.RejectedAction -> {
+                logger.log(
+                    CompanionEvents.CHAT_ACTION_REJECTED,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to id,
+                        "source" to CompanionProtocol.SOURCE_WATCH,
+                        "actionType" to (outcome.rawActionType ?: ""),
+                    ),
+                )
+                ResponseData(
+                    ok = true,
+                    text = outcome.fallbackReply,
+                    error = null,
+                    errorCode = null,
+                    latencyMillis = latency,
                 )
             }
             is ChatOutcome.Failure -> {

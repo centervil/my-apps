@@ -1,6 +1,7 @@
 package io.github.centervil.watchassistant.core
 
 enum class AssistantUiState {
+    PREPARING,
     IDLE,
     LISTENING,
     PROCESSING,
@@ -10,6 +11,7 @@ enum class AssistantUiState {
 
 enum class ArcMode(val animated: Boolean) {
     HIDDEN(false),
+    PREPARING(true),
     STATIC_WEAK(false),
     LISTENING(true),
     PROCESSING(true),
@@ -17,6 +19,7 @@ enum class ArcMode(val animated: Boolean) {
 
 object ArcStateMapper {
     fun map(state: AssistantUiState): ArcMode = when (state) {
+        AssistantUiState.PREPARING -> ArcMode.PREPARING
         AssistantUiState.LISTENING -> ArcMode.LISTENING
         AssistantUiState.PROCESSING -> ArcMode.PROCESSING
         AssistantUiState.IDLE,
@@ -60,6 +63,8 @@ object WearUiPolicy {
     const val TIMER_BUTTON_GAP_DP = 6
     const val TIMER_BUTTON_TOP_MARGIN_DP = 2
     const val TIMER_RING_SIZE_DP = 96
+    const val STOPWATCH_BUTTON_HEIGHT_DP = 48
+    const val STOPWATCH_BUTTON_GAP_DP = 6
     const val ARC_STROKE_WIDTH_DP = 10
     const val ARC_SWEEP_MIN_DEGREES = 80f
     const val ARC_SWEEP_MAX_DEGREES = 230f
