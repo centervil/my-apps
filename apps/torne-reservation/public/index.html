@@ -292,8 +292,25 @@
             }
         });
 
-        setInterval(refreshState, 5000);
-        refreshState();
+        // Inactivity timer for auto power off (5 minutes = 300000 ms)
+        let inactivityTimeout = null;
+        const INACTIVITY_LIMIT = 300000;
+
+        function resetInactivityTimer() {
+            if (inactivityTimeout) clearTimeout(inactivityTimeout);
+            inactivityTimeout = setTimeout(() => {
+                // If user is inactive for 5 minutes, shutdown PS3 / return to power off state
+                if (currentState.ps3_power === 'on' || currentState.ps3_power === 'starting') {
+                    fetch('/api/ps3/shutdown', {method: 'POST'}).then(() => refreshState());
+                }
+            }, INACTIVITY_LIMIT);
+        }
+
+        // Reset timer on user interactions
+        ['click', 'keydown', 'touchstart'].forEach(eventType => {
+            window.addEventListener(eventType, resetInactivityTimer, true);
+        });
+        resetInactivityTimer();
     </script>
 </body>
 </html>

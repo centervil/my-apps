@@ -128,7 +128,7 @@ class TorneReservationState:
 
         # 3. Simulate Torne start & exit to set timer
         time.sleep(1.0)
-        success = True  # Mock success condition
+        success = getattr(self, "_mock_timer_success", True)  # Mock success condition or swappable
 
         with self.lock:
             if success:
@@ -156,15 +156,17 @@ def datetime_now_iso() -> str:
 
 
 def generate_reservation_binary(reservations: list[dict[str, Any]], out_path: Path) -> bytes:
-    """Generate pvr_reserve_list.reg binary format.
+    """Generate pvr_reserve_list.reg binary format (仮置き・実機未検証).
 
     Header: 2 bytes count (little-endian), followed by padding/header fields.
-    Each slot: 56 bytes.
+    Format: Header + 50 slots * 56 bytes (empty slots are zero-filled).
+    RecordingOption: 4-byte field where the 2nd byte is 0x11 (3x) or 0x10 (DR). 1st byte is 0.
     """
     count = min(len(reservations), MAX_SLOTS)
     header = struct.pack("<H", count) + b"\x00" * (SLOT_SIZE - 2)
     slots_data = bytearray(header)
 
+    # Write actual reservations up to MAX_SLOTS
     for r in reservations[:MAX_SLOTS]:
         serial = int(r.get("serialNumber", 12345))
         event_id = int(r.get("eventId", 100))
@@ -177,22 +179,29 @@ def generate_reservation_binary(reservations: list[dict[str, Any]], out_path: Pa
         start_time = int(r.get("startTime", 1700000000))
         end_time = int(r.get("endTime", 1700003600))
 
-        # 56 bytes per slot packing (example structure layout)
+        # 56 bytes per slot packing:
+        # RecordingOption is a 4-byte field where 1st byte is 0x00, 2nd byte is rec_opt_byte2 (0x11/0x10), 3rd-4th are 0.
+        rec_opt_bytes = struct.pack("<BBxx", 0x00, rec_opt_byte2)
+
         slot = struct.pack(
-            "<IIII B 3x Q Q 20s",
+            "<IIII 4s Q Q 20s",
             serial,
             event_id,
             service_id,
             storage_id,
-            rec_opt_byte2,
+            rec_opt_bytes,
             start_time,
             end_time,
-            b"torne_mock_slot"
+            b"\x00" * 20
         )
         assert len(slot) == SLOT_SIZE
         slots_data.extend(slot)
 
-    # Pad remaining slots up to MAX_SLOTS if needed, or keep exact size
+    # Pad remaining slots up to exactly MAX_SLOTS (50 slots total)
+    current_slots_count = len(reservations[:MAX_SLOTS])
+    for _ in range(current_slots_count, MAX_SLOTS):
+        slots_data.extend(b"\x00" * SLOT_SIZE)
+
     out_path.write_bytes(slots_data)
     return bytes(slots_data)
 
@@ -203,17 +212,27 @@ def parse_reservation_binary(data: bytes) -> list[dict[str, Any]]:
     count = struct.unpack("<H", data[0:2])[0]
     reservations = []
     offset = SLOT_SIZE
-    for _ in range(count):
+    for i in range(MAX_SLOTS):
         if offset + SLOT_SIZE > len(data):
             break
         chunk = data[offset:offset + SLOT_SIZE]
-        serial, event_id, service_id, storage_id, rec_opt2, start_t, end_t = struct.unpack("<IIII B 3x Q Q", chunk[:36])
+        serial, event_id, service_id, storage_id, rec_opt_bytes, start_t, end_t = struct.unpack("<IIII 4s Q Q", chunk[:36])
+        
+        # 1st byte and 2nd byte of recording option 4-byte field
+        rec_opt1, rec_opt2 = struct.unpack("<BB", rec_opt_bytes[:2])
+        
+        # If slot is completely zero-filled and beyond count, we can break or skip
+        if i >= count and chunk == b"\x00" * SLOT_SIZE:
+            offset += SLOT_SIZE
+            continue
+
         mode = "DR" if rec_opt2 == RECORDING_OPTION_DR else "3倍"
         reservations.append({
             "serialNumber": serial,
             "eventId": event_id,
             "serviceId": service_id,
             "storageId": storage_id,
+            "recordingOptionByte1": rec_opt1,
             "recordingOptionByte2": rec_opt2,
             "mode": mode,
             "startTime": start_t,
@@ -285,18 +304,20 @@ class TorneHandler(BaseHTTPRequestHandler):
     def _check_auth(self) -> bool:
         # Check Google Whitelist (simulated via header X-Google-Email)
         google_email = self.headers.get("X-Google-Email", "")
-        whitelist = os.environ.get("GOOGLE_WHITELIST", "family@example.com").split(",")
-        if google_email and google_email in whitelist:
+        whitelist_env = os.environ.get("GOOGLE_WHITELIST", "")
+        whitelist = [e.strip() for e in whitelist_env.split(",") if e.strip()]
+        if google_email and whitelist and google_email in whitelist:
             return True
 
         # Check Fire TV Token (simulated via header X-FireTV-Token)
         firetv_token = self.headers.get("X-FireTV-Token", "")
-        valid_tokens = os.environ.get("FIRETV_TOKENS", "firetv-token-secret-123").split(",")
-        if firetv_token and firetv_token in valid_tokens:
+        tokens_env = os.environ.get("FIRETV_TOKENS", "")
+        valid_tokens = [t.strip() for t in tokens_env.split(",") if t.strip()]
+        if firetv_token and valid_tokens and firetv_token in valid_tokens:
             return True
 
-        # Allow bypass in mock/test environment if env MOCK_AUTH_BYPASS is set
-        if os.environ.get("MOCK_AUTH_BYPASS", "1") == "1":
+        # Allow bypass in test environment only if MOCK_AUTH_BYPASS is explicitly "1"
+        if os.environ.get("MOCK_AUTH_BYPASS") == "1":
             return True
 
         return False

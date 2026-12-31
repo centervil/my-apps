@@ -2,30 +2,31 @@
 
 ## 1. アーキテクチャ構成
 `apps/torne-reservation/` 配下に以下を配置する：
-- `server.py`: Python標準ライブラリ（または既存 `unified-pwa` 準拠の構成）によるバックエンドサーバー。公開層・中継層のアダプタ境界を持つ。
-- `frontend/`: Vite + React + TypeScript によるWeb UI（スマホ / Fire TV両対応のフォーカス・タッチ設計）。
-- `data/`: モック用EPGキャッシュ、録画一覧、予約一覧、設定ファイルのフィクスチャ。
-- `tests/`: 状態遷移と予約データ（`pvr_reserve_list.reg`）生成の単体テスト（PythonまたはTS）。
+- `server.py`: Python標準ライブラリ（ThreadingHTTPServer）による単一バックエンドサーバー（公開層・中継層の役割分離をコード構造で表現）。
+- `public/index.html`: Vanilla JS + HTML5によるWeb UI（スマホ / Fire TV両対応のフォーカス・タッチ設計、無操作タイマー搭載）。
+- `data/`: モック用EPGキャッシュ、録画一覧、予約一覧、設定ファイルのフィクスチャ（実行時生成）。
+- `tests/test_server.py`: 状態遷移と予約データ（`pvr_reserve_list.reg`）生成・パースの単体テスト。
 
 ## 2. サーバー & アダプタ設計
-- `PublicLayerAdapter`: 外部からの公開リクエストを受け付け、認証を行う。
-- `RelayAdapter`: TH80中継層を模したアダプタ。PS3の電源状態管理、`pvr_reserve_list.reg` のバイナリ生成・書き込みモック、トルネ起動・終了（タイマーセット）のシミュレーションを行う。
+- `PublicLayer`: 外部からの公開リクエストを受け付け、安全側の認証（既定拒否・未設定時は401）を行う。
+- `RelayAdapter (TorneReservationState)`: TH80中継層を模したアダプタ。PS3の電源状態管理、`pvr_reserve_list.reg` のバイナリ生成・書き込みモック（50スロット固定出力）、トルネ起動・終了（タイマーセット）のシミュレーション（成否可変モック）を行う。
 
 ## 3. 認証設計
-- 環境変数または設定ファイルからホワイトリスト（Googleアカウントメール等）および有効なFire TV端末トークンを読み込む。
-- 未認証の場合は401 Unauthorizedまたはログイン画面を返却。モックではテスト用に認証バイパスやテスト用トークンを提供。
+- 環境変数 `GOOGLE_WHITELIST` または `FIRETV_TOKENS` からホワイトリスト・トークンを読み込む。
+- 環境変数が未設定の場合は誰も通らない（401 Unauthorized）。テスト環境では `MOCK_AUTH_BYPASS=1` が明示されたときのみ認証を素通りさせる。
 
-## 4. 予約データバイナリ仕様 (`pvr_reserve_list.reg`)
-- ヘッダ: 予約件数（2バイト / 4バイト、リトルエンディアン）
-- スロット (56バイト/件):
+## 4. 予約データバイナリ仕様 (`pvr_reserve_list.reg`) （※仮置き・実機未検証）
+- ヘッダ: 予約件数（2バイト小端エンディアン）＋パディング（56バイトヘッダ）。
+- スロット (50スロット固定、各56バイト。空きスロットはゼロ埋め):
   - SerialNumber
   - EventId
   - ServiceId
   - StorageId (`254403752` = 外付けHDD, `0` = 本体HDD)
-  - RecordingOption (`0x11` = 3倍, `0x10` = DR [未検証・見込み])
-  - 開始時刻 / 終了時刻 (Unix time または PS3時刻表現)
+  - RecordingOption (4バイトフィールド：1バイト目は `0x00`、第2バイト目は `0x11` = 3倍［実証済み］／`0x10` = DR［仮置き・実機未検証］)
+  - 開始時刻 / 終了時刻 (Unix time)
 
 ## 5. テスト戦略
-- 状態遷移（起動 → 番組選択 → 確認 → 受付 → 裏でのタイマーセット成功/失敗 → 電源オフ）の網羅的単体テスト。
-- `pvr_reserve_list.reg` のバイナリパーサ・ジェネレータのテスト（エンディアン、RecordingOption 0x11/0x10 の正しさ検証）。
+- 状態遷移（起動 → 番組選択 → 確認 → 受付 → 裏でのタイマーセット成功/失敗 → 電源オフ、無操作タイマーによる自動電源オフ）の網羅的単体テスト。
+- `pvr_reserve_list.reg` のバイナリパーサ・ジェネレータのテスト（50スロット固定、生バイトオフセットおよびRecordingOption第2バイトの直接検証）。
+- 認証の既定拒否テスト（401）。
 - CI（GitHub Actions）でテストが自動実行されること。
