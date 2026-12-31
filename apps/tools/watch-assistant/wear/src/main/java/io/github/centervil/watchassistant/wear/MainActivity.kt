@@ -357,7 +357,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(2)
+                topMargin = dp(WearUiPolicy.TIMER_BUTTON_TOP_MARGIN_DP)
             }
         }
         val buttonHeight = dp(WearUiPolicy.TIMER_BUTTON_HEIGHT_DP)
@@ -371,7 +371,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 buttonHeight,
             ).apply {
-                marginStart = dp(6)
+                marginStart = dp(WearUiPolicy.TIMER_BUTTON_GAP_DP)
             },
         )
         root.addView(timerRingView)

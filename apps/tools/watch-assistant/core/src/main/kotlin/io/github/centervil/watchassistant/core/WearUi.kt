@@ -54,12 +54,19 @@ object TimerCountdown {
 object WearUiPolicy {
     const val MIN_TOUCH_TARGET_DP = 48
     const val PRIMARY_BUTTON_HEIGHT_DP = 48
-    const val TIMER_BUTTON_HEIGHT_DP = 52
-    const val TIMER_RING_SIZE_DP = 104
+    const val PILL_BUTTON_TEXT_SIZE_SP = 14f
+    const val PILL_BUTTON_HORIZONTAL_PADDING_DP = 8
+    const val TIMER_BUTTON_HEIGHT_DP = 48
+    const val TIMER_BUTTON_GAP_DP = 6
+    const val TIMER_BUTTON_TOP_MARGIN_DP = 2
+    const val TIMER_RING_SIZE_DP = 96
     const val ARC_STROKE_WIDTH_DP = 10
     const val ARC_SWEEP_MIN_DEGREES = 80f
     const val ARC_SWEEP_MAX_DEGREES = 230f
     const val ARC_PROCESSING_SWEEP_DEGREES = 110f
 
     fun isValidTouchTarget(sizeDp: Int): Boolean = sizeDp >= MIN_TOUCH_TARGET_DP
+
+    fun pillButtonWidthDp(labelChars: Int): Float =
+        labelChars * PILL_BUTTON_TEXT_SIZE_SP + 2f * PILL_BUTTON_HORIZONTAL_PADDING_DP
 }

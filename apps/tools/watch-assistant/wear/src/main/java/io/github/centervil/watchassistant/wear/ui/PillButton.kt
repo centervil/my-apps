@@ -21,7 +21,7 @@ class PillButton(context: Context, label: String = "") : TextView(context) {
     init {
         text = label
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, WearUiPolicy.PILL_BUTTON_TEXT_SIZE_SP)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         includeFontPadding = false
         maxLines = 1
@@ -31,7 +31,12 @@ class PillButton(context: Context, label: String = "") : TextView(context) {
         minimumWidth = minWidth
         minHeight = dp(WearUiPolicy.MIN_TOUCH_TARGET_DP)
         minimumHeight = minHeight
-        setPadding(dp(14), 0, dp(14), 0)
+        setPadding(
+            dp(WearUiPolicy.PILL_BUTTON_HORIZONTAL_PADDING_DP),
+            0,
+            dp(WearUiPolicy.PILL_BUTTON_HORIZONTAL_PADDING_DP),
+            0,
+        )
         isClickable = true
         isFocusable = true
         background = RippleDrawable(

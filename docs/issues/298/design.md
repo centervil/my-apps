@@ -267,3 +267,20 @@ Web 参照可能だったため以下を参照（2026-12-31）:
 - Actions 使用量見積り: 新規ワークフロー・定期実行・dispatch は追加しない。追加分は 0 分/月。
   PR CI は既存 `Watch Assistant` の1回（目安 2〜4 分、従来同等）のみ。
 - 未検証: 実機/エミュレータでの見た目・アニメーション・タップ感・タイマー遷移は Muse が確認する。
+
+### 11.8 Muse エミュレータ検証後の修正（タイマー画面ボタン崩れ）
+- Muse の watch5 AVD（454x454）検証で、部分結果・処理中・結果・タイマー画面遷移（`timer_set latencyMs=72`）は
+  確認できたが、タイマー画面下部の「閉じる」が2行折り返し、「もう一度」が「もう…」と省略されていた。
+- 原因: 454px（密度2.0で227dp）の丸画面では、`RoundScreenInsets` の左右インセット（各67px）を引くと
+  コンテンツ幅が320px（160dp）しかない。従来は15sp・左右padding 14dp・ボタン間6dpで
+  2ボタン合計が約167dpとなり、160dpを超えていた。
+- 修正方針（タップ領域48dp以上・丸画面収まりを維持）:
+  - `PillButton`: 文字14sp、左右padding 8dp（`WearUiPolicy.PILL_BUTTON_TEXT_SIZE_SP=14f`、
+    `PILL_BUTTON_HORIZONTAL_PADDING_DP=8`）。`maxLines=1` / ellipsize END は維持。
+  - タイマー画面: リング径104→96dp、ボタン高さ52→48dp（`TIMER_BUTTON_HEIGHT_DP=48`）、
+    ボタン間6dp、リング下マージン2dp。
+  - 見積り: ボタン幅は「閉じる」3文字=58dp、「もう一度」4文字=72dp、間6dpで合計136dp（160dpに対し24dp余裕）。
+    縦は96+2+48=146dp（160dpに対し14dp余裕）。実測比率で丸の弦内にも収まる。
+- 再発防止テスト: `WearUiPolicyTest.timerButtonRowFitsWatch5RoundContentWithFullLabelsOnOneLine` で
+  454x454（インセット67px・密度2.0）のコンテンツ幅/高さに対しボタン行・列が余裕を持って収まることを固定。
+  併せて `WearUiInvariantTest` で PillButton がポリシー定数を使うこと、タイマー画面がポリシー定数を使うことを固定。

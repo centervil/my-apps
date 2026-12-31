@@ -100,6 +100,28 @@ class WearUiPolicyTest {
         assertTrue(WearUiPolicy.ARC_SWEEP_MAX_DEGREES <= 360f)
         assertTrue(WearUiPolicy.TIMER_RING_SIZE_DP >= 88)
     }
+
+    @Test
+    fun timerButtonRowFitsWatch5RoundContentWithFullLabelsOnOneLine() {
+        val insetPx = RoundScreenInsets.insetPx(454, 454, isRound = true)
+        val contentWidthDp = (454 - 2 * insetPx) / 2.0f
+        val contentHeightDp = (454 - 2 * insetPx) / 2.0f
+        val closeWidthDp = WearUiPolicy.pillButtonWidthDp("閉じる".length)
+        val repeatWidthDp = WearUiPolicy.pillButtonWidthDp("もう一度".length)
+        val rowWidthDp = closeWidthDp + repeatWidthDp + WearUiPolicy.TIMER_BUTTON_GAP_DP
+        val columnHeightDp = WearUiPolicy.TIMER_RING_SIZE_DP +
+            WearUiPolicy.TIMER_BUTTON_TOP_MARGIN_DP +
+            WearUiPolicy.TIMER_BUTTON_HEIGHT_DP
+        assertTrue(
+            "button row $rowWidthDp dp must fit in $contentWidthDp dp",
+            rowWidthDp <= contentWidthDp - 12f,
+        )
+        assertTrue(
+            "timer column $columnHeightDp dp must fit in $contentHeightDp dp",
+            columnHeightDp <= contentHeightDp - 8f,
+        )
+        assertTrue(WearUiPolicy.TIMER_BUTTON_HEIGHT_DP >= WearUiPolicy.MIN_TOUCH_TARGET_DP)
+    }
 }
 
 class WearUiInvariantTest {
@@ -130,6 +152,18 @@ class WearUiInvariantTest {
         assertTrue(pill.contains("cornerRadius"))
         assertTrue(pill.contains("MIN_TOUCH_TARGET_DP"))
         assertTrue(pill.contains("RippleDrawable"))
+        assertTrue(pill.contains("PILL_BUTTON_TEXT_SIZE_SP"))
+        assertTrue(pill.contains("PILL_BUTTON_HORIZONTAL_PADDING_DP"))
+        assertTrue(pill.contains("maxLines = 1"))
+    }
+
+    @Test
+    fun timerButtonsUsePolicySizingAndStaySingleLine() {
+        val main = wearFile("src/main/java/io/github/centervil/watchassistant/wear/MainActivity.kt").readText()
+        assertTrue(main.contains("TIMER_BUTTON_HEIGHT_DP"))
+        assertTrue(main.contains("TIMER_BUTTON_GAP_DP"))
+        assertTrue(main.contains("TIMER_BUTTON_TOP_MARGIN_DP"))
+        assertTrue(main.contains("TIMER_RING_SIZE_DP"))
     }
 
     @Test
