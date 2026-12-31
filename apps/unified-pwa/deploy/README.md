@@ -196,17 +196,40 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 }
 ```
 
-- `source` の値でルートを分ける:
-  - `unified-pwa`: 統合アプリ用の文脈プレフィクスを付与
-  - `watch-assistant`: 音声で読み上げやすい簡潔な返答を促すプレフィクスを付与
-  - 現在はどちらも OpenCode Web API へ転送。将来 `source` ごとに別バックエンドへ振り分け可能
+- `source` の値でルート・振り分け基準文（prefix）・文脈を分ける:
+  - `unified-pwa`: 統合アプリ用の常駐エージェント prefix。画面状態・操作ログ・表示データ・直近会話を添付し、`[[EDIT]]` でアプリ内UI修正ジョブを起動する
+  - `watch`: 時計用。投げ込み中心で短い受け付け。現在時刻のみ添付し、`[[EDIT]]` は起動しない
+  - `earbuds`: イヤホン用。耳で聞く前提の読み上げやすい簡潔な返答。現在時刻のみ添付し、`[[EDIT]]` は起動しない
+  - `watch-assistant`: 既存ウォッチクライアント向けの互換 alias。内部では `watch` として扱い、記録にも `watch` で残す
+  - 現在時刻（JST）は全 source に注入する。画面状態・操作ログ・表示データの添付は `unified-pwa` のみ
 - 未指定の `session_id` では `POST {OPENCODE_BASE_URL}/session` でセッションを作成し、
   続けて `POST {OPENCODE_BASE_URL}/session/{id}/message` に
   `{"parts":[{"type":"text","text":"文脈プレフィクス + text"}]}` を送信します
 - OpenCode 応答の `parts[].text` を連結して `reply` とします
-- タイムアウトは HTTP 504、接続不可・上流エラーは HTTP 502 の JSON で返します
 - セッションは継続しません（速度優先のステートレス応答）。会話履歴はサーバー側チャットログに残ります
-- `dispatched: true` の場合はMuseへ振り分け済みで、`queue_id` が付きます。`editing: true` の場合はアプリ内UI修正ジョブが走っており、結果はチャット履歴へ追記されます
+- 全 source で、依頼（user）・返答（assistant/muse）・中継／失敗（system）を source 付きで chat-log に残します。
+  即答失敗・タイムアウト時はMuseへ投げ込み（fallback）、投げ込み自体に失敗した場合も依頼と理由を記録して HTTP 200 で理由を返します（502 で消える経路は残さない）
+- `dispatched: true` の場合はMuseへ振り分け済みで、`queue_id` が付きます。`editing: true` の場合はアプリ内UI修正ジョブが走っており、結果はチャット履歴へ追記されます（`editing` は `unified-pwa` のみ）
+- `[[EDIT]]` は `unified-pwa` のみ有効。音声 source で返ってきた場合は編集ジョブを起動せず、引き継ぎメモとしてMuseへ投げ込みます
+- 音声 source の即答タイムアウト予算（セッション作成＋メッセージ送信の合計）:
+  `watch` = 2.0 秒、`earbuds` = 3.0 秒。超えたら待たずに投げ込み＋中継文を返します。
+  `unified-pwa` は従来どおり `CHAT_TIMEOUT`（既定30秒）です
+- サーバーログに `chat source=<source> result=<self_answer|dispatch|fallback|edit|dispatch_failed> elapsed_ms=<ms> ...` を出します。発話本文は複製せず `text_len` のみ記録します
+
+### Muse キューとコンパニオン向け応答取得
+
+- muse-queue 項目には `source`（正規化済み）、`status`（`pending` / `answered`）、`reply`、
+  `acked` / `acked_at` を記録します。`source` 未指定の既存 API は `unified-pwa` 扱いです
+- 既存の `GET /api/muse-queue`、`GET /api/muse-queue/pending`、`POST /api/muse-queue`、
+  `POST /api/muse-queue/reply` の契約は維持しています（項目に source 等のフィールドが増えるのみ）
+- コンパニオンは `queue_id` で応答を取得します:
+  - `GET /api/muse-queue/item?id=<queue_id>` →
+    `{ok, id, source, status, reply, created_at, answered_at, acked, acked_at}`。
+    未知 id は 404、id 欠落は 400
+  - `POST /api/muse-queue/ack {"id": "<queue_id>"}` → answered 項目に既読印を付ける（冪等）。
+    再呼び出しは `already_acked: true`、pending 項目は 409、未知 id は 404。
+    読み上げ完了後に呼び、二重読み上げを防ぎます
+- 返答が書き戻されると、項目の source を付けて chat-log にも `muse` として追記されます
 
 ## 既知の制約
 
