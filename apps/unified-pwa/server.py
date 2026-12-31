@@ -901,6 +901,11 @@ def record_read_marks(
         checks = load_checks(config.checks_path)
         log_lines: list[str] = []
         for mark in cleaned:
+            # Scan/manual marks only arrive for followed series; register
+            # them so the shelf list covers every series with a position.
+            if mark["series"] not in _favorite_names(state):
+                state["favorites"].append(
+                    {"series": mark["series"], "site": "マガポケ"})
             entry = state["series"].setdefault(
                 mark["series"], {"last_episode": None, "episodes": {}}
             )
@@ -1134,9 +1139,7 @@ def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
     fav_entries = _normalize_favorites(read_state.get("favorites"))
     names = [f["series"] for f in fav_entries]
     sites = {f["series"]: f["site"] for f in fav_entries}
-    for name in read_state["series"]:
-        if name not in names:
-            names.append(name)
+
     favorites = []
     unknown = []
     for name in names:
