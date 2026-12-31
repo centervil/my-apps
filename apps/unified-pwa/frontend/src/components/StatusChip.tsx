@@ -12,6 +12,25 @@ const COLORS: Record<string, "success" | "error" | "warning" | "primary" | "defa
   waiting: "default",
 };
 
+// Title + status chip/age header shared by 今日 and 状態. On phone widths
+// the chip and age go under the title so the title gets the full first
+// line instead of being squeezed beside them (2026-12-31 user feedback);
+// wider screens keep the single row.
+export const itemHeaderSx = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: 0.5,
+  width: "100%",
+  minWidth: 0,
+  "@media (min-width: 769px)": {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 1,
+  },
+} as const;
+
 export default function StatusChip({ item }: { item: StatusItem }) {
   const age = itemAgeLabel(item);
   return (

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
-import LinearProgress from "@mui/material/LinearProgress";
+import { keyframes } from "@emotion/react";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
@@ -191,6 +191,7 @@ export default function ChatPanel({
         ))}
         {busy && (
           <ProgressBubble
+            kind="thinking"
             label="考え中"
             since={busySince}
             now={now}
@@ -198,6 +199,7 @@ export default function ChatPanel({
         )}
         {!busy && editPending.count > 0 && (
           <ProgressBubble
+            kind="editing"
             label="直しています"
             note="終わったらここに出ます"
             since={Number.isNaN(editSince) ? null : editSince}
@@ -206,6 +208,7 @@ export default function ChatPanel({
         )}
         {!busy && musePending.count > 0 && (
           <ProgressBubble
+            kind="muse"
             label={
               musePending.count > 1
                 ? `Museに確認中（${musePending.count}件）`
@@ -214,7 +217,6 @@ export default function ChatPanel({
             note="返答はここに出ます"
             since={Number.isNaN(pendingSince) ? null : pendingSince}
             now={now}
-            muse
           />
         )}
       </Box>
@@ -263,22 +265,68 @@ function elapsedLabel(since: number | null, now: number): string {
   return `${Math.floor(seconds / 60)}分${seconds % 60}秒`;
 }
 
-// Indeterminate progress with elapsed time: the common chat pattern for
-// "working, not stuck" when no real percentage exists.
+// One ring per kind of work, no second bar underneath: the ring alone
+// says what is happening, and a bar would only repeat it (2026-12-31
+// user feedback). The kinds differ in motion and shape, not color alone:
+//   thinking - thin ring spinning fast (a few seconds of agent thought)
+//   editing  - thick ring turning slowly in reverse (hands-on app edit)
+//   muse     - still three-quarter ring breathing (waiting on a reply
+//              from outside this app, nothing spinning here)
+type WorkKind = "thinking" | "editing" | "muse";
+
+const breathe = keyframes`
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1); }
+`;
+
+function WorkRing({ kind }: { kind: WorkKind }) {
+  if (kind === "muse") {
+    return (
+      <Box
+        data-work-kind={kind}
+        aria-hidden
+        sx={{
+          display: "inline-flex",
+          animation: `${breathe} 1.8s ease-in-out infinite`,
+          "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+        }}
+      >
+        <CircularProgress variant="determinate" value={75} size={16} thickness={4} />
+      </Box>
+    );
+  }
+  const editing = kind === "editing";
+  return (
+    <CircularProgress
+      data-work-kind={kind}
+      aria-hidden
+      size={editing ? 18 : 16}
+      thickness={editing ? 6 : 3.6}
+      color={editing ? "secondary" : "primary"}
+      sx={{
+        animationDuration: editing ? "2.6s" : "0.9s",
+        animationDirection: editing ? "reverse" : "normal",
+        "@media (prefers-reduced-motion: reduce)": { animationDuration: "3s" },
+      }}
+    />
+  );
+}
+
 function ProgressBubble({
+  kind,
   label,
   note,
   since,
   now,
-  muse = false,
 }: {
+  kind: WorkKind;
   label: string;
   note?: string;
   since: number | null;
   now: number;
-  muse?: boolean;
 }) {
   const elapsed = elapsedLabel(since, now);
+  const muse = kind === "muse";
   return (
     <Box
       role="status"
@@ -286,7 +334,6 @@ function ProgressBubble({
       sx={{
         alignSelf: "flex-start",
         maxWidth: "92%",
-        minWidth: 220,
         px: 1.5,
         py: 1.25,
         borderRadius: "14px",
@@ -297,12 +344,11 @@ function ProgressBubble({
       }}
     >
       <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-        <CircularProgress size={16} aria-hidden />
+        <WorkRing kind={kind} />
         <Typography variant="body2">
           {label}…{elapsed && ` 経過${elapsed}`}
         </Typography>
       </Stack>
-      <LinearProgress sx={{ mt: 1, borderRadius: 1 }} aria-hidden />
       {note && (
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
           {note}
