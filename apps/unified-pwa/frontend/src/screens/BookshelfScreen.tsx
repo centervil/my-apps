@@ -160,6 +160,42 @@ export default function BookshelfScreen({
         </List>
       )}
 
+      {!!data.manga_read?.favorites.length && (
+        <Box sx={{ mt: 3 }}>
+          <Typography variant="h6" component="h2" sx={{ mb: 1 }}>
+            読んだ最新（お気に入り{data.manga_read.favorites.length}作品）
+          </Typography>
+          <Typography color="text.secondary" variant="body2" sx={{ mb: 1 }}>
+            ここで読んだ最新が正です。未特定の作品は、サイドバーで
+            「○○は第○話まで読んだ」と教えてください。
+          </Typography>
+          <List disablePadding>
+            {data.manga_read.favorites.map((fav) => (
+              <ListItem key={fav.series} disableGutters
+                data-screen-title={fav.series}>
+                <ListItemText
+                  primary={fav.series}
+                  secondary={
+                    fav.identified
+                      ? `${fav.position_episode}まで（${
+                          fav.position_source === "declared"
+                            ? "申告"
+                            : fav.position_source === "home"
+                              ? "ホームで読んだ"
+                              : "走査で特定"
+                        }）`
+                      : "未特定（教えてください）"
+                  }
+                />
+                {!fav.identified && (
+                  <Chip label="申告待ち" size="small" color="warning" />
+                )}
+              </ListItem>
+            ))}
+          </List>
+        </Box>
+      )}
+
       <Snackbar
         open={!!undoItem}
         autoHideDuration={8000}

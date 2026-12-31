@@ -49,6 +49,21 @@ export interface MangaItem {
   read_source?: string | null;
 }
 
+export interface MangaReadFavorite {
+  series: string;
+  position_episode: string | null;
+  position_source: "home" | "declared" | "scan" | null;
+  position_updated_at: string | null;
+  identified: boolean;
+  read_count: number;
+}
+
+export interface MangaReadSummary {
+  updated_at: string | null;
+  favorites: MangaReadFavorite[];
+  unknown: string[];
+}
+
 export interface SourceFreshness {
   updated_at: string | null;
   age_minutes: number | null;
@@ -65,6 +80,7 @@ export interface ApiState {
   };
   ops: StatusItem[];
   manga: MangaItem[];
+  manga_read?: MangaReadSummary;
   counts: { waiting: number; approval: number };
   sources?: Record<string, SourceFreshness>;
   live_edit: { dirty: boolean; files: string[] };
