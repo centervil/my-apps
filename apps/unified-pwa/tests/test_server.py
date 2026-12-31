@@ -1827,6 +1827,25 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(fav["川柳少女"]["position_episode"], "第30話")
         self.assertEqual(fav["川柳少女"]["position_source"], "declared")
 
+    def test_favorite_add_remove_any_site_keeps_history(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        lock = threading.Lock()
+        server.add_favorite(config, lock, {"series": "SPY×FAMILY", "site": "ジャンプ＋"})
+        server.declare_read_position(
+            config, lock, {"series": "SPY×FAMILY", "episode": "第100話"})
+        server.remove_favorite(config, lock, {"series": "SPY×FAMILY"})
+        state = server.build_state(config)
+        # Removed from favorites; history remains in series record.
+        self.assertNotIn("SPY×FAMILY", state["manga_read"]["unknown"])
+        server.add_favorite(config, lock, {"series": "SPY×FAMILY", "site": "ジャンプ＋"})
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["SPY×FAMILY"]["site"], "ジャンプ＋")
+        self.assertEqual(fav["SPY×FAMILY"]["position_episode"], "第100話")
+        self.assertTrue(state["manga_read"]["home_operation_ready"])
+
 
 if __name__ == "__main__":
     unittest.main()

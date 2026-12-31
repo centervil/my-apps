@@ -75,3 +75,17 @@ export async function fetchChatHistory(): Promise<ChatHistory | null> {
     return null; // history is best-effort
   }
 }
+
+export async function postFavorite(
+  action: "add" | "remove",
+  series: string,
+  site?: string,
+): Promise<void> {
+  const response = await fetch(`/api/manga/favorites/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ series, site }),
+  });
+  const body = await readJson(response);
+  if (!response.ok) throw new Error(String(body.error || "HTTP " + response.status));
+}
