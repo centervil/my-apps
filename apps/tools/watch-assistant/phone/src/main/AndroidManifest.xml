@@ -127,6 +127,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="io.github.centervil.watchassistant.action.PROVISION" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </receiver>
     </application>

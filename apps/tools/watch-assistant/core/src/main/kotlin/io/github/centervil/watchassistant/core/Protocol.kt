@@ -6,6 +6,7 @@ object AssistantProtocol {
     const val PATH_LOG_UPLOAD = "/assistant/log_upload"
     const val REQUEST_TIMEOUT_MILLIS = CompanionProtocol.WATCH_RESPONSE_TIMEOUT_MILLIS
     const val UPDATE_CHECK_INTERVAL_MILLIS = 6L * 60 * 60 * 1000
+    const val UPDATE_FAILURE_RETRY_INTERVAL_MILLIS = 15L * 60 * 1000
     const val RELEASE_TAG_PREFIX = "watch-assistant-v"
     const val UPDATE_REPOSITORY = "centervil/my-apps"
 }
@@ -64,11 +65,41 @@ interface BackendClient {
     fun postText(requestId: String, text: String): BackendResult
 }
 
+enum class UpdateCheckOutcome {
+    SKIPPED_THROTTLED,
+    SKIPPED_IN_PROGRESS,
+    UP_TO_DATE,
+    NO_SIGNED_ASSET,
+    UPDATE_INSTALLED,
+    PERMISSION_REQUIRED,
+    FAILED,
+}
+
 object UpdatePolicy {
-    fun shouldCheck(nowMillis: Long, lastCheckMillis: Long): Boolean {
-        if (lastCheckMillis <= 0L) return true
-        if (nowMillis <= lastCheckMillis) return false
-        return nowMillis - lastCheckMillis >= AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS
+    fun shouldCheck(
+        nowMillis: Long,
+        lastSuccessMillis: Long,
+        lastFailureMillis: Long,
+    ): Boolean {
+        if (lastSuccessMillis <= 0L && lastFailureMillis <= 0L) return true
+        if (lastSuccessMillis > 0L && nowMillis < lastSuccessMillis) return true
+        if (lastFailureMillis > 0L && nowMillis < lastFailureMillis) return true
+        if (lastFailureMillis > 0L && lastFailureMillis >= lastSuccessMillis) {
+            return nowMillis - lastFailureMillis >= AssistantProtocol.UPDATE_FAILURE_RETRY_INTERVAL_MILLIS
+        }
+        return nowMillis - lastSuccessMillis >= AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS
+    }
+
+    fun remainingFailureRetryDelayMillis(
+        nowMillis: Long,
+        lastSuccessMillis: Long,
+        lastFailureMillis: Long,
+    ): Long? {
+        if (lastFailureMillis <= 0L || lastFailureMillis < lastSuccessMillis) return null
+        if (nowMillis < lastFailureMillis) return null
+        val elapsed = nowMillis - lastFailureMillis
+        val remaining = AssistantProtocol.UPDATE_FAILURE_RETRY_INTERVAL_MILLIS - elapsed
+        return if (remaining > 0L) remaining else null
     }
 
     fun parseVersion(tagOrVersion: String): List<Int>? {
@@ -128,6 +159,7 @@ object AssistantEvents {
     const val UPDATE_PERMISSION_REQUIRED = "update_permission_required"
     const val UPDATE_PERMISSION_GRANTED = "update_permission_granted"
     const val PROVISIONING_CODE_ISSUED = "provisioning_code_issued"
+    const val PROVISIONING_BROADCAST_RECEIVED = "provisioning_broadcast_received"
     const val PROVISIONING_RESULT = "provisioning_result"
     const val TTS_UNAVAILABLE = "tts_unavailable"
     const val SPEECH_UNAVAILABLE = "speech_unavailable"

@@ -1,6 +1,8 @@
 package io.github.centervil.watchassistant.phone.settings
 
 import android.content.Context
+import io.github.centervil.watchassistant.core.BackendEndpoint
+import io.github.centervil.watchassistant.core.ProvisioningPolicy
 
 class CompanionSettings(context: Context) {
     private val prefs = context.applicationContext
@@ -18,10 +20,16 @@ class CompanionSettings(context: Context) {
             prefs.edit().putString(KEY_API_TOKEN, value).apply()
         }
 
-    var lastUpdateCheckMillis: Long
-        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+    var lastUpdateSuccessMillis: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_SUCCESS, 0L)
         set(value) {
-            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
+            prefs.edit().putLong(KEY_LAST_UPDATE_SUCCESS, value).apply()
+        }
+
+    var lastUpdateFailureMillis: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_FAILURE, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_FAILURE, value).apply()
         }
 
     var updatePermissionPrompted: Boolean
@@ -81,13 +89,16 @@ class CompanionSettings(context: Context) {
             .apply()
     }
 
-    fun isConfigured(): Boolean = backendUrl.isNotBlank()
+    fun normalizedBackendUrl(): String = BackendEndpoint.normalizeBaseUrl(backendUrl).orEmpty()
+
+    fun isConfigured(): Boolean = ProvisioningPolicy.isConfigured(backendUrl)
 
     companion object {
         private const val PREFS_NAME = "companion_settings"
         private const val KEY_BACKEND_URL = "backend_url"
         private const val KEY_API_TOKEN = "api_token"
-        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
+        private const val KEY_LAST_UPDATE_SUCCESS = "last_update_success_ms"
+        private const val KEY_LAST_UPDATE_FAILURE = "last_update_failure_ms"
         private const val KEY_UPDATE_PERMISSION_PROMPTED = "update_permission_prompted"
         private const val KEY_UPDATE_STATUS = "update_status"
         private const val KEY_PROVISIONING_CODE = "provisioning_code"

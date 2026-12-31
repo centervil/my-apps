@@ -175,9 +175,40 @@ class ProvisioningPolicyTest {
     }
 
     @Test
-    fun isConfiguredRequiresNonBlankBackendUrl() {
+    fun isConfiguredRequiresNormalizableBackendUrlAndRejectsPlaceholder() {
         assertFalse(ProvisioningPolicy.isConfigured(""))
         assertFalse(ProvisioningPolicy.isConfigured("   "))
+        assertFalse(ProvisioningPolicy.isConfigured("http://<Tailscale上のホスト>:8787"))
+        assertFalse(ProvisioningPolicy.isConfigured("http://<tailscale-host>:8787"))
+        assertFalse(ProvisioningPolicy.isConfigured("not-a-url"))
         assertTrue(ProvisioningPolicy.isConfigured("http://100.64.0.10:8787"))
+        assertTrue(ProvisioningPolicy.isConfigured("https://example.invalid/"))
+    }
+
+    @Test
+    fun acceptsProvisioningWhenSavedBackendUrlIsPlaceholder() {
+        val result = ProvisioningPolicy.evaluate(
+            state = active,
+            configuredBackendUrl = "http://<Tailscale上のホスト>:8787",
+            suppliedCode = "ABCD2345EFGH",
+            suppliedBackendUrl = "http://100.64.0.10:8787/",
+            nowMillis = issuedAt + 60_000L,
+        )
+        assertEquals(ProvisioningDecision.ACCEPTED, result.decision)
+        assertEquals("http://100.64.0.10:8787", result.normalizedBackendUrl)
+    }
+
+    @Test
+    fun rejectsPlaceholderUrlSuppliedDuringProvisioningWithoutConsumingCode() {
+        val result = ProvisioningPolicy.evaluate(
+            state = active,
+            configuredBackendUrl = "",
+            suppliedCode = "ABCD2345EFGH",
+            suppliedBackendUrl = "http://<tailscale-host>:8787",
+            nowMillis = issuedAt + 60_000L,
+        )
+        assertEquals(ProvisioningDecision.REJECTED_INVALID_URL, result.decision)
+        assertEquals("ABCD2345EFGH", result.nextState.code)
+        assertNull(result.normalizedBackendUrl)
     }
 }

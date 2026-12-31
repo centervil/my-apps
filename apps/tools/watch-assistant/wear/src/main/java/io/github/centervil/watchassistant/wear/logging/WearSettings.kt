@@ -11,10 +11,16 @@ class WearSettings(context: Context) {
             prefs.edit().putBoolean(KEY_LOG_TRANSCRIPTS, value).apply()
         }
 
-    var lastUpdateCheckMillis: Long
-        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+    var lastUpdateSuccessMillis: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_SUCCESS, 0L)
         set(value) {
-            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
+            prefs.edit().putLong(KEY_LAST_UPDATE_SUCCESS, value).apply()
+        }
+
+    var lastUpdateFailureMillis: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_FAILURE, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_FAILURE, value).apply()
         }
 
     var updatePermissionPrompted: Boolean
@@ -45,7 +51,8 @@ class WearSettings(context: Context) {
     companion object {
         const val PREFS_NAME = "assistant_settings"
         private const val KEY_LOG_TRANSCRIPTS = "log_transcripts"
-        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
+        private const val KEY_LAST_UPDATE_SUCCESS = "last_update_success_ms"
+        private const val KEY_LAST_UPDATE_FAILURE = "last_update_failure_ms"
         private const val KEY_UPDATE_PERMISSION_PROMPTED = "update_permission_prompted"
         private const val KEY_PENDING_QUEUE_REPLY = "pending_queue_reply"
         private const val KEY_PENDING_QUEUE_REPLY_ID = "pending_queue_reply_id"

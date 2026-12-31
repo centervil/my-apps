@@ -34,7 +34,8 @@ object ProvisioningPolicy {
 
     private val random = SecureRandom()
 
-    fun isConfigured(backendUrl: String): Boolean = backendUrl.isNotBlank()
+    fun isConfigured(backendUrl: String): Boolean =
+        BackendEndpoint.normalizeBaseUrl(backendUrl) != null
 
     fun generateCode(): String {
         val builder = StringBuilder(CODE_LENGTH)
