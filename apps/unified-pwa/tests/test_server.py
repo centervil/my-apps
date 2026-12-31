@@ -1741,8 +1741,10 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertTrue(card["checked"])
         self.assertEqual(card["read_source"], "app-read-mark")
         self.assertIsNotNone(card["read_at"])
-        self.assertEqual(state["manga_read"]["series"]["GIANT KILLING"]["last_episode"], "#328")
-        self.assertEqual(state["manga_read"]["series"]["別作品"]["read_count"], 1)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["GIANT KILLING"]["position_episode"], "#328")
+        self.assertEqual(fav["GIANT KILLING"]["position_source"], "scan")
+        self.assertEqual(fav["別作品"]["read_count"], 1)
 
     def test_manual_check_logs_manual_read(self) -> None:
         config = self.make_config()
@@ -1759,7 +1761,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
         )
         state = server.build_state(config)
         self.assertEqual(state["manga"][0]["read_source"], "manual")
-        self.assertEqual(state["manga_read"]["series"]["頭文字D"]["last_episode"], "Vol.324")
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["頭文字D"]["position_episode"], "Vol.324")
+        self.assertEqual(fav["頭文字D"]["position_source"], "home")
 
     def test_read_marks_rejects_bad_payload(self) -> None:
         config = self.make_config()
@@ -1767,6 +1771,101 @@ class UnifiedPwaServerTest(unittest.TestCase):
             server.record_read_marks(config, threading.Lock(), {"source": "link-open", "marks": [{"series": "x", "episode": "#1"}]})
         with self.assertRaises(server.BadRequestError):
             server.record_read_marks(config, threading.Lock(), {"source": "app-read-mark", "marks": []})
+
+    def test_declared_position_wins_over_scan(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        self.write_json(
+            self.manga_path,
+            {"items": [
+                {"id": "gk-330", "series": "GIANT KILLING", "episode": "#330",
+                 "url": "https://example.test/ep/330"},
+                {"id": "gk-331", "series": "GIANT KILLING", "episode": "#331",
+                 "url": "https://example.test/ep/331"},
+            ]},
+        )
+        lock = threading.Lock()
+        # Scan identifies up to #331 first (provisional).
+        server.record_read_marks(config, lock, {"source": "app-read-mark", "marks": [
+            {"series": "GIANT KILLING", "episode": "#331", "card_id": "gk-331"}]})
+        # User declares #330: declaration is the truth, card #331 unread again.
+        server.declare_read_position(
+            config, lock, {"series": "GIANT KILLING", "episode": "#330"})
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["GIANT KILLING"]["position_episode"], "#330")
+        self.assertEqual(fav["GIANT KILLING"]["position_source"], "declared")
+        cards = {c["id"]: c for c in state["manga"]}
+        self.assertTrue(cards["gk-330"]["checked"])
+        self.assertFalse(cards["gk-331"]["checked"])
+        # Later scan seeing #332 must not advance past the declaration,
+        # nor mark the card read.
+        server.record_read_marks(config, lock, {"source": "app-read-mark", "marks": [
+            {"series": "GIANT KILLING", "episode": "#332", "card_id": "gk-331"}]})
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["GIANT KILLING"]["position_episode"], "#330")
+        cards = {c["id"]: c for c in state["manga"]}
+        self.assertFalse(cards["gk-331"]["checked"])
+
+    def test_favorites_unknown_list_and_kanji_episode(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        lock = threading.Lock()
+        server.register_favorites(
+            config, lock, {"series": ["WIND BREAKER", "川柳少女"]})
+        server.record_read_marks(config, lock, {"source": "app-read-mark", "marks": [
+            {"series": "WIND BREAKER", "episode": "第二百四十話"}]})
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["WIND BREAKER"]["position_episode"], "第二百四十話")
+        self.assertTrue(fav["WIND BREAKER"]["identified"])
+        self.assertFalse(fav["川柳少女"]["identified"])
+        self.assertEqual(state["manga_read"]["unknown"], ["川柳少女"])
+        self.assertEqual(server._episode_number("第二百四十話"), 240)
+        self.assertEqual(server._episode_number("第12話"), 12)
+        self.assertIsNone(server._episode_number("単行本宣伝話"))
+
+    def test_chat_read_declaration_records_without_dispatch(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+
+        def fake_reply(cfg, prefix, text, **kwargs):
+            return '[[READ]]\n{"series": "川柳少女", "episode": "第30話"}'
+
+        with mock.patch.object(server, "_fast_chat_reply", fake_reply):
+            result = server.handle_chat(
+                config, threading.Lock(),
+                {"source": "unified-pwa", "text": "川柳少女は第30話まで読んだ"},
+            )
+        self.assertFalse(result["dispatched"])
+        self.assertIn("記録しました", result["reply"])
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["川柳少女"]["position_episode"], "第30話")
+        self.assertEqual(fav["川柳少女"]["position_source"], "declared")
+
+    def test_favorite_add_remove_any_site_keeps_history(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        lock = threading.Lock()
+        server.add_favorite(config, lock, {"series": "SPY×FAMILY", "site": "ジャンプ＋"})
+        server.declare_read_position(
+            config, lock, {"series": "SPY×FAMILY", "episode": "第100話"})
+        server.remove_favorite(config, lock, {"series": "SPY×FAMILY"})
+        state = server.build_state(config)
+        # Removed from favorites; history remains in series record.
+        self.assertNotIn("SPY×FAMILY", state["manga_read"]["unknown"])
+        server.add_favorite(config, lock, {"series": "SPY×FAMILY", "site": "ジャンプ＋"})
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["SPY×FAMILY"]["site"], "ジャンプ＋")
+        self.assertEqual(fav["SPY×FAMILY"]["position_episode"], "第100話")
+        self.assertTrue(state["manga_read"]["home_operation_ready"])
 
 
 if __name__ == "__main__":

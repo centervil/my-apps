@@ -365,7 +365,7 @@ export default function App() {
               <TodayScreen data={data} onOpenWaiting={() => changeTab("waiting")} />
             </Box>
             <Box role="tabpanel" id="panel-manga" aria-labelledby="tab-manga" hidden={tab !== "manga"}>
-              <BookshelfScreen data={data} onCheck={handleCheck} />
+              <BookshelfScreen data={data} onCheck={handleCheck} onRefresh={refresh} />
             </Box>
             <Box role="tabpanel" id="panel-waiting" aria-labelledby="tab-waiting" hidden={tab !== "waiting"}>
               <WaitingScreen data={data} onCheck={handleCheck} />
