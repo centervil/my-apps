@@ -146,12 +146,22 @@ log "PR作成: $pr_url"
 # which would misread every run as a CI failure. Exit codes here:
 # 0 = all pass, 8 = still pending, anything else = failure.
 ci_ok=0
+sleep 15
 for _ in $(seq 1 60); do
-  gh pr checks "$pr_url" >/dev/null 2>&1
-  case $? in
+  checks_out="$(gh pr checks "$pr_url" 2>&1)"
+  checks_rc=$?
+  case $checks_rc in
     0) ci_ok=1; break ;;
     8) sleep 20 ;;
-    *) break ;;
+    *)
+      # Right after PR creation no checks are reported yet (exit 1);
+      # that is pending, not failure.
+      if printf '%s' "$checks_out" | grep -qi "no checks"; then
+        sleep 20
+      else
+        break
+      fi
+      ;;
   esac
 done
 if [[ "$ci_ok" != "1" ]]; then
