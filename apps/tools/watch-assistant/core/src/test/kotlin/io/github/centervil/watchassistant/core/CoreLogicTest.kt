@@ -130,18 +130,136 @@ class ReplyTextFormatterTest {
 }
 
 class UpdatePolicyTest {
+    private val sixHours = AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS
+    private val fifteenMinutes = AssistantProtocol.UPDATE_FAILURE_RETRY_INTERVAL_MILLIS
+
     @Test
-    fun checksFirstTimeAndAfterInterval() {
-        assertTrue(UpdatePolicy.shouldCheck(1_000L, 0L))
-        assertFalse(UpdatePolicy.shouldCheck(1_000L, 1_000L))
-        assertFalse(UpdatePolicy.shouldCheck(1_000L + 1000L, 1_000L))
-        assertTrue(
+    fun checksFirstTimeAndAfterSixHoursOnSuccess() {
+        assertTrue(UpdatePolicy.shouldCheck(nowMillis = 1_000L, lastSuccessMillis = 0L, lastFailureMillis = 0L))
+        assertFalse(UpdatePolicy.shouldCheck(nowMillis = 1_000L, lastSuccessMillis = 1_000L, lastFailureMillis = 0L))
+        assertFalse(
             UpdatePolicy.shouldCheck(
-                1_000L + AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS,
-                1_000L,
+                nowMillis = 1_000L + fifteenMinutes,
+                lastSuccessMillis = 1_000L,
+                lastFailureMillis = 0L,
             ),
         )
-        assertFalse(UpdatePolicy.shouldCheck(500L, 1_000L))
+        assertFalse(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_000L + sixHours - 1L,
+                lastSuccessMillis = 1_000L,
+                lastFailureMillis = 0L,
+            ),
+        )
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_000L + sixHours,
+                lastSuccessMillis = 1_000L,
+                lastFailureMillis = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun retriesAfterShortIntervalOnFailureWithoutConsumingSixHourThrottle() {
+        assertFalse(UpdatePolicy.shouldCheck(nowMillis = 1_000L, lastSuccessMillis = 0L, lastFailureMillis = 1_000L))
+        assertFalse(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_000L + fifteenMinutes - 1L,
+                lastSuccessMillis = 0L,
+                lastFailureMillis = 1_000L,
+            ),
+        )
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_000L + fifteenMinutes,
+                lastSuccessMillis = 0L,
+                lastFailureMillis = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun retriesAfterDownloadOrInstallFailureEvenImmediatelyAfterCheckSuccess() {
+        val checkSucceededAt = 10_000L
+        val downloadFailedAt = 10_500L
+        assertFalse(
+            UpdatePolicy.shouldCheck(
+                nowMillis = downloadFailedAt + fifteenMinutes - 1L,
+                lastSuccessMillis = checkSucceededAt,
+                lastFailureMillis = downloadFailedAt,
+            ),
+        )
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = downloadFailedAt + fifteenMinutes,
+                lastSuccessMillis = checkSucceededAt,
+                lastFailureMillis = downloadFailedAt,
+            ),
+        )
+        // 同一ミリ秒でチェック成功→ダウンロード失敗が起きた場合も失敗側を優先して15分後に再試行できる
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = checkSucceededAt + fifteenMinutes,
+                lastSuccessMillis = checkSucceededAt,
+                lastFailureMillis = checkSucceededAt,
+            ),
+        )
+    }
+
+    @Test
+    fun usesSixHourThrottleOnceCheckSucceedsAfterPriorFailure() {
+        val oldFailure = 1_000L
+        val newSuccess = 1_000L + fifteenMinutes
+        assertFalse(
+            UpdatePolicy.shouldCheck(
+                nowMillis = newSuccess + fifteenMinutes,
+                lastSuccessMillis = newSuccess,
+                lastFailureMillis = oldFailure,
+            ),
+        )
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = newSuccess + sixHours,
+                lastSuccessMillis = newSuccess,
+                lastFailureMillis = oldFailure,
+            ),
+        )
+    }
+
+    @Test
+    fun doesNotFreezeForeverWhenClockRollsBack() {
+        assertTrue(UpdatePolicy.shouldCheck(nowMillis = 500L, lastSuccessMillis = 1_000L, lastFailureMillis = 0L))
+        assertTrue(UpdatePolicy.shouldCheck(nowMillis = 500L, lastSuccessMillis = 0L, lastFailureMillis = 1_000L))
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_500L,
+                lastSuccessMillis = 1_000L,
+                lastFailureMillis = 2_000L,
+            ),
+        )
+        assertTrue(UpdatePolicy.shouldCheck(nowMillis = 1_000L, lastSuccessMillis = -5L, lastFailureMillis = -1L))
+    }
+
+    @Test
+    fun computesRemainingRetryDelayOnlyDuringActiveFailureThrottle() {
+        assertEquals(
+            fifteenMinutes - 500L,
+            UpdatePolicy.remainingFailureRetryDelayMillis(1_500L, lastSuccessMillis = 0L, lastFailureMillis = 1_000L),
+        )
+        assertNull(
+            UpdatePolicy.remainingFailureRetryDelayMillis(
+                1_000L + fifteenMinutes,
+                lastSuccessMillis = 0L,
+                lastFailureMillis = 1_000L,
+            ),
+        )
+        assertNull(
+            UpdatePolicy.remainingFailureRetryDelayMillis(2_000L, lastSuccessMillis = 1_500L, lastFailureMillis = 1_000L),
+        )
+        assertNull(
+            UpdatePolicy.remainingFailureRetryDelayMillis(500L, lastSuccessMillis = 0L, lastFailureMillis = 1_000L),
+        )
     }
 
     @Test
@@ -183,6 +301,11 @@ class BackendEndpointTest {
         assertNull(BackendEndpoint.normalizeBaseUrl("http://"))
         assertNull(BackendEndpoint.normalizeBaseUrl("http://:8787"))
         assertNull(BackendEndpoint.normalizeBaseUrl("http://example invalid"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://<Tailscale上のホスト>:8787"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://<tailscale-host>:8787"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("https://<host>/api"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://host<test>:8787"))
+        assertNull(BackendEndpoint.normalizeBaseUrl("http://host>test:8787"))
     }
 
     @Test

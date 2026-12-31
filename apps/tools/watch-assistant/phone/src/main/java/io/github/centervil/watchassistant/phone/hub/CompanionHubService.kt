@@ -21,6 +21,7 @@ import io.github.centervil.watchassistant.phone.backend.QueuePollResult
 import io.github.centervil.watchassistant.phone.debug.DebugHooks
 import io.github.centervil.watchassistant.phone.delivery.ReplyDeliveryManager
 import io.github.centervil.watchassistant.phone.logging.EventLogger
+import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -50,6 +51,7 @@ class CompanionHubService : Service() {
         deliveryManager = ReplyDeliveryManager(applicationContext, logger)
         executor = Executors.newSingleThreadScheduledExecutor()
         createOngoingChannel()
+        ProvisioningManager(applicationContext, logger).ensureCode()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

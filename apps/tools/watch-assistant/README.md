@@ -331,6 +331,7 @@ adb shell am broadcast -a io.github.centervil.watchassistant.DEBUG_STOP_REPLY
        -p io.github.centervil.watchassistant \
        --es code <code> --es backend_url http://<tailscale-host>:8787
      ```
+   - 注意: package 指定（`-p`）のない暗黙 broadcast は Android の暗黙 broadcast 制限で配送されない。必ず `-p` 指定か明示 component（`-n io.github.centervil.watchassistant/.phone.provision.ProvisioningReceiver`）で送る。受信時は `provisioning_broadcast_received` と `provisioning_result=...` が logcat に出る。
    - 設定済みの端末では受け付けない。コード・URL はアプリの永続ログには記録しない。
      ロックアウト時はアプリデータのクリア／再インストールで復旧する。
 

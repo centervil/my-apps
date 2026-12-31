@@ -410,14 +410,61 @@ Web 参照可能だったため以下を参照（2026-12-31）:
   - release APK には receiver・クラス・文字列を含めない（variant source set 分離 + DEX 検査）。
 - wear の既存 `DEBUG_UTTERANCE` で「即答」「投げ込み」「到達不可」を確認できる。
 
-### 12.10 テスト方針・Actions 使用量
-- core JUnit（テスト先行）: ChatOutcome 判定、ポーリング間隔/期限、queue 永続化 codec と状態遷移、
-  ack 再試行（読み上げ再実行なし）、outbox 上限/期限/再送可否/重複防止、イヤホン判定と配達計画順序、
-  返答分割、watch タイムアウト短縮、manifest/不変条件。
-- backend: mock_muse_server の unittest（既存 echo テストも維持）。
-- Android: kotlinc + android.jar API34 + 依存 jar で wear/phone の debug/release コンパイル確認。
-- CI: 既存 `Watch Assistant` workflow のみ。新規ワークフロー・定期実行・dispatch は追加しない（追加 0 分/月）。
-  PR 1回の実行時間は従来同等〜やや増（目安 2〜4 分）。月20回でも 40〜80 分/月（無料枠 2,000 分/月の 2〜4%）。
-  端末ポーリングはアプリ内処理であり Actions を消費しない。
-- 未検証: 実機での音声フォーカス/duck 挙動、ロック画面起動、OEM 電池最適化、Buds 長押し実機、
-  Data Layer 往復の実機確認は Muse が検証する。
+## 13. 更新スロットル再設計・WorkManager定期実行・プレースホルダー防止・プロビジョニング配送堅牢化（v0.4.1）
+
+### 13.1 背景と実測課題
+- v0.4.0 実機到達後の実測で以下の課題が判明した:
+  1. バックエンド URL 未設定時に入力欄へプレースホルダー `http://<Tailscale上のホスト>:8787` がそのまま入っており、設定済みと誤認され保存も可能だった。`<...>` を通してしまうため `ProvisioningPolicy.isConfigured` が true になり、プロビジョニングが `rejected_already_configured` でブロックされた。
+  2. プロビジョニング broadcast（action `io.github.centervil.watchassistant.action.PROVISION`）で、明示 component または package 指定がない暗黙 broadcast の場合に受信されない疑い、および receiver 側で action 不一致時に無言 return しログが追えない問題があった。
+  3. 更新チェックで開始時に時刻を先書きしていたため、Doze 中の通信失敗でも 6 時間スロットルを消費し沈黙した。またウォッチは `onNewIntent`（再起動等）でチェックしていなかった。
+
+### 13.2 更新ポリシーの再設計（失敗時15分再試行・成功6時間）
+- core `UpdatePolicy`:
+  - 成功時刻（`lastSuccessMillis`）と失敗時刻（`lastFailureMillis`）を分離。
+  - HTTP 200 かつ資産選択完了（`UP_TO_DATE` / `NO_SIGNED_ASSET` / `UPDATE_AVAILABLE`）のみを成功として扱い、成功時刻を記録（次回は 6 時間後）。
+  - HTTP 非 200・例外・ダウンロード失敗・インストールセッション失敗は失敗時刻を記録し、15 分（`UPDATE_FAILURE_RETRY_INTERVAL_MILLIS`）後に再試行可能。
+  - 設定キー: `last_update_success_ms` / `last_update_failure_ms` を新設し、旧キー `last_update_check_ms` は廃止・引き継がない（更新直後に即時チェック可能）。
+  - 同時実行ガード: `AtomicBoolean` による `checkInProgress` で起動時・定期 Worker・手動ダウンロードが重なっても二重実行しない。
+  - 時刻巻き戻し（`now < lastSuccess` または `now < lastFailure`）時も永久停止せず即時チェックを許可。
+
+### 13.3 WorkManager による端末内定期チェック
+- 依存追加: `androidx.work:work-runtime-ktx:2.9.1`（wear / phone 両方）。
+  - 採用根拠: Doze 中の通信制約（`NetworkType.CONNECTED`）待機、端末再起動後の持続性、OS 互換性（Android 14/15 への適合）。
+  - GitHub Actions への影響: 端末内 WorkManager であり、GitHub Actions の実行分・新規ワークフロー・dispatch は一切発生しない（追加 0 分/月）。
+- スケジュール設計:
+  - 定期: 6 時間周期（`PeriodicWorkRequest`、`ExistingPeriodicWorkPolicy.KEEP`、`NetworkType.CONNECTED` 制約）。
+  - 再試行: Worker 失敗時は `Result.retry()`（Exponential Backoff 15分〜）、またスロットル中かつ失敗再試行残時間がある場合は遅延付き OneTimeWork（`ExistingWorkPolicy.KEEP`）で 15 分級の再試行を担保。
+  - enqueue 契機: phone は `MainActivity.onCreate` および `CompanionBootReceiver`、wear は `MainActivity.onCreate` と `onNewIntent`。冪等な unique work のため何度呼んでも安全。
+- 実行分離:
+  - `UpdateManager.runCheckSynchronous` でチェック本体をバックグラウンドスレッドから直接呼び出し、結果を `UpdateCheckOutcome` で返す。
+  - バックグラウンド実行（`isForeground=false`）時にインストール許可がない場合は設定画面を勝手に開かず、通知に留める（起動時チェックの既存挙動は維持）。
+
+### 13.4 ウォッチ onNewIntent 更新チェック
+- `MainActivity.onNewIntent` で `trigger = "relaunch"` として `updateManager.checkOnLaunch` を実行。同時に `UpdateScheduler.enqueuePeriodic` も呼ぶ。
+
+### 13.5 プレースホルダー URL の完全拒否と UI 改善
+- `BackendEndpoint.normalizeBaseUrl`: `<` または `>` を含む文字列を即座に拒否（null）。
+- `ProvisioningPolicy.isConfigured`: `BackendEndpoint.normalizeBaseUrl(backendUrl) != null` に厳格化。プレースホルダー保存状態でも未設定扱い。
+- phone `MainActivity`:
+  - プレースホルダーは hint にのみ出し、入力欄 text には入れない。
+  - 保存済み URL が正規化不能な場合は空欄とし、状態表示は「未設定：バックエンドURLを入力して保存してください」と明記。
+  - プロビジョニングもプレースホルダー保存状態から受け付け可能（`rejected_already_configured` にならない）。
+
+### 13.6 プロビジョニング broadcast の堅牢化
+- `ProvisioningReceiver`:
+  - 受信時に必ず `provisioning_broadcast_received` ログを出力（`hasAction`, `actionMatched`）。code や URL 等の機密値はログに出さない。
+  - action 不一致時も無言 return せず、`rejected_action_mismatch` としてログに記録。
+  - manifest の intent-filter に `<category android:name="android.intent.category.DEFAULT" />` を追加。`android:exported="true"` は維持。
+- コード生成契機追加:
+  - `CompanionHubService.onCreate` でも `ProvisioningManager.ensureCode()` を呼び、MainActivity を開かなくてもコードが発行される経路を確保。
+- broadcast 送信手順（Muse 検証用）:
+  - 明示 component 配送:
+    `adb shell am broadcast -n io.github.centervil.watchassistant/.phone.provision.ProvisioningReceiver -a io.github.centervil.watchassistant.action.PROVISION --es code <code> --es backend_url http://<host>:8787`
+  - パッケージ指定配送:
+    `adb shell am broadcast -p io.github.centervil.watchassistant -a io.github.centervil.watchassistant.action.PROVISION --es code <code> --es backend_url http://<host>:8787`
+  - 期待ログ: `provisioning_broadcast_received` → `provisioning_result=accepted`（設定後 `statusView` が「設定済み」に変化）。
+
+### 13.7 Actions 使用量見積り
+- 新規ワークフロー・定期実行・dispatch は追加しない。端末内 WorkManager 定期実行のため追加の Actions 実行分は **0 分/月**。
+- CI は既存 PR/push ワークフローのみで、無料枠（2,000分/月）への影響なし。
+

@@ -15,6 +15,7 @@ import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
 import io.github.centervil.watchassistant.phone.update.UpdateManager
+import io.github.centervil.watchassistant.phone.update.UpdateScheduler
 
 class MainActivity : Activity() {
     private lateinit var settings: CompanionSettings
@@ -29,6 +30,7 @@ class MainActivity : Activity() {
         settings = CompanionSettings(this)
         val logger = EventLogger(this)
         updateManager = UpdateManager(applicationContext, logger)
+        UpdateScheduler.enqueuePeriodic(applicationContext, logger)
         ProvisioningManager(applicationContext, logger).ensureCode()
         CompanionHubService.startIfNeeded(applicationContext)
         val root = LinearLayout(this).apply {
@@ -47,11 +49,12 @@ class MainActivity : Activity() {
             text = "バックエンドURL"
             textSize = 16f
         }
+        val configuredUrl = BackendEndpoint.normalizeBaseUrl(settings.backendUrl)
         urlInput = EditText(this).apply {
             hint = "http://<Tailscale上のホスト>:8787"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
-            setText(settings.backendUrl)
+            setText(configuredUrl.orEmpty())
         }
         val urlNote = TextView(this).apply {
             text = "http:// または https:// で始まるURLを入力してください。"
@@ -77,7 +80,11 @@ class MainActivity : Activity() {
         }
         statusView = TextView(this).apply {
             textSize = 14f
-            text = if (settings.isConfigured()) "設定済み" else "未設定"
+            text = if (configuredUrl != null) {
+                "設定済み"
+            } else {
+                "未設定：バックエンドURLを入力して保存してください"
+            }
         }
         updateStatusView = TextView(this).apply {
             textSize = 14f
@@ -123,11 +130,11 @@ class MainActivity : Activity() {
     private fun save() {
         val normalized = BackendEndpoint.normalizeBaseUrl(urlInput.text?.toString().orEmpty())
         if (normalized == null) {
-            statusView.text = "URLは http:// または https:// で始まる形式で入力してください"
+            statusView.text = "URLは http:// または https:// で始まる有効な形式で入力してください（未設定のまま）"
             return
         }
         settings.save(normalized, tokenInput.text?.toString()?.trim().orEmpty())
         urlInput.setText(normalized)
-        statusView.text = "保存しました"
+        statusView.text = "設定済み（保存しました）"
     }
 }

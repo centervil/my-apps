@@ -48,3 +48,13 @@
 - [x] 39. wear 応答の dispatched 処理、タイムアウト7秒化、queue返答受信（振動+表示）
 - [x] 40. debug 専用モックサーバー・注入 receiver・release 分離、backend テスト
 - [x] 41. README / docs / 日本語開発ログ更新、core/backend テスト・コンパイル・DEX検査、PR 作成
+
+## 追加: 更新スロットル／定期チェック／プレースホルダー／プロビジョニング配送（v0.4.1）
+- [x] 42. core `UpdatePolicy` 再設計（成功6時間／失敗15分再試行、キー分離、時刻異常・同時実行ガード）とテスト
+- [x] 43. WorkManager 定期チェック（phone/wear、CONNECTED制約、retry/backoff、冪等enqueue）と依存追加理由の design 記載
+- [x] 44. ウォッチ `onNewIntent` での更新チェック＋定期 enqueue
+- [x] 45. プレースホルダーURL拒否・未設定表示・プレースホルダー保存状態からのプロビジョニング受け付けとテスト
+- [x] 46. プロビジョニング broadcast 受信ログ・category DEFAULT・サービス開始時 ensureCode・マニフェストテスト
+- [x] 47. core テスト、phone/wear debug/release コンパイル確認（手動 kotlinc）、design/tasks 更新
+- [ ] 48. CI 成功確認と PR マージ・タグ・署名・配布（Muse / 親）
+- [ ] 49. 実機で自動更新到達とプロビジョニング配送（explicit または -p 指定）を確認（Muse / 親）

@@ -51,6 +51,7 @@ import io.github.centervil.watchassistant.wear.ui.ArcView
 import io.github.centervil.watchassistant.wear.ui.PillButton
 import io.github.centervil.watchassistant.wear.ui.TimerRingView
 import io.github.centervil.watchassistant.wear.update.UpdateManager
+import io.github.centervil.watchassistant.wear.update.UpdateScheduler
 import io.github.centervil.watchassistant.wear.util.Haptics
 import io.github.centervil.watchassistant.wear.util.RoundInsetLinearLayout
 import java.text.SimpleDateFormat
@@ -132,6 +133,7 @@ class MainActivity : Activity() {
         transport = WearDataLayerTransport(applicationContext)
         timerLauncher = TimerLauncher(applicationContext, logger)
         updateManager = UpdateManager(applicationContext, logger)
+        UpdateScheduler.enqueuePeriodic(applicationContext, logger)
         buildUi()
         logger.log(AssistantEvents.APP_START, meta = mapOf("source" to source))
         updateManager.checkOnLaunch(
@@ -162,6 +164,12 @@ class MainActivity : Activity() {
         logger.log(
             AssistantEvents.APP_START,
             meta = mapOf("source" to source, "relaunch" to "true"),
+        )
+        UpdateScheduler.enqueuePeriodic(applicationContext, logger)
+        updateManager.checkOnLaunch(
+            trigger = "relaunch",
+            onUpdateAvailable = {},
+            onStatus = {},
         )
         val debugUiApplied = DebugUtterance.applyUiDirective(intent, logger) { state, text, seconds ->
             applyDebugUi(state, text, seconds)
