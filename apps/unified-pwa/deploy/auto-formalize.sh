@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 APP_PATH="apps/unified-pwa"
 STATE_DIR="${AUTO_FORMALIZE_STATE_DIR:-$HOME/.local/state/unified-pwa-auto}"
-DAILY_CAP="${AUTO_FORMALIZE_DAILY_CAP:-6}"
+DAILY_CAP="${AUTO_FORMALIZE_DAILY_CAP:-4}"
 SERVICE_NAME="${SERVICE_NAME:-unified-pwa.service}"
 mkdir -p "$STATE_DIR"
 
@@ -181,7 +181,10 @@ if [[ "$remote_main" == "$base_sha" ]]; then
   subject="$subject [skip ci]"
 fi
 
-if ! gh pr merge "$pr_url" --squash --delete-branch --subject "$subject" >/dev/null 2>&1; then
+# No --delete-branch: the branch is checked out in this working tree, so
+# gh fails the local delete and exits non-zero even though the merge
+# succeeded (measured 2026-12-31, PR #319). Delete branches below.
+if ! gh pr merge "$pr_url" --squash --subject "$subject" >/dev/null 2>&1; then
   printf '%s' "$diff_hash" > "$STATE_DIR/failed-hash"
   restore_live
   record merge_failed "$pr_url"
@@ -191,6 +194,8 @@ fi
 
 git switch --quiet main
 git pull --quiet --ff-only origin main || { record error "マージ後のpull失敗"; exit 0; }
+git push --quiet origin --delete "$branch" >/dev/null 2>&1 || true
+git branch -D "$branch" >/dev/null 2>&1 || true
 rm -f "$STATE_DIR/seen-hash" "$STATE_DIR/failed-hash"
 if ! bash "$SCRIPT_DIR/build-frontend.sh" --fast >/dev/null 2>&1; then
   bash "$SCRIPT_DIR/build-frontend.sh" >/dev/null 2>&1 || log "ビルド失敗。旧public/のまま再起動します"
