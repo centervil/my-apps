@@ -28,8 +28,8 @@ SLOT_SIZE = 56
 MAX_SLOTS = 50
 STORAGE_ID_EXTERNAL = 254403752  # 外付けHDD
 STORAGE_ID_INTERNAL = 0          # 本体HDD
-RECORDING_OPTION_3X = 0x11       # 3倍 (実証済み)
-RECORDING_OPTION_DR = 0x10       # DR (見込み・実機未検証)
+RECORDING_OPTION_3X = 0x00110000       # 3倍 (実証済み)
+RECORDING_OPTION_DR = 0x00100000       # DR (見込み・実機未検証)
 
 
 class TorneReservationState:
