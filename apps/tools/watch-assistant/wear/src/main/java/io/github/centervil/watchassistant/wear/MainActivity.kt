@@ -31,6 +31,7 @@ import io.github.centervil.watchassistant.core.ActionIntentParser
 import io.github.centervil.watchassistant.core.ArcMode
 import io.github.centervil.watchassistant.core.AssistantEvents
 import io.github.centervil.watchassistant.core.AssistantProtocol
+import io.github.centervil.watchassistant.core.AssistantRequest
 import io.github.centervil.watchassistant.core.AssistantUiState
 import io.github.centervil.watchassistant.core.CommandRouter
 import io.github.centervil.watchassistant.core.ErrorCodes
@@ -1454,7 +1455,7 @@ class MainActivity : Activity() {
                             logger.log(
                                 AssistantEvents.ACTION_INTENT_REJECTED,
                                 latencyMs = roundTripMs,
-                                meta = mapOf(
+                                meta = mapOf<String, String>(
                                     "requestId" to id,
                                     "input" to inputSource,
                                     "actionType" to response.actionType,
