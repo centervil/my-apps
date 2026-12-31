@@ -11,6 +11,7 @@ existing data sources without becoming a source of truth itself:
 - POST /api/manga/read-marks (record read episodes from app read-mark scan)
 - POST /api/manga/read-position (user-declared latest read episode; authoritative)
 - POST /api/manga/favorites (register favorite series list from scan)
+- POST /api/manga/favorites/add|remove (manage favorites on the home; any site)
 - POST /api/chat
 - POST /api/activity       (operation log ingest, batched)
 - GET  /api/activity       (recent operation log)
@@ -83,6 +84,7 @@ EDIT_MARKER = "[[EDIT]]"
 # Sidebar declaration of the latest read episode (2026-12-31 user rule):
 # the home-side latest read is the truth; scans only complement it.
 READ_MARKER = "[[READ]]"
+FAV_MARKER = "[[FAV]]"
 
 # Shown to the user when a question is dispatched to Muse. Fixed
 # server-side wording: letting the fast model write this line produced
@@ -171,7 +173,11 @@ SOURCE_PREFIXES = {
         "{\"series\": \"作品名\", \"episode\": \"第30話\"}"
         " だけを書く。作品名は【表示データ】の既読位置一覧の表記に合わせ、"
         "話数は本人の申告どおりにする。記録はサーバーが行い、確認文もサーバーが出す。"
-        "既読位置が未特定の作品を聞かれたら一覧から答え、申告を促してよい。\n"
+        "既読位置が未特定の作品を聞かれたら一覧から答え、申告を促してよい。"
+        "（7）お気に入りの追加・削除を頼まれたら、1行目に " + FAV_MARKER
+        + " とだけ書き、2行目にJSON "
+        "{\"action\": \"add\", \"series\": \"作品名\", \"site\": \"サイト名\"}"
+        "（削除は action=remove、site不要）だけを書く。マガポケ以外のサイトも同じ形。\n"
         "【Museへ回す】次の場合だけ、1行目に " + DISPATCH_MARKER
         + " とだけ書き、2行目以降にMuseへの引き継ぎメモを短く書く"
         "（本人には表示されない。表示文はサーバーが固定文を出す）。"
@@ -737,14 +743,38 @@ def load_read_state(path: Path) -> dict[str, Any]:
         return {"series": {}, "favorites": [], "updated_at": None}
     if not isinstance(raw, dict) or not isinstance(raw.get("series"), dict):
         return {"series": {}, "favorites": [], "updated_at": None}
-    favorites = raw.get("favorites")
     return {
         "series": raw["series"],
-        "favorites": [f for f in favorites if isinstance(f, str) and f.strip()]
-        if isinstance(favorites, list)
-        else [],
+        "favorites": _normalize_favorites(raw.get("favorites")),
         "updated_at": raw.get("updated_at"),
     }
+
+
+def _normalize_favorites(raw: Any) -> list[dict[str, str]]:
+    """Favorites are series entities: {series, site}. Legacy plain names
+    were all Magapoke. Multi-site from 2026-12-31: same shape any site."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            name, site = item.strip(), "マガポケ"
+        elif isinstance(item, dict) and isinstance(item.get("series"), str) \
+                and item["series"].strip():
+            name = item["series"].strip()
+            site = item.get("site").strip() if isinstance(item.get("site"), str) else ""
+        else:
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append({"series": name, "site": site})
+    return out
+
+
+def _favorite_names(state: dict[str, Any]) -> list[str]:
+    return [f["series"] for f in state.get("favorites") or []]
 
 
 _KANJI_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -983,8 +1013,8 @@ def declare_read_position(
         if not isinstance(entry.get("episodes"), dict):
             entry["episodes"] = {}
         _set_position(entry, episode, "declared", now)
-        if series not in state["favorites"]:
-            state["favorites"].append(series)
+        if series not in _favorite_names(state):
+            state["favorites"].append({"series": series, "site": ""})
         state["updated_at"] = now
         _save_read_state(config, state)
         log_line = json.dumps(
@@ -1025,28 +1055,85 @@ def register_favorites(
 ) -> dict[str, Any]:
     """Register the favorite series list (from the scan) so the shelf can
     show every favorite's latest-read position, including series whose
-    position could not be identified yet."""
+    position could not be identified yet. Entries are names or
+    {series, site} objects; existing entries keep their site unless a
+    site is given."""
     raw = payload.get("series")
     if not isinstance(raw, list) or not raw:
         raise BadRequestError(400, "series must be a non-empty list")
-    names = [n.strip() for n in raw if isinstance(n, str) and n.strip()]
-    if not names:
+    incoming = _normalize_favorites(raw)
+    if not incoming:
         raise BadRequestError(400, "series must contain names")
     now = iso_now()
     with lock:
         state = _load_read_state_strict(config)
-        for name in names:
-            if name not in state["favorites"]:
-                state["favorites"].append(name)
+        by_name = {f["series"]: f for f in state["favorites"]}
+        for fav in incoming:
+            if fav["series"] in by_name:
+                if fav["site"]:
+                    by_name[fav["series"]]["site"] = fav["site"]
+            else:
+                state["favorites"].append(fav)
+                by_name[fav["series"]] = fav
         state["updated_at"] = now
         _save_read_state(config, state)
     return {"ok": True, "favorites": state["favorites"], "updated_at": now}
 
 
+def add_favorite(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Add one favorite series on the home (any site). Read history is
+    kept per series, so re-adding restores its position."""
+    series = payload.get("series")
+    if not isinstance(series, str) or not series.strip():
+        raise BadRequestError(400, "series is required")
+    site = payload.get("site")
+    site = site.strip() if isinstance(site, str) else ""
+    series = series.strip()
+    now = iso_now()
+    with lock:
+        state = _load_read_state_strict(config)
+        for fav in state["favorites"]:
+            if fav["series"] == series:
+                if site:
+                    fav["site"] = site
+                break
+        else:
+            state["favorites"].append({"series": series, "site": site})
+        state["updated_at"] = now
+        _save_read_state(config, state)
+    return {"ok": True, "series": series, "site": site, "updated_at": now}
+
+
+def remove_favorite(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Remove one favorite from the shelf list. Read history stays, so
+    re-adding the series brings its position back."""
+    series = payload.get("series")
+    if not isinstance(series, str) or not series.strip():
+        raise BadRequestError(400, "series is required")
+    series = series.strip()
+    now = iso_now()
+    with lock:
+        state = _load_read_state_strict(config)
+        before = len(state["favorites"])
+        state["favorites"] = [
+            f for f in state["favorites"] if f["series"] != series
+        ]
+        state["updated_at"] = now
+        _save_read_state(config, state)
+    return {"ok": True, "series": series,
+            "removed": len(state["favorites"]) < before, "updated_at": now}
+
+
 def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
     """All favorites with their latest-read position; unknown ones listed
     separately so the user knows what to declare."""
-    names = list(read_state.get("favorites") or [])
+    fav_entries = _normalize_favorites(read_state.get("favorites"))
+    names = [f["series"] for f in fav_entries]
+    sites = {f["series"]: f["site"] for f in fav_entries}
     for name in read_state["series"]:
         if name not in names:
             names.append(name)
@@ -1058,6 +1145,7 @@ def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
         pos = _series_position(entry)
         favorites.append({
             "series": name,
+            "site": sites.get(name, ""),
             "position_episode": pos.get("episode") if pos else None,
             "position_source": pos.get("source") if pos else None,
             "position_updated_at": pos.get("updated_at") if pos else None,
@@ -2283,6 +2371,33 @@ def handle_chat(
         return result
     elapsed_ms = int((time.monotonic() - started) * 1000)
     stripped = reply.lstrip()
+    if source == "unified-pwa" and stripped.startswith(FAV_MARKER):
+        body = stripped[len(FAV_MARKER):].strip()
+        try:
+            req = json.loads(body)
+            if req.get("action") == "remove":
+                result = remove_favorite(
+                    config, lock, {"series": req.get("series")})
+                confirm = f"お気に入りから外しました：{result['series']}"
+            else:
+                result = add_favorite(
+                    config, lock,
+                    {"series": req.get("series"), "site": req.get("site")})
+                confirm = f"お気に入りに追加しました：{result['series']}"
+                if result.get("site"):
+                    confirm += f"（{result['site']}）"
+        except Exception:  # noqa: BLE001 - ask again instead of dispatching
+            confirm = "うまく記録できませんでした。作品名をもう一度教えてください。"
+            result = {"ok": False}
+        _append_chat_log(config, lock, "assistant", confirm,
+                         extra={"source": source})
+        record_agent_event(
+            config, lock, "self_answer",
+            source=source, user_text=text, reply=confirm,
+            detail={"elapsed_ms": elapsed_ms, "favorite_change": result},
+        )
+        _log_chat_event(source, "self_answer", elapsed_ms, text_len=len(text))
+        return {"reply": confirm, "dispatched": False}
     if source == "unified-pwa" and stripped.startswith(READ_MARKER):
         # User declared the latest read episode; record it as the truth
         # for that series without dispatching to Muse.
@@ -2918,6 +3033,16 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/manga/favorites":
                 payload = self._read_json_body()
                 result = register_favorites(
+                    self.unified_server.config,
+                    self.unified_server.checks_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path in ("/api/manga/favorites/add", "/api/manga/favorites/remove"):
+                payload = self._read_json_body()
+                handler = (add_favorite if path.endswith("/add")
+                           else remove_favorite)
+                result = handler(
                     self.unified_server.config,
                     self.unified_server.checks_lock,
                     payload,
