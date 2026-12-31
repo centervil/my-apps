@@ -468,3 +468,42 @@ Web 参照可能だったため以下を参照（2026-12-31）:
 - 新規ワークフロー・定期実行・dispatch は追加しない。端末内 WorkManager 定期実行のため追加の Actions 実行分は **0 分/月**。
 - CI は既存 PR/push ワークフローのみで、無料枠（2,000分/月）への影響なし。
 
+## 14. ASSIST 再長押し不発修正（セッション再利用対応、v0.4.2）
+
+### 14.1 実機実測背景と訂正記録
+- ウォッチ v0.4.1 (401) 実機検証（2026-12-31 17:56）で、1回目のホームボタン長押しは `app_start(source=assist)` から聞き取りまで正常起動し Back で終了したが、2回目以降の長押しでは `WearAssistManager` が `launchVoiceInteractionService: launched` を出す一方で `app_start` が一切出ず、`dumpsys voiceinteraction` に `Active session` が `mShown=false` で残存する事象が確認された。
+- 原因:
+  - wear `assist/VoiceServices.kt` の `WatchAssistantSessionService.onNewSession()` でのみ `MainActivity` を起動し、`WatchAssistantSession.onShow()` は `hide()` のみを呼んでいた。
+  - OS が既存 `VoiceInteractionSession` を再利用すると `onNewSession()` は呼ばれず `onShow()` のみが呼ばれるため、2回目以降が起動しなかった。
+  - phone `phone/assist/PhoneAssistServices.kt` も同一構造（`onNewSession()` 起動のみ＋`onShow()` は `hide()` のみ）であり、Buds 長押し等で同様の不発が起きる状態だった。
+- **重要訂正（設定値に関する記録・コード変更なし）**:
+  - ウォッチの `setting_home_key_long_press` は `googlevoiceassistant/googlevoiceassistant` が正常値（「デジタルアシスタント」トークン）。これを自アプリ名に書き換えるとウォッチ設定 UI 上「未割当」となる。本設定値には一切変更を加えない。
+
+### 14.2 設計とライフサイクル修正（wear / phone 共通）
+- core 純粋ロジック `core/AssistSessionPolicy.kt`:
+  - `AssistSessionPolicy.onNewSession()`: `shouldLaunchActivity = false`、`shouldDisableUiOnCreate = true` を返す（`onNewSession` はセッション生成のみで起動しない）。
+  - `AssistSessionPolicy.onShow(showCount, alreadyFinished)`: `showCount` や `alreadyFinished` に関わらず常に `shouldLaunchActivity = true` を返す（「show が来たら毎回起動」）。
+  - `AssistSessionPolicy.cleanupAfterLaunch(outcome, finishSupported)`: `finishSupported=true` なら `AssistSessionCleanup.FINISH`、未対応時は `HIDE` を返す。
+  - `AssistSessionHandler`: `onCreate()` → `onShow(showFlags)` の実行順序（UI 無効化、`assist_session_show` 記録、Activity 起動、`assist_launch` または `assist_launch_failed` 記録、後始末 `finish()`／例外時 `hide()` フォールバック）を統括する。
+- wear `WatchAssistantSessionService` / `WatchAssistantSession`、phone `PhoneAssistantSessionService` / `PhoneAssistantSession`:
+  - `onNewSession()` では Activity を起動せず、`VoiceInteractionSession` の生成のみ行う（二重起動防止）。
+  - `onCreate()` で `setUiEnabled(false)` を呼び、セッション自身のオーバーレイ UI を出さない。
+  - `onShow(args, showFlags)` 内で `AssistSessionHandler.onShow(showFlags)` を呼び、`Intent.ACTION_ASSIST`（`FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_CLEAR_TOP or FLAG_ACTIVITY_SINGLE_TOP`）で `MainActivity`（wear）／`AssistActivity`（phone）を毎回起動する。
+  - Activity 起動後に `VoiceInteractionSession.finish()` を呼び出し、残存セッションを残さない。
+    - `android.jar`（compileSdk 34 / `javap` 確認）および `kotlinc` で `VoiceInteractionSession.finish()` の利用可否を確認済み。実行時に例外が出た場合のみ `hide()` へフォールバックする。
+    - `finish()` 済みセッションへ万一 `onShow()` が再来しても、`AssistSessionPolicy.onShow()` は毎回起動判定となる。
+- phone `AssistActivity.onNewIntent`:
+  - 既存の `AssistActivity`（`singleTop`）が生存している間に再長押しで `onNewIntent` が届いた場合も、保留中の終了タイマー・TTS・音声フォーカス・`SpeechRecognizer` をリセットして `startListening()` を再開するよう補強した。
+
+### 14.3 構造化ログ（EventLogger）
+- wear / phone とも既存の `EventLogger` により以下を常時記録（機微情報は記録しない）:
+  - `assist_session_show`: `target` (`wear`|`phone`), `showFlags`, `hasArgs`, `showCount`
+  - `assist_launch`: `target`, `action` (`android.intent.action.ASSIST`), `showCount`
+  - `assist_launch_failed`: `target`, `reason`（例外クラス名等）, `showCount`
+- wear `MainActivity` の既存 `app_start`（`source=assist`）ログは維持する。
+
+### 14.4 バージョン・テスト・Actions 見積り
+- バージョンは既存タグ駆動（`WA_VERSION_NAME` / `WA_VERSION_CODE`、v0.4.2 は `402`）を維持し、コード内ハードコードは行わない。wear / phone 同一版・同一署名前提を維持。
+- core テスト `AssistSessionPolicyTest` / `AssistSessionInvariantTest` を先行追加し、繰り返し `onShow` で毎回起動すること、`onNewSession` で起動しないこと、`onCreate` で `setUiEnabled(false)` すること、`finish()` と失敗時 `hide()` フォールバック、`EventLogger` イベント記録を検証・固定。
+- Actions 使用量見積り: 新規ワークフロー・定期実行・dispatch は追加しない（追加 0 分/月）。
+

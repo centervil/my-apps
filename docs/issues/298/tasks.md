@@ -58,3 +58,10 @@
 - [x] 47. core テスト、phone/wear debug/release コンパイル確認（手動 kotlinc）、design/tasks 更新
 - [ ] 48. CI 成功確認と PR マージ・タグ・署名・配布（Muse / 親）
 - [ ] 49. 実機で自動更新到達とプロビジョニング配送（explicit または -p 指定）を確認（Muse / 親）
+
+## 追加: ASSIST 再長押し不発修正（v0.4.2）
+- [x] 50. core `AssistSessionPolicy` のテスト（`AssistSessionPolicyTest` / `AssistSessionInvariantTest`）を先行作成し red 確認
+- [x] 51. core `AssistSessionPolicy.kt` と `AssistantEvents`（`assist_session_show` / `assist_launch` / `assist_launch_failed`）を実装
+- [x] 52. wear `VoiceServices.kt` と phone `PhoneAssistServices.kt` / `AssistActivity.kt` を `onShow()` 起動・`setUiEnabled(false)`・`finish()`・構造化ログ対応へ修正
+- [x] 53. `docs/issues/298/`（`setting_home_key_long_press` 訂正記録含む）と日本語開発ログを更新、core/backend テスト・`kotlinc` コンパイル確認
+- [ ] 54. CI 合格確認・マージ・タグ `watch-assistant-v0.4.2`・署名・配布・実機2周検証（Muse / 親）

@@ -104,6 +104,35 @@ class AssistActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        resetSessionForRelaunch()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            statusView.text = "マイク権限が必要です"
+            resultView.text = "音声アシスタントを使うために許可してください"
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
+        } else {
+            startListening()
+        }
+    }
+
+    private fun resetSessionForRelaunch() {
+        finishRunnable?.let { mainHandler.removeCallbacks(it) }
+        finishRunnable = null
+        ttsWatchdog?.let { mainHandler.removeCallbacks(it) }
+        ttsWatchdog = null
+        ttsSpeaking = false
+        try {
+            tts?.stop()
+        } catch (_: Throwable) {
+        }
+        releaseFocusIfHeld()
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Throwable) {
+        }
+        speechRecognizer = null
+        listening = false
+        busy = false
+        replied = false
     }
 
     override fun onRequestPermissionsResult(
