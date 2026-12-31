@@ -25,6 +25,7 @@ class TorneReservationTest(unittest.TestCase):
                 "serialNumber": 999,
                 "eventId": 501,
                 "serviceId": 12,
+                "absoluteChannel": 100,
                 "storageId": server.STORAGE_ID_EXTERNAL,
                 "mode": "3倍",
                 "startTime": 1700000000,
@@ -34,8 +35,9 @@ class TorneReservationTest(unittest.TestCase):
                 "serialNumber": 888,
                 "eventId": 502,
                 "serviceId": 12,
+                "absoluteChannel": 101,
                 "storageId": server.STORAGE_ID_EXTERNAL,
-                "mode": "DR",  # 未検証・見込み
+                "mode": "DR",  # 見込み・実機未検証
                 "startTime": 1700004000,
                 "endTime": 1700007600,
             }
@@ -45,25 +47,24 @@ class TorneReservationTest(unittest.TestCase):
         binary_data = server.generate_reservation_binary(reservations, reg_path)
         self.assertTrue(reg_path.exists())
 
-        # Check total file size: header (56 bytes) + 50 slots * 56 bytes = 2828 bytes
-        expected_size = server.SLOT_SIZE + server.MAX_SLOTS * server.SLOT_SIZE
+        # Check total file size: header (8 bytes) + 50 slots * 56 bytes = 2808 bytes
+        expected_size = 8 + server.MAX_SLOTS * server.SLOT_SIZE
         self.assertEqual(len(binary_data), expected_size)
 
-        # Direct offset verification of raw bytes for RecordingOption (4-byte field at offset 16 within slot)
-        # Slot 0 starts at offset 56. RecordingOption 4-byte field is at offset 56 + 16 = 72.
-        rec_opt_slot0 = binary_data[56 + 16 : 56 + 20]
-        byte1, byte2 = rec_opt_slot0[0], rec_opt_slot0[1]
-        self.assertEqual(byte1, 0x00)
-        self.assertEqual(byte2, server.RECORDING_OPTION_3X)
+        # Check header: version (00 00 00 01) + count (2 reservations -> 02 00 00 00)
+        self.assertEqual(binary_data[0:4], b"\x00\x00\x00\x01")
+        self.assertEqual(binary_data[4:8], b"\x02\x00\x00\x00")
 
-        # Slot 1 starts at offset 56 + 56 = 112. RecordingOption at 112 + 16 = 128.
-        rec_opt_slot1 = binary_data[112 + 16 : 112 + 20]
-        byte1_s1, byte2_s1 = rec_opt_slot1[0], rec_opt_slot1[1]
-        self.assertEqual(byte1_s1, 0x00)
-        self.assertEqual(byte2_s1, server.RECORDING_OPTION_DR)
+        # Slot 0 starts at offset 8. RecordingOption 4-byte field is at offset 8 + 20 = 28.
+        rec_opt_slot0 = binary_data[8 + 20 : 8 + 24]
+        self.assertEqual(rec_opt_slot0, b"\x00\x11\x00\x00")
+
+        # Slot 1 starts at offset 8 + 56 = 64. RecordingOption at 64 + 20 = 84.
+        rec_opt_slot1 = binary_data[64 + 20 : 64 + 24]
+        self.assertEqual(rec_opt_slot1, b"\x00\x10\x00\x00")
 
         # Slot 2 (empty slot 2) should be zero-filled
-        slot2_data = binary_data[56 + 2 * server.SLOT_SIZE : 56 + 3 * server.SLOT_SIZE]
+        slot2_data = binary_data[8 + 2 * server.SLOT_SIZE : 8 + 3 * server.SLOT_SIZE]
         self.assertEqual(slot2_data, b"\x00" * server.SLOT_SIZE)
 
         parsed = server.parse_reservation_binary(binary_data)
@@ -71,12 +72,10 @@ class TorneReservationTest(unittest.TestCase):
         self.assertEqual(parsed[0]["eventId"], 501)
         self.assertEqual(parsed[0]["storageId"], server.STORAGE_ID_EXTERNAL)
         self.assertEqual(parsed[0]["mode"], "3倍")
-        self.assertEqual(parsed[0]["recordingOptionByte1"], 0x00)
-        self.assertEqual(parsed[0]["recordingOptionByte2"], server.RECORDING_OPTION_3X)
+        self.assertEqual(parsed[0]["recordingOption"], 0x00110000)
         self.assertEqual(parsed[1]["eventId"], 502)
         self.assertEqual(parsed[1]["mode"], "DR")
-        self.assertEqual(parsed[1]["recordingOptionByte1"], 0x00)
-        self.assertEqual(parsed[1]["recordingOptionByte2"], server.RECORDING_OPTION_DR)
+        self.assertEqual(parsed[1]["recordingOption"], 0x00100000)
 
     def test_state_machine_and_workflow(self) -> None:
         # Initial state

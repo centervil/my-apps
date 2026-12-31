@@ -15,15 +15,21 @@
 - 環境変数 `GOOGLE_WHITELIST` または `FIRETV_TOKENS` からホワイトリスト・トークンを読み込む。
 - 環境変数が未設定の場合は誰も通らない（401 Unauthorized）。テスト環境では `MOCK_AUTH_BYPASS=1` が明示されたときのみ認証を素通りさせる。
 
-## 4. 予約データバイナリ仕様 (`pvr_reserve_list.reg`) （※仮置き・実機未検証）
-- ヘッダ: 予約件数（2バイト小端エンディアン）＋パディング（56バイトヘッダ）。
-- スロット (50スロット固定、各56バイト。空きスロットはゼロ埋め):
-  - SerialNumber
-  - EventId
-  - ServiceId
-  - StorageId (`254403752` = 外付けHDD, `0` = 本体HDD)
-  - RecordingOption (4バイトフィールド：1バイト目は `0x00`、第2バイト目は `0x11` = 3倍［実証済み］／`0x10` = DR［仮置き・実機未検証］)
-  - 開始時刻 / 終了時刻 (Unix time)
+## 4. 予約データバイナリ仕様 (`pvr_reserve_list.reg`)
+- 全体: ヘッダ8バイト + 50スロット×56バイト = 2808バイト固定。空きスロットはゼロ埋め
+- ヘッダ: 第1ワードはバージョン（バイト列 00 00 00 01）、第2ワードは件数をリトルエンディアンで書く
+- スロット（各フィールドはビッグエンディアン）:
+  - offset 0: SerialNumber u32
+  - offset 4: SerialNumber u32（同じ値をもう一度）
+  - offset 8: EventId u16
+  - offset 10: ServiceId u16
+  - offset 12: AbsoluteChannel u32
+  - offset 16: StorageId u32（0=本体HDD、254403752=外付けHDD）
+  - offset 20: RecordingOption u32（3倍: 0x00110000 ［実証済み］、DR: 0x00100000 ［見込み・実機未検証］）
+  - offset 24: 開始時刻 u64（JSTの壁時計をUTCとして扱ったepoch秒）
+  - offset 32: 終了時刻 u64
+  - offset 40: 実開始時刻 u64
+  - offset 48: 実終了時刻 u64
 
 ## 5. テスト戦略
 - 状態遷移（起動 → 番組選択 → 確認 → 受付 → 裏でのタイマーセット成功/失敗 → 電源オフ、無操作タイマーによる自動電源オフ）の網羅的単体テスト。

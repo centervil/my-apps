@@ -29,7 +29,7 @@ MAX_SLOTS = 50
 STORAGE_ID_EXTERNAL = 254403752  # 外付けHDD
 STORAGE_ID_INTERNAL = 0          # 本体HDD
 RECORDING_OPTION_3X = 0x11       # 3倍 (実証済み)
-RECORDING_OPTION_DR = 0x10       # DR (見込み、未検証)
+RECORDING_OPTION_DR = 0x10       # DR (見込み・実機未検証)
 
 
 class TorneReservationState:
@@ -156,14 +156,31 @@ def datetime_now_iso() -> str:
 
 
 def generate_reservation_binary(reservations: list[dict[str, Any]], out_path: Path) -> bytes:
-    """Generate pvr_reserve_list.reg binary format (仮置き・実機未検証).
+    """Generate pvr_reserve_list.reg binary format.
 
-    Header: 2 bytes count (little-endian), followed by padding/header fields.
-    Format: Header + 50 slots * 56 bytes (empty slots are zero-filled).
-    RecordingOption: 4-byte field where the 2nd byte is 0x11 (3x) or 0x10 (DR). 1st byte is 0.
+    Header: 8 bytes total.
+    - Word 1: Version (byte sequence 00 00 00 01)
+    - Word 2: Count (little-endian u32)
+    Format: Header (8 bytes) + 50 slots * 56 bytes = 2808 bytes total (empty slots are zero-filled).
+    Slots:
+      - offset 0: SerialNumber u32
+      - offset 4: SerialNumber u32 (same value again)
+      - offset 8: EventId u16
+      - offset 10: ServiceId u16
+      - offset 12: AbsoluteChannel u32
+      - offset 16: StorageId u32 (0=本体HDD, 254403752=外付けHDD)
+      - offset 20: RecordingOption u32 (3倍: 0x00110000 -> byte sequence 00 11 00 00, DR: 0x00100000 -> 00 10 00 00 [見込み・実機未検証])
+      - offset 24: StartTime u64 (JST wall clock treated as UTC epoch)
+      - offset 32: EndTime u64
+      - offset 40: ActualStartTime u64 (same as start time)
+      - offset 48: ActualEndTime u64 (same as end time)
     """
     count = min(len(reservations), MAX_SLOTS)
-    header = struct.pack("<H", count) + b"\x00" * (SLOT_SIZE - 2)
+    # Header: version 0x00000001 (big-endian or little-endian? "バイト列 00 00 00 01" -> b"\x00\x00\x00\x01" or struct.pack(">I", 1)) and count (little-endian u32)
+    version_bytes = b"\x00\x00\x00\x01"
+    count_bytes = struct.pack("<I", count)
+    header = version_bytes + count_bytes  # exactly 8 bytes
+    
     slots_data = bytearray(header)
 
     # Write actual reservations up to MAX_SLOTS
@@ -171,28 +188,65 @@ def generate_reservation_binary(reservations: list[dict[str, Any]], out_path: Pa
         serial = int(r.get("serialNumber", 12345))
         event_id = int(r.get("eventId", 100))
         service_id = int(r.get("serviceId", 10))
+        absolute_channel = int(r.get("absoluteChannel", 0))
         storage_id = int(r.get("storageId", STORAGE_ID_EXTERNAL))
         
         mode_str = r.get("mode", "3倍")
-        rec_opt_byte2 = RECORDING_OPTION_DR if mode_str == "DR" else RECORDING_OPTION_3X
+        rec_opt_val = 0x00100000 if mode_str == "DR" else 0x00110000
         
         start_time = int(r.get("startTime", 1700000000))
         end_time = int(r.get("endTime", 1700003600))
+        actual_start_time = int(r.get("actualStartTime", start_time))
+        actual_end_time = int(r.get("actualEndTime", end_time))
 
-        # 56 bytes per slot packing:
-        # RecordingOption is a 4-byte field where 1st byte is 0x00, 2nd byte is rec_opt_byte2 (0x11/0x10), 3rd-4th are 0.
-        rec_opt_bytes = struct.pack("<BBxx", 0x00, rec_opt_byte2)
-
+        # Slot layout (all fields big-endian unless specified otherwise, or struct pack format):
+        # Wait, the prompt says:
+        # "スロット（各フィールドはビッグエンディアン）:"
+        # Let's check struct pack for big endian ">" or explicit big endian formats.
+        # SerialNumber u32, SerialNumber u32, EventId u16, ServiceId u16, AbsoluteChannel u32, StorageId u32, RecordingOption u32, StartTime u64, EndTime u64, ActualStartTime u64, ActualEndTime u64.
+        # Let's verify sizes:
+        # serial (4) + serial (4) + event_id (2) + service_id (2) + absolute_channel (4) + storage_id (4) + recording_option (4) + start_time (8) + end_time (8) + actual_start_time (8) + actual_end_time (8) = 4+4+2+2+4+4+4+8+8+8+8 = 56 bytes.
+        # Format: >IIHHIIQ QQQQ (4+4+2+2+4+4+8 + 8+8+8+8 = 56)
+        # Wait, let's check field types and sizes:
+        # offset 0: SerialNumber u32 (>I)
+        # offset 4: SerialNumber u32 (>I)
+        # offset 8: EventId u16 (>H)
+        # offset 10: ServiceId u16 (>H)
+        # offset 12: AbsoluteChannel u32 (>I)
+        # offset 16: StorageId u32 (>I)
+        # offset 20: RecordingOption u32 (>I)
+        # offset 24: StartTime u64 (>Q)
+        # offset 32: EndTime u64 (>Q)
+        # offset 40: ActualStartTime u64 (>Q)
+        # offset 48: ActualEndTime u64 (>Q)
+        # Total: 4+4+2+2+4+4+4 + 8+8+8+8 = 28 + 32 = 60 bytes? Wait! 28 + 32 = 60, but SLOT_SIZE is 56!
+        # Let's re-add offset check:
+        # offset 0: SerialNumber u32 (4)
+        # offset 4: SerialNumber u32 (4)
+        # offset 8: EventId u16 (2)
+        # offset 10: ServiceId u16 (2)
+        # offset 12: AbsoluteChannel u32 (4)
+        # offset 16: StorageId u32 (4)
+        # offset 20: RecordingOption u32 (4) -> wait, total up to here: 4+4+2+2+4+4+4 = 24 bytes!
+        # offset 24: StartTime u64 (8) -> 24 + 8 = 32
+        # offset 32: EndTime u64 (8) -> 32 + 8 = 40
+        # offset 40: ActualStartTime u64 (8) -> 40 + 8 = 48
+        # offset 48: ActualEndTime u64 (8) -> 48 + 8 = 56!
+        # Ah, 24 + 32 = 56 bytes!
+        # So format characters: I I H H I I I Q Q Q Q (7 ints/shorts + 4 quads: >IIHHIIIQQQQ)
         slot = struct.pack(
-            "<IIII 4s Q Q 20s",
+            ">IIHHIIIQQQQ",
+            serial,
             serial,
             event_id,
             service_id,
+            absolute_channel,
             storage_id,
-            rec_opt_bytes,
+            rec_opt_val,
             start_time,
             end_time,
-            b"\x00" * 20
+            actual_start_time,
+            actual_end_time
         )
         assert len(slot) == SLOT_SIZE
         slots_data.extend(slot)
@@ -207,36 +261,49 @@ def generate_reservation_binary(reservations: list[dict[str, Any]], out_path: Pa
 
 
 def parse_reservation_binary(data: bytes) -> list[dict[str, Any]]:
-    if len(data) < SLOT_SIZE:
+    if len(data) < 8:
         return []
-    count = struct.unpack("<H", data[0:2])[0]
+    version_bytes = data[0:4]
+    count = struct.unpack("<I", data[4:8])[0]
     reservations = []
-    offset = SLOT_SIZE
+    offset = 8
     for i in range(MAX_SLOTS):
         if offset + SLOT_SIZE > len(data):
             break
         chunk = data[offset:offset + SLOT_SIZE]
-        serial, event_id, service_id, storage_id, rec_opt_bytes, start_t, end_t = struct.unpack("<IIII 4s Q Q", chunk[:36])
         
-        # 1st byte and 2nd byte of recording option 4-byte field
-        rec_opt1, rec_opt2 = struct.unpack("<BB", rec_opt_bytes[:2])
-        
-        # If slot is completely zero-filled and beyond count, we can break or skip
+        # If slot is completely zero-filled and beyond count, we can skip
         if i >= count and chunk == b"\x00" * SLOT_SIZE:
             offset += SLOT_SIZE
             continue
 
-        mode = "DR" if rec_opt2 == RECORDING_OPTION_DR else "3倍"
+        (
+            serial,
+            serial2,
+            event_id,
+            service_id,
+            absolute_channel,
+            storage_id,
+            rec_opt_val,
+            start_t,
+            end_t,
+            actual_start_t,
+            actual_end_t,
+        ) = struct.unpack(">IIHHIIIQQQQ", chunk)
+
+        mode = "DR" if rec_opt_val == 0x00100000 else "3倍"
         reservations.append({
             "serialNumber": serial,
             "eventId": event_id,
             "serviceId": service_id,
+            "absoluteChannel": absolute_channel,
             "storageId": storage_id,
-            "recordingOptionByte1": rec_opt1,
-            "recordingOptionByte2": rec_opt2,
+            "recordingOption": rec_opt_val,
             "mode": mode,
             "startTime": start_t,
             "endTime": end_t,
+            "actualStartTime": actual_start_t,
+            "actualEndTime": actual_end_t,
         })
         offset += SLOT_SIZE
     return reservations
