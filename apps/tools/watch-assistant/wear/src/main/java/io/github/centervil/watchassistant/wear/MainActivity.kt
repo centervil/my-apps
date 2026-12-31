@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -15,21 +16,28 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import io.github.centervil.watchassistant.core.ArcMode
 import io.github.centervil.watchassistant.core.AssistantEvents
 import io.github.centervil.watchassistant.core.AssistantProtocol
 import io.github.centervil.watchassistant.core.AssistantRequest
+import io.github.centervil.watchassistant.core.AssistantUiState
 import io.github.centervil.watchassistant.core.CommandRouter
 import io.github.centervil.watchassistant.core.ErrorCodes
 import io.github.centervil.watchassistant.core.ListenLatencyMetrics
 import io.github.centervil.watchassistant.core.ReplyTextFormatter
 import io.github.centervil.watchassistant.core.RouteDecision
+import io.github.centervil.watchassistant.core.TimerCountdown
 import io.github.centervil.watchassistant.core.TransportResult
+import io.github.centervil.watchassistant.core.WearUiPolicy
 import io.github.centervil.watchassistant.wear.debug.DebugUtterance
 import io.github.centervil.watchassistant.wear.logging.EventLogger
 import io.github.centervil.watchassistant.wear.logging.WearSettings
@@ -38,10 +46,15 @@ import io.github.centervil.watchassistant.wear.recognition.RecognitionServiceRes
 import io.github.centervil.watchassistant.wear.speech.AssistantSpeaker
 import io.github.centervil.watchassistant.wear.timer.TimerLaunchResult
 import io.github.centervil.watchassistant.wear.timer.TimerLauncher
-import io.github.centervil.watchassistant.wear.update.AvailableUpdate
+import io.github.centervil.watchassistant.wear.ui.ArcView
+import io.github.centervil.watchassistant.wear.ui.PillButton
+import io.github.centervil.watchassistant.wear.ui.TimerRingView
 import io.github.centervil.watchassistant.wear.update.UpdateManager
 import io.github.centervil.watchassistant.wear.util.Haptics
 import io.github.centervil.watchassistant.wear.util.RoundInsetLinearLayout
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : Activity() {
@@ -52,12 +65,23 @@ class MainActivity : Activity() {
     private lateinit var timerLauncher: TimerLauncher
     private lateinit var updateManager: UpdateManager
 
-    private lateinit var statusView: TextView
-    private lateinit var partialView: TextView
-    private lateinit var responseView: TextView
-    private lateinit var retryButton: Button
-    private lateinit var updateButton: Button
-    private lateinit var logsButton: Button
+    private lateinit var arcView: ArcView
+    private lateinit var mainRoot: View
+    private lateinit var timerRoot: View
+    private lateinit var clockView: TextView
+    private lateinit var centerView: TextView
+    private lateinit var hintView: TextView
+    private lateinit var retryButton: PillButton
+    private lateinit var timerRingView: TimerRingView
+    private lateinit var timerCloseButton: PillButton
+    private lateinit var timerRepeatButton: PillButton
+
+    private var currentUiState = AssistantUiState.IDLE
+    private var timerScreenVisible = false
+    private var activityResumed = false
+    private var timerDurationSeconds = 0
+    private var timerTotalSeconds = 0
+    private var timerEndElapsedMillis = 0L
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var recognizerComponent: String? = null
@@ -70,9 +94,31 @@ class MainActivity : Activity() {
     private var activeInputSource = "speech"
     private var pendingRequestId: String? = null
     private var pendingTimeout: Runnable? = null
-    private var pendingUpdate: AvailableUpdate? = null
     private var source = "launcher"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val clockTicker = object : Runnable {
+        override fun run() {
+            clockView.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            val now = System.currentTimeMillis()
+            val delay = (60_000L - (now % 60_000L)).coerceAtLeast(1_000L)
+            mainHandler.postDelayed(this, delay)
+        }
+    }
+
+    private val timerTicker = object : Runnable {
+        override fun run() {
+            if (!timerScreenVisible) return
+            val remaining = TimerCountdown.remainingSeconds(
+                timerEndElapsedMillis,
+                SystemClock.elapsedRealtime(),
+            )
+            timerRingView.update(remaining, timerTotalSeconds)
+            if (remaining > 0 && activityResumed) {
+                mainHandler.postDelayed(this, TIMER_TICK_MILLIS)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,25 +133,16 @@ class MainActivity : Activity() {
         updateManager = UpdateManager(applicationContext, logger)
         buildUi()
         logger.log(AssistantEvents.APP_START, meta = mapOf("source" to source))
-        handleTimerFiredIntent(intent)
         updateManager.checkOnLaunch(
             trigger = "launch",
-            onUpdateAvailable = { update ->
-                if (isFinishing || isDestroyed) return@checkOnLaunch
-                pendingUpdate = update
-                updateButton.text = "更新 v${update.versionName}"
-                updateButton.visibility = View.VISIBLE
-            },
-            onStatus = { message ->
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (pendingUpdate != null) {
-                        updateButton.text = message
-                        updateButton.visibility = View.VISIBLE
-                    }
-                }
-            },
+            onUpdateAvailable = {},
+            onStatus = {},
         )
+        val debugUiApplied = DebugUtterance.applyUiDirective(intent, logger) { state, text, seconds ->
+            applyDebugUi(state, text, seconds)
+        }
+        if (debugUiApplied) return
+        if (handleTimerFiredIntent(intent)) return
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
@@ -124,7 +161,12 @@ class MainActivity : Activity() {
             AssistantEvents.APP_START,
             meta = mapOf("source" to source, "relaunch" to "true"),
         )
-        handleTimerFiredIntent(intent)
+        val debugUiApplied = DebugUtterance.applyUiDirective(intent, logger) { state, text, seconds ->
+            applyDebugUi(state, text, seconds)
+        }
+        if (debugUiApplied) return
+        if (handleTimerFiredIntent(intent)) return
+        hideTimerScreen()
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
@@ -132,23 +174,30 @@ class MainActivity : Activity() {
         ensurePermissionThenStart()
     }
 
-    private fun handleTimerFiredIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra("timer_fired", false) == true) {
-            val seconds = intent.getIntExtra("duration_seconds", 0)
-            statusView.text = "タイマー完了"
-            val msg = "${ReplyTextFormatter.durationText(seconds)}のタイマーが終了しました"
-            responseView.text = msg
-            speaker.speak(msg)
-            Haptics.vibrate(this, 1200L)
-            retryButton.text = "もう一度"
-            retryButton.visibility = View.VISIBLE
-        }
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        arcView.onHostResume()
+        mainHandler.removeCallbacks(clockTicker)
+        mainHandler.post(clockTicker)
+        if (timerScreenVisible) startTimerTicker()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        mainHandler.removeCallbacks(clockTicker)
+        stopTimerTicker()
+        arcView.onHostPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         cancelPendingBackend()
+        stopTimerTicker()
+        mainHandler.removeCallbacks(clockTicker)
         resetRecognizer()
+        arcView.stopAnimation()
         speaker.shutdown()
         updateManager.shutdown()
         mainHandler.removeCallbacksAndMessages(null)
@@ -166,8 +215,9 @@ class MainActivity : Activity() {
                     permissionReadyAt = SystemClock.elapsedRealtime()
                     startListening()
                 } else {
-                    statusView.text = "マイク権限が拒否されました"
-                    responseView.text = "設定でこのアプリのマイク権限を許可してから再試行してください"
+                    setUiState(AssistantUiState.ERROR)
+                    centerView.text = "マイク権限が拒否されました"
+                    hintView.text = "設定で許可してください"
                     retryButton.text = "権限を許可"
                     retryButton.visibility = View.VISIBLE
                     logger.log("permission_denied", meta = mapOf("permission" to "RECORD_AUDIO"))
@@ -188,102 +238,277 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi() {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        arcView = ArcView(this)
+        root.addView(
+            arcView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        mainRoot = buildMainScreen()
+        timerRoot = buildTimerScreen()
+        root.addView(
+            mainRoot,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.addView(
+            timerRoot,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        timerRoot.visibility = View.GONE
+        setContentView(root)
+        setUiState(AssistantUiState.IDLE)
+    }
+
+    private fun buildMainScreen(): View {
         val root = RoundInsetLinearLayout(this, dp(12)).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
+            gravity = Gravity.CENTER_HORIZONTAL
         }
-        statusView = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            text = "準備中…"
-        }
-        partialView = TextView(this).apply {
+        clockView = TextView(this).apply {
             setTextColor(Color.parseColor("#B0BEC5"))
-            textSize = 16f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
         }
-        responseView = TextView(this).apply {
+        val iconView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            alpha = 0.9f
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                topMargin = dp(2)
+            }
+        }
+        centerView = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 18f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(
+                14,
+                24,
+                1,
+                TypedValue.COMPLEX_UNIT_SP,
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
         }
-        val textContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(statusView)
-            addView(partialView)
-            addView(responseView)
+        hintView = TextView(this).apply {
+            setTextColor(Color.parseColor("#90A4AE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        val scroll = ScrollView(this).apply {
-            addView(textContainer)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        retryButton = Button(this).apply {
-            text = "もう一度"
-            textSize = 12f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(4, 8, 4, 8)
+        retryButton = PillButton(this, "もう一度").apply {
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(WearUiPolicy.PRIMARY_BUTTON_HEIGHT_DP),
+            ).apply {
+                topMargin = dp(4)
+            }
             setOnClickListener { onRetryClicked() }
         }
-        updateButton = Button(this).apply {
-            text = "更新"
-            textSize = 12f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(4, 8, 4, 8)
-            visibility = View.GONE
-            setOnClickListener {
-                val update = pendingUpdate ?: return@setOnClickListener
-                updateButton.isEnabled = false
-                updateManager.downloadAndInstall(update, automatic = false) { message ->
-                    runOnUiThread {
-                        updateButton.text = message
-                        updateButton.isEnabled = true
-                    }
-                }
-            }
+        root.addView(clockView)
+        root.addView(iconView)
+        root.addView(centerView)
+        root.addView(hintView)
+        root.addView(retryButton)
+        return root
+    }
+
+    private fun buildTimerScreen(): View {
+        val root = RoundInsetLinearLayout(this, dp(10)).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.BLACK)
         }
-        logsButton = Button(this).apply {
-            text = "ログ"
-            textSize = 12f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(4, 8, 4, 8)
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, LogsActivity::class.java))
-            }
+        timerRingView = TimerRingView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                dp(WearUiPolicy.TIMER_RING_SIZE_DP),
+                dp(WearUiPolicy.TIMER_RING_SIZE_DP),
+            )
+        }
+        timerCloseButton = PillButton(this, "閉じる").apply {
+            setOnClickListener { closeTimerScreen() }
+        }
+        timerRepeatButton = PillButton(this, "もう一度").apply {
+            setOnClickListener { repeatTimer() }
         }
         val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(WearUiPolicy.TIMER_BUTTON_TOP_MARGIN_DP)
+            }
         }
+        val buttonHeight = dp(WearUiPolicy.TIMER_BUTTON_HEIGHT_DP)
         buttonRow.addView(
-            retryButton,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            timerCloseButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, buttonHeight),
         )
         buttonRow.addView(
-            updateButton,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            timerRepeatButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                buttonHeight,
+            ).apply {
+                marginStart = dp(WearUiPolicy.TIMER_BUTTON_GAP_DP)
+            },
         )
-        buttonRow.addView(
-            logsButton,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        root.addView(scroll)
+        root.addView(timerRingView)
         root.addView(buttonRow)
-        setContentView(root)
+        return root
+    }
+
+    private fun setUiState(state: AssistantUiState) {
+        currentUiState = state
+        if (!timerScreenVisible) {
+            arcView.setState(state)
+        }
+    }
+
+    private fun hideTimerScreen() {
+        timerScreenVisible = false
+        stopTimerTicker()
+        timerRoot.visibility = View.GONE
+        mainRoot.visibility = View.VISIBLE
+        arcView.setState(currentUiState)
+    }
+
+    private fun showTimerScreen(durationSeconds: Int, alreadyCompleted: Boolean = false) {
+        timerDurationSeconds = durationSeconds.coerceAtLeast(0)
+        timerTotalSeconds = timerDurationSeconds
+        timerScreenVisible = true
+        mainRoot.visibility = View.GONE
+        timerRoot.visibility = View.VISIBLE
+        arcView.setMode(ArcMode.HIDDEN)
+        val now = SystemClock.elapsedRealtime()
+        timerEndElapsedMillis = if (alreadyCompleted) {
+            now
+        } else {
+            now + timerDurationSeconds * 1000L
+        }
+        val remaining = TimerCountdown.remainingSeconds(timerEndElapsedMillis, SystemClock.elapsedRealtime())
+        timerRingView.update(remaining, timerTotalSeconds)
+        startTimerTicker()
+    }
+
+    private fun startTimerTicker() {
+        mainHandler.removeCallbacks(timerTicker)
+        if (!timerScreenVisible || !activityResumed) return
+        timerTicker.run()
+    }
+
+    private fun stopTimerTicker() {
+        mainHandler.removeCallbacks(timerTicker)
+    }
+
+    private fun closeTimerScreen() {
+        stopTimerTicker()
+        timerScreenVisible = false
+        finish()
+    }
+
+    private fun repeatTimer() {
+        val duration = timerDurationSeconds
+        if (duration <= 0) return
+        val result = timerLauncher.startTimer(duration)
+        val mode = if (result == TimerLaunchResult.SystemTimer) "system" else "fallback"
+        logger.log(
+            AssistantEvents.TIMER_SET,
+            latencyMs = 0L,
+            meta = mapOf(
+                "seconds" to duration.toString(),
+                "mode" to mode,
+                "input" to "timer_repeat",
+            ),
+        )
+        if (result == TimerLaunchResult.FallbackTimer) {
+            requestNotificationPermissionIfNeeded()
+        }
+        Haptics.vibrate(this, 120L)
+        showTimerScreen(duration)
+    }
+
+    private fun applyDebugUi(state: String, text: String, timerSeconds: Int) {
+        listeningActive = false
+        cancelPendingBackend()
+        when (state.lowercase()) {
+            "timer" -> showTimerScreen(if (timerSeconds > 0) timerSeconds else 180)
+            "listening", "partial" -> {
+                hideTimerScreen()
+                retryButton.visibility = View.GONE
+                centerView.text = text
+                hintView.text = "聞き取り中…"
+                setUiState(AssistantUiState.LISTENING)
+            }
+            "processing" -> {
+                hideTimerScreen()
+                retryButton.visibility = View.GONE
+                centerView.text = text
+                hintView.text = "処理中…"
+                setUiState(AssistantUiState.PROCESSING)
+            }
+            "result" -> {
+                hideTimerScreen()
+                centerView.text = text.ifBlank { "3分タイマーを開始" }
+                hintView.text = "完了"
+                retryButton.text = "もう一度"
+                retryButton.visibility = View.VISIBLE
+                setUiState(AssistantUiState.RESULT)
+            }
+            "error" -> {
+                hideTimerScreen()
+                centerView.text = text.ifBlank { "聞き取れませんでした" }
+                hintView.text = "エラー"
+                retryButton.text = "もう一度"
+                retryButton.visibility = View.VISIBLE
+                setUiState(AssistantUiState.ERROR)
+            }
+        }
+    }
+
+    private fun handleTimerFiredIntent(intent: Intent?): Boolean {
+        if (intent?.getBooleanExtra("timer_fired", false) != true) return false
+        val seconds = intent.getIntExtra("duration_seconds", 0)
+        val msg = "${ReplyTextFormatter.durationText(seconds)}のタイマーが終了しました"
+        centerView.text = msg
+        hintView.text = "タイマー完了"
+        retryButton.text = "もう一度"
+        retryButton.visibility = View.VISIBLE
+        setUiState(AssistantUiState.RESULT)
+        speaker.speak(msg)
+        Haptics.vibrate(this, 1200L)
+        showTimerScreen(seconds, alreadyCompleted = true)
+        return true
     }
 
     private fun ensurePermissionThenStart() {
         retryButton.visibility = View.GONE
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             permissionReadyAt = 0L
-            statusView.text = "マイク権限が必要です"
-            responseView.text = "音声認識のためにマイク権限を許可してください"
+            setUiState(AssistantUiState.ERROR)
+            centerView.text = "マイク権限が必要です"
+            hintView.text = "音声認識のために許可してください"
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
             return
         }
@@ -304,8 +529,8 @@ class MainActivity : Activity() {
         listeningActive = false
         cancelPendingBackend()
         retryButton.visibility = View.GONE
-        partialView.text = ""
-        responseView.text = ""
+        centerView.text = ""
+        hintView.text = ""
         beginRouting(text, inputSource, logSpeechResult = false)
     }
 
@@ -334,10 +559,11 @@ class MainActivity : Activity() {
     }
 
     private fun startListening() {
+        hideTimerScreen()
         retryButton.visibility = View.GONE
-        partialView.text = ""
-        responseView.text = ""
-        statusView.text = "聞き取り中…"
+        centerView.text = ""
+        hintView.text = "聞き取り中…"
+        setUiState(AssistantUiState.LISTENING)
         speechEndedAt = null
         recognizedAt = 0L
         activeInputSource = "speech"
@@ -347,8 +573,9 @@ class MainActivity : Activity() {
         val selection = RecognitionServiceResolver.resolve(this)
         val componentName = selection.component?.let { ComponentName.unflattenFromString(it) }
         if (componentName == null) {
-            statusView.text = "音声認識を利用できません"
-            responseView.text = "端末の音声認識サービスが見つかりませんでした"
+            setUiState(AssistantUiState.ERROR)
+            centerView.text = "音声認識を利用できません"
+            hintView.text = "認識サービスが見つかりません"
             retryButton.text = "再試行"
             retryButton.visibility = View.VISIBLE
             logger.log(
@@ -424,8 +651,9 @@ class MainActivity : Activity() {
             AssistantEvents.LISTEN_ERROR,
             meta = mapOf("reason" to reason, "detail" to detail),
         )
-        statusView.text = "聞き取れませんでした"
-        responseView.text = "もう一度話してください"
+        setUiState(AssistantUiState.ERROR)
+        centerView.text = "聞き取れませんでした"
+        hintView.text = "もう一度話してください"
         retryButton.text = "もう一度"
         retryButton.visibility = View.VISIBLE
     }
@@ -444,16 +672,13 @@ class MainActivity : Activity() {
             else -> "ERROR_$error"
         }
         logger.log(AssistantEvents.LISTEN_ERROR, meta = mapOf("code" to name))
-
-        try {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } catch (_: Throwable) {
-        }
+        clearKeepScreenFlag()
 
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             resetRecognizer()
-            statusView.text = "マイク権限がありません"
-            responseView.text = "マイク権限を許可してください"
+            setUiState(AssistantUiState.ERROR)
+            centerView.text = "マイク権限がありません"
+            hintView.text = "マイク権限を許可してください"
             retryButton.text = "権限を許可"
             retryButton.visibility = View.VISIBLE
             return
@@ -461,8 +686,9 @@ class MainActivity : Activity() {
         if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
             resetRecognizer()
         }
-        statusView.text = "聞き取れませんでした"
-        responseView.text = when (error) {
+        setUiState(AssistantUiState.ERROR)
+        hintView.text = "聞き取れませんでした"
+        centerView.text = when (error) {
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "もう一度話してください"
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
@@ -477,7 +703,7 @@ class MainActivity : Activity() {
         override fun onReadyForSpeech(params: Bundle?) {
             if (!listeningActive) return
             val now = SystemClock.elapsedRealtime()
-            statusView.text = "どうぞ話してください"
+            hintView.text = "どうぞ話してください"
             logger.log(
                 AssistantEvents.LISTEN_READY,
                 latencyMs = (now - launchStartedAt).coerceAtLeast(0),
@@ -486,7 +712,7 @@ class MainActivity : Activity() {
 
         override fun onBeginningOfSpeech() {
             if (!listeningActive) return
-            statusView.text = "聞き取り中…"
+            hintView.text = "聞き取り中…"
         }
 
         override fun onRmsChanged(rmsdB: Float) {}
@@ -496,7 +722,7 @@ class MainActivity : Activity() {
         override fun onEndOfSpeech() {
             if (!listeningActive) return
             speechEndedAt = SystemClock.elapsedRealtime()
-            statusView.text = "認識中…"
+            hintView.text = "認識中…"
             logger.log(AssistantEvents.SPEECH_END)
         }
 
@@ -535,8 +761,11 @@ class MainActivity : Activity() {
                 ?.firstOrNull()
                 .orEmpty()
             if (partial.isNotEmpty()) {
-                partialView.text = partial
-                statusView.text = "聞き取り中…"
+                centerView.text = partial
+                hintView.text = "聞き取り中…"
+                if (currentUiState != AssistantUiState.LISTENING) {
+                    setUiState(AssistantUiState.LISTENING)
+                }
             }
         }
 
@@ -546,8 +775,10 @@ class MainActivity : Activity() {
     private fun beginRouting(text: String, inputSource: String, logSpeechResult: Boolean) {
         recognizedAt = SystemClock.elapsedRealtime()
         activeInputSource = inputSource
-        statusView.text = "認識しました"
-        partialView.text = text
+        setUiState(AssistantUiState.PROCESSING)
+        centerView.text = text
+        hintView.text = "処理中…"
+        retryButton.visibility = View.GONE
         if (logSpeechResult) {
             logger.log(
                 AssistantEvents.SPEECH_RESULT,
@@ -578,9 +809,15 @@ class MainActivity : Activity() {
             is RouteDecision.SetTimer -> handleTimer(decision)
             is RouteDecision.SetAlarm -> handleAlarm(decision)
             is RouteDecision.AskBackend -> sendToBackend(decision.text)
-            is RouteDecision.LocalError -> finishWithReply(decision.message)
+            is RouteDecision.LocalError -> finishWithReply(
+                decision.message,
+                statusText = "エラー",
+                state = AssistantUiState.ERROR,
+            )
             RouteDecision.Empty -> {
-                statusView.text = "聞き取れませんでした"
+                setUiState(AssistantUiState.ERROR)
+                centerView.text = "聞き取れませんでした"
+                hintView.text = "もう一度話してください"
                 retryButton.text = "もう一度"
                 retryButton.visibility = View.VISIBLE
             }
@@ -601,7 +838,18 @@ class MainActivity : Activity() {
                         "input" to activeInputSource,
                     ),
                 )
-                finishWithReply(decision.confirmation)
+                setUiState(AssistantUiState.RESULT)
+                centerView.text = decision.confirmation
+                hintView.text = "タイマー開始"
+                retryButton.visibility = View.GONE
+                speaker.speak(decision.confirmation)
+                Haptics.vibrate(this)
+                logger.log(
+                    AssistantEvents.RESPONSE_SPOKEN,
+                    meta = mapOf("input" to activeInputSource),
+                )
+                clearKeepScreenFlag()
+                showTimerScreen(decision.durationSeconds)
             }
             TimerLaunchResult.FallbackTimer -> {
                 logger.log(
@@ -613,14 +861,20 @@ class MainActivity : Activity() {
                         "input" to activeInputSource,
                     ),
                 )
-                statusView.text = "アシスタント内蔵タイマーで開始"
-                responseView.text =
-                    "内蔵タイマー (${ReplyTextFormatter.durationText(decision.durationSeconds)}) を開始しました"
-                speaker.speak(responseView.text.toString())
+                val msg = "内蔵タイマー (${ReplyTextFormatter.durationText(decision.durationSeconds)}) を開始しました"
+                setUiState(AssistantUiState.RESULT)
+                centerView.text = msg
+                hintView.text = "アシスタント内蔵タイマーで開始"
+                retryButton.visibility = View.GONE
+                speaker.speak(msg)
                 Haptics.vibrate(this, 120L)
-                retryButton.text = "もう一度"
-                retryButton.visibility = View.VISIBLE
+                logger.log(
+                    AssistantEvents.RESPONSE_SPOKEN,
+                    meta = mapOf("input" to activeInputSource),
+                )
                 requestNotificationPermissionIfNeeded()
+                clearKeepScreenFlag()
+                showTimerScreen(decision.durationSeconds)
             }
         }
     }
@@ -638,14 +892,22 @@ class MainActivity : Activity() {
                     "input" to activeInputSource,
                 ),
             )
-            finishWithReply(decision.confirmation)
+            finishWithReply(
+                decision.confirmation,
+                statusText = "アラーム設定",
+                state = AssistantUiState.RESULT,
+            )
         } else {
             logger.log(
                 AssistantEvents.ALARM_SET,
                 latencyMs = latency,
                 meta = mapOf("result" to "failed", "input" to activeInputSource),
             )
-            finishWithReply("アラームを設定できませんでした", statusText = "エラー")
+            finishWithReply(
+                "アラームを設定できませんでした",
+                statusText = "エラー",
+                state = AssistantUiState.ERROR,
+            )
         }
     }
 
@@ -653,7 +915,8 @@ class MainActivity : Activity() {
         val id = UUID.randomUUID().toString()
         val inputSource = activeInputSource
         pendingRequestId = id
-        statusView.text = "スマホへ送信中…"
+        setUiState(AssistantUiState.PROCESSING)
+        hintView.text = "送信中…"
         retryButton.visibility = View.GONE
         val sentAt = SystemClock.elapsedRealtime()
         logger.log(
@@ -674,6 +937,7 @@ class MainActivity : Activity() {
                 finishWithReply(
                     message = "タイムアウトしました。スマホまたはバックエンドから応答がありません",
                     statusText = "タイムアウト",
+                    state = AssistantUiState.ERROR,
                 )
             }
         }
@@ -709,8 +973,11 @@ class MainActivity : Activity() {
                                     response.serverTime?.let { put("serverTime", it) }
                                 },
                             )
-                            responseView.text = replyText
-                            finishWithReply(replyText, statusText = "返答を受信")
+                            finishWithReply(
+                                replyText,
+                                statusText = "返答を受信",
+                                state = AssistantUiState.RESULT,
+                            )
                         } else {
                             val code = response.errorCode ?: ErrorCodes.BAD_RESPONSE
                             val message = response.error ?: "バックエンドからエラーが返されました"
@@ -724,7 +991,11 @@ class MainActivity : Activity() {
                                     "error" to message,
                                 ),
                             )
-                            finishWithReply("エラー: $message", statusText = "エラー")
+                            finishWithReply(
+                                "エラー: $message",
+                                statusText = "エラー",
+                                state = AssistantUiState.ERROR,
+                            )
                         }
                     }
                     is TransportResult.Failure -> {
@@ -738,7 +1009,11 @@ class MainActivity : Activity() {
                                 "error" to result.message,
                             ),
                         )
-                        finishWithReply("エラー: ${result.message}", statusText = "エラー")
+                        finishWithReply(
+                            "エラー: ${result.message}",
+                            statusText = "エラー",
+                            state = AssistantUiState.ERROR,
+                        )
                     }
                 }
             }
@@ -755,9 +1030,11 @@ class MainActivity : Activity() {
     private fun finishWithReply(
         message: String,
         statusText: String = "完了",
+        state: AssistantUiState = AssistantUiState.RESULT,
     ) {
-        statusView.text = statusText
-        responseView.text = message
+        setUiState(state)
+        centerView.text = message
+        hintView.text = statusText
         speaker.speak(message)
         Haptics.vibrate(this)
         logger.log(
@@ -766,6 +1043,10 @@ class MainActivity : Activity() {
         )
         retryButton.text = "もう一度"
         retryButton.visibility = View.VISIBLE
+        clearKeepScreenFlag()
+    }
+
+    private fun clearKeepScreenFlag() {
         try {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } catch (_: Throwable) {
@@ -784,5 +1065,6 @@ class MainActivity : Activity() {
             "io.github.centervil.watchassistant.action.START_LISTENING"
         private const val REQUEST_RECORD_AUDIO = 1001
         private const val REQUEST_POST_NOTIFICATIONS = 1002
+        private const val TIMER_TICK_MILLIS = 250L
     }
 }
