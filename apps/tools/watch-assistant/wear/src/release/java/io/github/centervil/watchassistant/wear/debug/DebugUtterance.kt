@@ -9,4 +9,10 @@ internal object DebugUtterance {
         logger: EventLogger,
         onInjected: (text: String, inputSource: String) -> Unit,
     ): Boolean = false
+
+    fun applyUiDirective(
+        intent: Intent?,
+        logger: EventLogger,
+        onDirective: (state: String, text: String, timerSeconds: Int) -> Unit,
+    ): Boolean = false
 }

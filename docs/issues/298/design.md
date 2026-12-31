@@ -147,3 +147,123 @@ UI 操作なしで backend URL を投入する経路を追加する。
 - 資産名に `wear` を含むだけで判定: unsigned/debug を掴む事故が再発するため厳格な正規表現とタグ照合を採用。
 - 証明書照合なし: 不正・別署名 APK をインストール試行し得るため、確定フィンガープリント照合を追加。
 - phone のプロビジョニングを UI 入力のみ: release で無人投入できないため、ワンタイムコード付き broadcast を採用。
+
+## 11. ウォッチUI改善（v0.3.0）
+
+### 11.1 着手時の実測確認（指示との照合）
+- wear `MainActivity` は Views ベース（Compose なし）。retry / update / logs の3つの `Button` が横並びで、
+  細長い四角の常設ボタンだった。`partialView` はあるが小さな TextView で、ログボタン常設・
+  部分結果は最小化されていた。指示どおり。
+- `TimerLauncher` は `AlarmClock.ACTION_SET_TIMER` に `EXTRA_SKIP_UI=true` を渡し、実行後も画面は不変だった。
+- versionCode/Name は `WA_VERSION_CODE` / `WA_VERSION_NAME`（既定 1 / 0.1.0）、タグから
+  `major*10000+minor*100+patch` で算出。次版 v0.3.0 は versionCode 300。指示どおり。
+- 追加実測: `MainActivity` の `timer_fired` 受信後も `ensurePermissionThenStart()` が続けて呼ばれ、
+  完了表示が聞き取り開始で上書きされ得た。UI改善の一環として、`timer_fired` 時は完了画面を表示して
+  聞き取りを開始しないよう修正した。
+
+### 11.2 状態モデルと縁アーク（core 純粋ロジック）
+- core `WearUi.kt`:
+  - `AssistantUiState { IDLE, LISTENING, PROCESSING, RESULT, ERROR }`
+  - `ArcMode { HIDDEN, STATIC_WEAK, LISTENING, PROCESSING }`（`animated` 付き）
+  - `ArcStateMapper.map(state)`:
+    - `LISTENING` -> `ArcMode.LISTENING`（アニメーション）
+    - `PROCESSING` -> `ArcMode.PROCESSING`（アニメーション）
+    - `IDLE` / `RESULT` / `ERROR` -> `ArcMode.STATIC_WEAK`（静止・低不透明度）
+- wear `ui/ArcView`:
+  - 画面端に沿う弧を `Canvas.drawArc` で描画（発光用の太い半透明弧＋主弧の2重描き）。
+  - 聞き取り中: 青系。`ValueAnimator` で弧の角度（80°〜230°）と不透明度を往復させ、下縁で伸縮・明滅。
+  - 処理中: 橙系。固定幅110°の弧を `ValueAnimator` で360°回転。聞き取り中と色・動きとも明確に区別。
+  - 待機/結果/エラー: 静止した弱い弧（α48、アニメーターなし）。
+  - アニメーターは `setMode` のたびに既存を cancel し、`onDetachedFromWindow` / `onWindowVisibilityChanged` /
+    `onVisibilityChanged` / Activity の `onPause` / `onDestroy` で停止する。`onResume` 時のみ再開する。
+  - 状態は `MainActivity.setUiState()` から `ArcView.setState()` 経由で `ArcStateMapper` に連動。
+  - 画面離脱（タイマー画面へ切替）時は `ArcMode.HIDDEN` にしてアニメーションを止める。
+
+### 11.3 最小表示・ボタン・部分結果
+- メイン画面は黒背景＋縁アーク＋RoundInset の縦レイアウト:
+  - 時刻（HH:mm、1分ごと更新・resume 中のみ）
+  - アイコン（既存 `ic_launcher` 22dp）
+  - 中央テキスト（部分結果/認識結果/返答。auto-size 14〜24sp、最大3行）
+  - 補助一文（状態。最大1行）
+  - 文脈ボタン「もう一度」（PillButton、エラー/結果時のみ表示）
+- ログボタンはメインUIから撤去。`EventLogger` は常時記録、`LogsActivity` と `LogUploader` は残す
+  （manifest の `.LogsActivity` も維持）。ログは Data Layer アップロード/ADB 等の既存経路で取得できる。
+- 更新ボタンも常設しない。自動更新（6時間・起動時、`UpdateManager`）が本線であり、インストール許可が
+  無い場合は既存の初回通知＋設定誘導が手動導線の役割を果たすため、専用ボタンは不要と判断した。
+  `UpdateManager.checkOnLaunch` は従来どおり呼び、ログ・自動DL/インストール・通知経路を維持する。
+- 部分結果: 既存 `onPartialResults` で `centerView` に即時反映（中央・大）。確定時は `beginRouting` が
+  確定テキストを中央に置き、結果/エラー表示へ自然に置き換える。
+- ボタン: 新規 `ui/PillButton`（`TextView` 派生）。`GradientDrawable` の `cornerRadius = height/2` で
+  ピル/丸形状、`PillButton` の `onMeasure` で 48dp 以上を保証、`RippleDrawable` で押下フィードバック。
+  メインの「もう一度」は高さ48dp、タイマー画面の「閉じる」「もう一度」は高さ52dp。
+  高さ・サイズは core `WearUiPolicy` の定数（`MIN_TOUCH_TARGET_DP=48` 等）を利用。
+- 丸画面: 両画面とも `RoundInsetLinearLayout` で丸インセット＋system bar/cutout を padding に反映。
+  タイマー画面は 104dp リング＋52dp ボタン行（合計約158dp）で、実測した丸インセット内（約170dp）に収まる。
+
+### 11.4 タイマー結果画面（実行を先、表示は後）
+- タイマー定型（system/fallback とも）は従来どおり先に `timerLauncher.startTimer()` を実行し、
+  その後に TTS/振動/ログと結果画面表示を行う。表示待ちでタイマー開始を遅らせない。
+- 専用画面 `TimerRingView`:
+  - 残り時間リング（背景リング＋進捗弧）＋中央に `M:SS`（1時間以上は `H:MM:SS`）＋下に「残り N秒」/「完了」。
+  - 下部にピル型の丸い「閉じる」「もう一度」ボタン。閉じるは Activity 終了、もう一度は同じ秒数で
+    `timerLauncher.startTimer()` を先に再実行してからカウントダウンを再開する。
+- カウントダウン値は core `TimerCountdown.remainingSeconds(endElapsedMillis, nowElapsedMillis)` で
+  終了時刻（`SystemClock.elapsedRealtime` 基準）から算出する**表示専用**の値。
+  - system タイマーの正本は時計アプリ（`ACTION_SET_TIMER`）、fallback の正本は `AlarmManager`＋
+    `FallbackTimerReceiver`。本アプリの表示は実行・停止・延長を一切行わず、二重管理しない。
+  - 画面のティッカーは表示中かつ resume 中のみ250ms間隔で動き、pause/destroy/画面切替で停止する。
+  - fallback 発火時は既存の `Timer` 完了フロー（通知＋`timer_fired` intent）で完了画面を表示する。
+- 代替案:
+  - 時計アプリの画面へそのまま遷移（`EXTRA_SKIP_UI=false`）: 黒画面の途切れや戻り導線が機種依存になり、
+    実行速度・既存実機検証（SKIP_UIで成立）を崩すため不採用。自前の表示専用カウントダウンを採用。
+  - 自前タイマーへ完全移行: 時計アプリ側と二重管理になり、バックグラウンド精度・既存実績を損なうため不採用。
+
+### 11.5 Wear OS 公式ガイド参照と採用箇所
+Web 参照可能だったため以下を参照（2026-12-31）:
+- Material 3 Expressive for Wear（概要・Embrace round / Motion / Shape）:
+  https://developer.android.com/design/ui/wear/guides/get-started
+- Material 3 Expressive 適用（shape/motion、edge 周りの表現）:
+  https://developer.android.com/design/ui/wear/guides/get-started/apply
+- Wear OS ボタン（タップ領域・ボタン階層・サイズ）:
+  https://developer.android.com/training/wearables/compose/buttons
+- Wear OS アプリ品質ガイドライン（48x48dp タップ領域 WO-V2 等）:
+  https://developer.android.com/develop/quality-guidelines/wear-app-quality.html
+- Wear OS 画面サイズ（最小 192dp を意識、外周マージン、丸画面）:
+  https://developer.android.com/training/wearables/design/screen-shapes
+- Wear OS 向け Material3 の ARC タイポグラフィ/形状:
+  https://developer.android.com/training/wearables/compose/migrate-to-material3
+
+採用した原則と箇所:
+- **Embrace round / 丸画面最適化**: 画面端に沿う弧（`ArcView`）、丸インセット内に収まる中央寄せレイアウト、
+  残り時間リング（`TimerRingView`）。
+- **タッチターゲット 48dp 以上**: `WearUiPolicy.MIN_TOUCH_TARGET_DP=48` と `PillButton` の最小寸法保証。
+- **丸みのあるボタン/ボタン階層**: ピル型 `PillButton`、主操作「もう一度」/副操作「閉じる」を色・配置で分離。
+- **Expressive motion**: 聞き取り中=伸縮・明滅、処理中=回転、状態遷移に連動。画面離脱で停止。
+- **最小限の情報とタイポグラフィ階層**: 時刻（小）・アイコン・中央の大きな一文・補助一文。
+- **小さい画面優先**: 192dp 級でも収まるよう固定要素を抑え、中央テキストは auto-size。
+- 注: 本アプリは既存方針（新規依存なし）のため Compose Material3 コンポーネントは使わず、
+  Views + 標準 `Canvas` / `ValueAnimator` / `GradientDrawable` で原則を踏襲した。
+
+### 11.6 デバッグ状態固定（debug 限定・本番経路に影響なし）
+- `wear/src/debug` の `DebugUtterance.applyUiDirective()` に以下 intent extra を追加:
+  - `io.github.centervil.watchassistant.DEBUG_UI_STATE`
+    (`listening` / `partial` / `processing` / `result` / `error` / `timer`)
+  - `io.github.centervil.watchassistant.DEBUG_UI_TEXT`（部分結果/結果/エラー文言）
+  - `io.github.centervil.watchassistant.DEBUG_UI_TIMER_SECONDS`（`timer` 時の秒数）
+- 状態固定時は音声認識を開始せず、ログに `debug_ui_state` を記録（本文は保存しない）。
+- release variant の `DebugUtterance` は同じシグネチャの no-op で、extra 名・文字列を含まない
+  （core テストで release/main ソースにマーカーが無いことを固定。CI の既存 DEX 検査も維持）。
+
+### 11.7 テスト方針・Actions 使用量
+- 追加 core テスト `WearUiTest.kt`（テスト先行で red 確認後実装）:
+  - `ArcStateMapper`: 聞き取り中/処理中の区別とアニメーション有無、待機/結果/エラーは非アニメーション。
+  - `TimerCountdown`: 残り秒数の切り上げ・0クランプ、時刻フォーマット、進捗クランプ。
+  - `WearUiPolicy`: 48dp タップ領域、弧角度、リングサイズ。
+  - ソース不変条件: メインUIに LogsActivity/ログボタン/更新ボタン/フレームワーク Button が無いこと、
+    PillButton の角丸・48dp保証・Ripple、ArcView の停止処理、LogsActivity/LogUploader/EventLogger 維持、
+    manifest の nosensor 維持、release/main に debug マーカーが無いこと、タイマー実行→画面表示の順序。
+- 既存 core テスト・backend テスト・CI（`watch-assistant.yml`）は変更なしで実行。
+- Android 側は kotlinc + android.jar API 34 + 依存 jar で wear main+debug / main+release をコンパイル確認。
+- Actions 使用量見積り: 新規ワークフロー・定期実行・dispatch は追加しない。追加分は 0 分/月。
+  PR CI は既存 `Watch Assistant` の1回（目安 2〜4 分、従来同等）のみ。
+- 未検証: 実機/エミュレータでの見た目・アニメーション・タップ感・タイマー遷移は Muse が確認する。

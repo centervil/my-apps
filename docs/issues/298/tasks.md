@@ -21,3 +21,17 @@
 - [ ] 16. phone companion の自動更新と設定保持、常駐サービス起動時チェックを確認
 - [ ] 17. release 版 phone へのワンタイムコード broadcast プロビジョニングを確認
 - [ ] 18. 署名不一致 APK が拒否されログに残ることを確認
+
+## 追加: ウォッチUI改善（v0.3.0）
+- [x] 19. 現状実測（Views MainActivity、3つの四角Button、partialView、TimerLauncher SKIP_UI、versionCode環境変数）と design.md 記録
+- [x] 20. core UI 純粋ロジックのテストを先に追加（ArcStateMapper / TimerCountdown / WearUiPolicy / ソース不変条件）し red 確認
+- [x] 21. core `WearUi.kt`（状態→弧モード、残り時間計算、タップ領域・弧ジオメトリ定数）を実装
+- [x] 22. wear `ArcView`（聞き取り中=伸縮・明滅、処理中=回転、待機/結果/エラー=静止弱表示、pause/detach/destroy で停止）を実装
+- [x] 23. wear `PillButton`（ピル/丸形状、48dp以上、Ripple）と `TimerRingView`（リング＋残り時間＋秒数）を実装
+- [x] 24. MainActivity を最小表示へ再構成（時刻・アイコン・一文・部分結果中央即時表示、ログ/更新ボタン常設廃止、ログ取得経路維持）
+- [x] 25. タイマー実行後に表示専用カウントダウン画面へ遷移（実行を先、表示は後。閉じる/もう一度、fallback完了画面）
+- [x] 26. debug限定の状態固定注入（DebugUtterance.applyUiDirective）を追加し release は no-op のまま維持
+- [x] 27. README / docs/issues/298 / 日本語開発ログ更新
+- [x] 28. core テスト、wear コンパイル確認、Actions 使用量見積り（追加0分/月）を確認
+- [ ] 29. CI 成功確認と PR 作成（Muse がマージ・タグ・署名・Release・実機/エミュレータ検証）
+- [ ] 30. エミュレータで聞き取り中・部分結果・処理中・結果・エラー・タイマー画面の見た目と遷移を確認

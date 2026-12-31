@@ -120,14 +120,21 @@ WATCH_ASSISTANT_TOKEN="<共有トークン>" python3 echo_server.py --host 0.0.0
 
 ## 使い方とルーティング
 
-- 起動直後に `SpeechRecognizer`（ja-JP）が開始され、部分結果が画面に表示されます。
+- 画面は最小限（時刻・アイコン・一文程度）です。細長い四角ボタンは廃止し、操作ボタンは
+  48dp 以上のタップ領域を持つピル型/丸（`PillButton`）です。ログボタン・更新ボタンは常設しません。
+- 聞き取り中は丸画面の縁に沿う弧（`ArcView`）が伸縮・明滅し、認識確定後の処理中は回転する弧に変わります。
+  待機/結果/エラー時は静止した弱い弧になります。アニメーションは画面離脱・pause・終了で停止します。
+- 起動直後に `SpeechRecognizer`（ja-JP）が開始され、部分結果が中央に大きく即時表示されます。
+  確定後は結果表示へ自然に置き換わります。
 - 対応する定型コマンド:
   - タイマー: 「3分タイマー」「1分30秒タイマー」「1時間タイマー」「三分タイマー」など
 - アラーム: 「7時にアラーム」「7時30分にアラーム」「十九時五分にアラーム」など
 - 上記以外のテキストはスマホ経由でバックエンドへ送られ、返答が読み上げ・表示されます。
 - 「タイマー」だけ等の不完全な発話はローカルでエラー案内します。
-- タイマーは `AlarmClock.ACTION_SET_TIMER`（`EXTRA_SKIP_UI=true`）を時計アプリへ渡します。
+- タイマーは `AlarmClock.ACTION_SET_TIMER`（`EXTRA_SKIP_UI=true`）を時計アプリへ渡し、
+  実行後に表示専用のカウントダウン画面（残り時間リング・残り秒数・「閉じる」「もう一度」）へ遷移します。
   受け手がない／拒否された場合はアプリ内フォールバック（`AlarmManager`＋通知＋振動）になります。
+  カウントダウンは終了時刻基準の表示専用で、時計アプリ/`AlarmManager` 側のタイマーを操作しません。
 - 音声認識はデフォルトの暗黙解決ではなく、自アプリの `RecognitionService` スタブを除いて選んだ
   明示コンポーネントを使います（アシスタントロール付与後に自スタブがデフォルト化しても自己ループしないため）。
   選定結果はログの `listen_start.recognizer` / `recognizerReason` に出ます。自スタブ以外の認識サービスが
@@ -153,6 +160,23 @@ adb shell am start -S \
 - ログでは `debug_inject` イベントが出て、`route` / `timer_set` / `alarm_set` / `backend_send` /
   `backend_response` / `backend_error` / `backend_timeout` / `response_spoken` に `input=debug_inject` が付きます
   （`text` は「発話テキストを保存」がオフなら保存されません）。
+- スクリーンショット確認用に、debug ビルドでは UI 状態を固定できます（音声認識は開始しません。
+  ログに `debug_ui_state` を記録）。`DEBUG_UI_STATE` は `listening` / `partial` / `processing` /
+  `result` / `error` / `timer`:
+  ```bash
+  # 聞き取り中・部分結果の例
+  adb shell am start -S \
+    -n io.github.centervil.watchassistant/io.github.centervil.watchassistant.wear.MainActivity \
+    --es io.github.centervil.watchassistant.DEBUG_UI_STATE partial \
+    --es io.github.centervil.watchassistant.DEBUG_UI_TEXT "タイマー3分"
+  # 処理中・結果・エラーは DEBUG_UI_STATE=processing|result|error
+  # タイマー結果画面（残り180秒）の例
+  adb shell am start -S \
+    -n io.github.centervil.watchassistant/io.github.centervil.watchassistant.wear.MainActivity \
+    --es io.github.centervil.watchassistant.DEBUG_UI_STATE timer \
+    --ei io.github.centervil.watchassistant.DEBUG_UI_TIMER_SECONDS 180
+  ```
+  タイマー定型の遷移確認は従来どおり `DEBUG_UTTERANCE "3分タイマー"` を使います。
 - **release 分離**: `wear/src/debug` と `wear/src/release` の variant source set で `DebugUtterance` を分離しています。
   release 側は常に `false` を返す no-op で、extra 名・注入処理・ログ文字列を含みません（`BuildConfig.DEBUG` の
   実行時分岐ではなく、release の DEX にコード自体を入れない方式）。release APK での確認方法:
@@ -217,8 +241,8 @@ adb shell am start -S \
      状態は端末内に永続化され、毎回は鳴らさない。許可後は通常の自動経路に戻る。
    - ログは `update_check` / `update_available` / `update_asset_selected` / `update_download` /
      `update_install` / `update_install_result` / `update_permission_required` 等で観察できる。
-4. 手動の「更新」ボタン（wear）を押した場合も同じ経路でダウンロード・インストールを行う。
-   未許可なら設定画面を開く。API 31+ では `USER_ACTION_NOT_REQUIRED`、API 34+ では
+4. wear のメイン UI に常設の「更新」ボタンは置かない（自動更新が本線）。インストール許可が無い場合は
+   初回の通知＋設定画面誘導が手動導線になる。API 31+ では `USER_ACTION_NOT_REQUIRED`、API 34+ では
    `setRequestUpdateOwnership` を試行し、OS が確認画面を要求した場合のみ `UpdateInstallReceiver` が応答する。
 5. phone コンパニオンの初回プロビジョニング（release 版で `run-as` 不可の方向け）:
    - 未設定時にアプリ／サービス起動でワンタイムコードを生成し、logcat（タグ
@@ -238,7 +262,8 @@ debug APK を Actions の artifact（14日保存）として保存します。
 ## ログと遅延計測
 
 - 保存先: アプリ内部ストレージ `filesDir/assistant-events.log`（JSON 行、256KB で `.1` にローテーション）。
-- ウォッチの「ログ」ボタンから直近200行を表示・共有できます。
+- メイン UI からログボタンは撤去したが、`EventLogger` は常時記録し、`LogsActivity` と
+  `LogUploader`（Data Layer 経由の吸い上げ）は取得経路として残しています。
 - 計測イベント:
   - `app_start` → `listen_start` / `listen_ready`: 起動〜聞き取り開始
     - `listen_start.latencyMs` は**権限ダイアログ待ちを含む**起動からの総時間です。`permissionWaitMs` と
