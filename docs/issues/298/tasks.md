@@ -47,4 +47,4 @@
 - [x] 38. phone VoiceInteractionService / ASSIST 入口（即聞き取り・部分結果・ローカル定型・earbuds送信）
 - [x] 39. wear 応答の dispatched 処理、タイムアウト7秒化、queue返答受信（振動+表示）
 - [x] 40. debug 専用モックサーバー・注入 receiver・release 分離、backend テスト
-- [ ] 41. README / docs / 日本語開発ログ更新、core/backend テスト・コンパイル・DEX検査、PR 作成
+- [x] 41. README / docs / 日本語開発ログ更新、core/backend テスト・コンパイル・DEX検査、PR 作成
