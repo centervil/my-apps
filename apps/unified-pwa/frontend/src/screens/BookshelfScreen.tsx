@@ -164,6 +164,16 @@ export default function BookshelfScreen({
                   <Chip label="申告待ち" size="small" color="warning" />
                 )}
                 <Box sx={{ flex: 1 }} />
+                {group.unread[0]?.url && (
+                  <Button size="small" variant="contained"
+                          href={group.unread[0].url}
+                          onClick={() =>
+                            logEvent("link_open", {
+                              href: group.unread[0].url!.slice(0, 300),
+                            })}>
+                    読む（{group.unread[0].episode}）
+                  </Button>
+                )}
                 <Button size="small" color="inherit"
                         onClick={() => removeFavorite(group.series)}>
                   外す

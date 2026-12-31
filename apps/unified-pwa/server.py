@@ -1157,6 +1157,51 @@ def declare_read_position(
             "source": "declared", "updated_at": now}
 
 
+def _kana_fold(text: str) -> str:
+    """Katakana -> hiragana so てんせいしたらすらいむ matches the
+    registered series name 転生したらスライムだった件 partially via
+    its kana reading is not possible; this only folds kana variants."""
+    return "".join(
+        chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)
+
+
+def parse_read_declarations(
+    config: Config, text: str
+) -> list[dict[str, str]]:
+    """Deterministic parse of explicit read declarations.
+
+    The resident fast model timed out (30s) on a multi-series
+    declaration on 2027-01-01 and the whole message fell back to the
+    Muse queue for 15+ minutes. An explicit declaration ("○○は
+    第30話まで読んだ") needs no model: match registered favorite
+    series names (kana-folded) with an episode label in the same
+    message. Only fires when the message is purely declarations —
+    other requests (buttons, latest-free lookup, questions) still go
+    to the agent/Muse path."""
+    import re as _re
+
+    if any(k in text for k in ("ボタン", "無料話", "最新", "出して",
+                               "？", "?", "なぜ", "どう")):
+        return []
+    if "読んだ" not in text and "まで" not in text:
+        return []
+    state = load_read_state(config.manga_read_state_path)
+    names = _favorite_names(state)
+    folded = _kana_fold(text)
+    out: list[dict[str, str]] = []
+    ep_pat = _re.compile(
+        r"(第\d+回\(\d+\)|第\d+[話句回幕論皿]|#\d+|Vol\.\d+)")
+    for name in names:
+        idx = folded.find(_kana_fold(name))
+        if idx < 0:
+            continue
+        window = text[idx:idx + len(name) + 40]
+        m = ep_pat.search(window)
+        if m:
+            out.append({"series": name, "episode": m.group(1)})
+    return out
+
+
 def register_favorites(
     config: Config, lock: threading.Lock, payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2388,6 +2433,27 @@ def handle_chat(
         _append_chat_log(
             config, lock, "user", text, extra={"source": source}
         )
+    if source == "unified-pwa":
+        declarations = parse_read_declarations(config, text)
+        if declarations:
+            lines = []
+            for decl in declarations:
+                result = declare_read_position(config, lock, decl)
+                lines.append(
+                    f"- {result['series']}：{result['episode']}まで"
+                    "読んだことにしました")
+            confirm = "記録しました。\n" + "\n".join(lines) + \
+                "\n本棚にも反映しています。"
+            _append_chat_log(config, lock, "assistant", confirm,
+                             extra={"source": source})
+            record_agent_event(
+                config, lock, "self_answer",
+                source=source, user_text=text, reply=confirm,
+                detail={"elapsed_ms": int((time.monotonic() - started) * 1000),
+                        "read_declarations": declarations,
+                        "deterministic": True},
+            )
+            return {"reply": confirm, "dispatched": False}
     if source == "unified-pwa":
         context_text = (
             f"\n【現在時刻】{jst_label(iso_now())}（Asia/Tokyo）。"

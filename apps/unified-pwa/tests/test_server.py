@@ -1848,6 +1848,35 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(fav["川柳少女"]["position_episode"], "第30話")
         self.assertEqual(fav["川柳少女"]["position_source"], "declared")
 
+    def test_chat_multi_declaration_deterministic_no_model(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        lock = threading.Lock()
+        server.register_favorites(
+            config, lock, {"series": ["おおきく振りかぶって", "川柳少女"]})
+
+        def boom(cfg, prefix, text, **kwargs):
+            raise AssertionError("model must not be called")
+
+        with mock.patch.object(server, "_fast_chat_reply", boom):
+            result = server.handle_chat(
+                config, lock,
+                {"source": "unified-pwa",
+                 "text": "おおきく振りかぶっては第40回(1)まで読んだ。川柳少女は第150句まで読んだ"},
+            )
+        self.assertFalse(result["dispatched"])
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(fav["おおきく振りかぶって"]["position_episode"], "第40回(1)")
+        self.assertEqual(fav["川柳少女"]["position_episode"], "第150句")
+        # Mixed requests are not deterministic-parsed.
+        self.assertEqual(
+            server.parse_read_declarations(
+                config, "川柳少女は第151句まで読んだ。読むボタンがない"),
+            [],
+        )
+
     def test_favorite_add_remove_any_site_keeps_history(self) -> None:
         config = self.make_config()
         config.manga_read_log_path = self.root / "manga-read-log.jsonl"
