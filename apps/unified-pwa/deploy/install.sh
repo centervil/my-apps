@@ -81,12 +81,18 @@ install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-update.service" "$SYSTEMD_U
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-update.timer" "$SYSTEMD_USER_DIR/unified-pwa-update.timer"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-status-refresh.service" "$SYSTEMD_USER_DIR/unified-pwa-status-refresh.service"
 install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-status-refresh.timer" "$SYSTEMD_USER_DIR/unified-pwa-status-refresh.timer"
-chmod +x "$PWA_DIR/deploy/install.sh" "$PWA_DIR/deploy/update.sh" "$PWA_DIR/deploy/sync-waiting.sh" "$PWA_DIR/deploy/build-frontend.sh" "$PWA_DIR/deploy/refresh-status.sh"
+install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-auto-formalize.service" "$SYSTEMD_USER_DIR/unified-pwa-auto-formalize.service"
+install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-auto-formalize.timer" "$SYSTEMD_USER_DIR/unified-pwa-auto-formalize.timer"
+install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-health.service" "$SYSTEMD_USER_DIR/unified-pwa-health.service"
+install -m 0644 "$PWA_DIR/deploy/systemd/unified-pwa-health.timer" "$SYSTEMD_USER_DIR/unified-pwa-health.timer"
+chmod +x "$PWA_DIR/deploy/install.sh" "$PWA_DIR/deploy/update.sh" "$PWA_DIR/deploy/sync-waiting.sh" "$PWA_DIR/deploy/build-frontend.sh" "$PWA_DIR/deploy/refresh-status.sh" "$PWA_DIR/deploy/auto-formalize.sh" "$PWA_DIR/deploy/health-check.py"
 
 systemctl --user daemon-reload
 systemctl --user enable --now unified-pwa.service
 systemctl --user enable --now unified-pwa-update.timer
 systemctl --user enable --now unified-pwa-status-refresh.timer
+systemctl --user enable --now unified-pwa-auto-formalize.timer
+systemctl --user enable --now unified-pwa-health.timer
 systemctl --user start unified-pwa-status-refresh.service || warn "status.json の初回生成に失敗しました（gh 認証を確認してください）"
 
 if command -v loginctl >/dev/null 2>&1; then

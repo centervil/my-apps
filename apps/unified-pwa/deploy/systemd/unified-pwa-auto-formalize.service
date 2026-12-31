@@ -1,0 +1,8 @@
+[Unit]
+Description=Automatically formalize live edits via PR and CI
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/workspace/my-apps
+ExecStart=%h/workspace/my-apps/apps/unified-pwa/deploy/auto-formalize.sh
+TimeoutStartSec=1800

@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically formalize live edits
+
+[Timer]
+OnCalendar=*:07/15
+Persistent=true
+RandomizedDelaySec=60
+Unit=unified-pwa-auto-formalize.service
+
+[Install]
+WantedBy=timers.target

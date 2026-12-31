@@ -307,6 +307,7 @@ class Config:
     agent_events_path: Path = APP_DIR / "data" / "agent-events.jsonl"
     manga_cards_path: Path = APP_DIR / "data" / "manga-cards.json"
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
+    health_path: Path = APP_DIR / "data" / "health.json"
 
 
 def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) -> Config:
@@ -368,6 +369,7 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         activity_log_path=path_value("ACTIVITY_LOG_PATH", evidence_dir / "activity-log.jsonl"),
         agent_events_path=path_value("AGENT_EVENTS_PATH", evidence_dir / "agent-events.jsonl"),
         screen_state_path=path_value("SCREEN_STATE_PATH", evidence_dir / "screen-state.json"),
+        health_path=path_value("HEALTH_PATH", evidence_dir / "health.json"),
     )
 
 
@@ -737,6 +739,8 @@ def build_state(config: Config) -> dict[str, Any]:
     manga_stamp = max(
         (c["added_at"] for c in manga if c.get("added_at")), default=None
     )
+    health = _load_health(config.health_path)
+    warnings.extend(health["anomalies"].values())
     return {
         "app_version": client_version(config),
         "generated_at": iso_now(),
@@ -757,7 +761,29 @@ def build_state(config: Config) -> dict[str, Any]:
             "approval": len(overnight["approval"]),
         },
         "live_edit": live_edit_status(config),
+        "health": health,
         "warnings": warnings,
+    }
+
+
+def _load_health(path: Path) -> dict[str, Any]:
+    """Latest mechanical health check (deploy/health-check.py, hourly).
+
+    Anomalies surface in warnings so they are visible in the app without
+    constant notifications. A missing file means the check has not run
+    yet, which is not itself an anomaly here.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"checked_at": None, "ok": True, "anomalies": {}}
+    anomalies = raw.get("anomalies") if isinstance(raw, dict) else None
+    if not isinstance(anomalies, dict):
+        anomalies = {}
+    return {
+        "checked_at": raw.get("checked_at") if isinstance(raw, dict) else None,
+        "ok": not anomalies,
+        "anomalies": {str(k): str(v) for k, v in anomalies.items()},
     }
 
 

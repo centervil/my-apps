@@ -19,3 +19,4 @@ data/.screen-state.json.tmp
 frontend/node_modules/
 data/agent-events.jsonl
 data/.*.lock
+data/health.json
