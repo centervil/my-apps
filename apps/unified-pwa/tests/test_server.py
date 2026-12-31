@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -1224,6 +1226,30 @@ class UnifiedPwaServerTest(unittest.TestCase):
         user_texts = [m["text"] for m in history if m["role"] == "user"]
         self.assertEqual(["消えた質問"], user_texts)
 
+    def test_muse_queue_add_records_source_and_defaults_to_pwa(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        watch = server.muse_queue_add(
+            config, lock, {"text": "時計からの質問", "source": "watch"}
+        )
+        default = server.muse_queue_add(config, lock, {"text": "既定sourceの質問"})
+        self.assertEqual("watch", watch["source"])
+        self.assertEqual("unified-pwa", default["source"])
+        items = {
+            item["id"]: item
+            for item in server.muse_queue_list(config)["items"]
+        }
+        watch_item = items[watch["id"]]
+        self.assertEqual("watch", watch_item["source"])
+        self.assertFalse(watch_item["acked"])
+        self.assertIsNone(watch_item["acked_at"])
+        self.assertIsNone(watch_item["screen_state"])
+        self.assertEqual([], watch_item["recent_activity"])
+        with self.assertRaises(server.BadRequestError):
+            server.muse_queue_add(
+                config, lock, {"text": "未知", "source": "unknown"}
+            )
+
     def test_muse_queue_corrupt_file_is_not_overwritten(self) -> None:
         config = self.make_config()
         self.muse_queue_path.write_text("{broken", encoding="utf-8")
@@ -1253,6 +1279,411 @@ class UnifiedPwaServerTest(unittest.TestCase):
         items = server.muse_queue_list(config)["items"]
         self.assertEqual(100, len(items))
         self.assertEqual(100, len({item["id"] for item in items}))
+
+    def test_watch_and_earbuds_self_answers_record_source_and_time_only_context(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        for source in ("watch", "earbuds"):
+            calls: list[tuple[str, dict]] = []
+            with mock.patch.object(
+                server, "urlopen",
+                side_effect=self._fake_opencode(f"{source}の返答", calls),
+            ):
+                result = server.handle_chat(
+                    config,
+                    lock,
+                    {
+                        "source": source,
+                        "text": f"{source}の質問",
+                        "screen_state": self._screen_state_payload(),
+                    },
+                )
+            self.assertEqual(f"{source}の返答", result["reply"])
+            self.assertFalse(result["dispatched"])
+            prompt = calls[1][1]["parts"][0]["text"]
+            self.assertTrue(prompt.startswith(server.SOURCE_PREFIXES[source]))
+            self.assertIn("【現在時刻】", prompt)
+            self.assertNotIn("【表示データ】", prompt)
+            self.assertNotIn("【直近の操作】", prompt)
+            self.assertNotIn("【ユーザーが今見ている画面】", prompt)
+            self.assertNotIn("【直近の会話】", prompt)
+        self.assertNotEqual(server.SOURCE_PREFIXES["watch"], server.SOURCE_PREFIXES["earbuds"])
+        self.assertNotEqual(
+            server.SOURCE_PREFIXES["watch"], server.SOURCE_PREFIXES["unified-pwa"]
+        )
+        # Voice payload screen_state must not be persisted or attached.
+        self.assertIsNone(server.latest_screen_state(config))
+        log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
+        for source in ("watch", "earbuds"):
+            entries = [e for e in log if e.get("source") == source]
+            self.assertEqual(
+                [("user", f"{source}の質問"), ("assistant", f"{source}の返答")],
+                [(e["role"], e["text"]) for e in entries],
+            )
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual({"watch", "earbuds"}, {e["source"] for e in events})
+
+    def test_voice_dispatch_records_source_and_does_not_attach_pwa_context(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        server.append_activity(
+            config,
+            lock,
+            {"events": [{"type": "tab_switch", "tab": "waiting",
+                         "detail": {"to": "waiting"}}]},
+        )
+        for source in ("watch", "earbuds"):
+            calls: list[tuple[str, dict]] = []
+            with mock.patch.object(
+                server, "urlopen",
+                side_effect=self._fake_opencode("[[MUSE]]\n引き継ぎメモ", calls),
+            ):
+                result = server.handle_chat(
+                    config,
+                    lock,
+                    {
+                        "source": source,
+                        "text": f"{source}の判断依頼",
+                        "screen_state": self._screen_state_payload(),
+                    },
+                )
+            self.assertTrue(result["dispatched"])
+            self.assertEqual(
+                server.DISPATCH_INTERIM_BY_SOURCE[source], result["reply"]
+            )
+            prompt = calls[1][1]["parts"][0]["text"]
+            self.assertIn("【現在時刻】", prompt)
+            self.assertNotIn("【表示データ】", prompt)
+            self.assertNotIn("【直近の操作】", prompt)
+            self.assertNotIn("【ユーザーが今見ている画面】", prompt)
+            pending = [
+                item for item in server.muse_queue_list(config)["items"]
+                if item["id"] == result["queue_id"]
+            ]
+            self.assertEqual(1, len(pending))
+            item = pending[0]
+            self.assertEqual(source, item["source"])
+            self.assertEqual("引き継ぎメモ", item["handoff_note"])
+            self.assertIsNone(item["screen_state"])
+            self.assertEqual("", item["screen_state_summary"])
+            self.assertEqual([], item["recent_activity"])
+            self.assertEqual("", item["recent_activity_summary"])
+        log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
+        for source in ("watch", "earbuds"):
+            entries = [e for e in log if e.get("source") == source]
+            self.assertEqual(["user", "system"], [e["role"] for e in entries])
+            self.assertEqual("dispatch", entries[1].get("event"))
+            self.assertTrue(entries[1].get("queue_id"))
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual({"watch", "earbuds"}, {e["source"] for e in events})
+        self.assertTrue(all(e["type"] == "dispatch" for e in events))
+
+    def test_voice_fallback_on_error_and_timeout_records_failure_and_dispatches(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        cases = [
+            ("watch", TimeoutError("timed out"), "TimeoutError"),
+            ("earbuds", OSError("upstream down"), "OSError"),
+        ]
+        for source, exc, failure_name in cases:
+            with mock.patch.object(server, "_fast_chat_reply", side_effect=exc):
+                result = server.handle_chat(
+                    config, lock, {"source": source, "text": f"{source}の質問"}
+                )
+            self.assertTrue(result["dispatched"])
+            self.assertEqual(
+                server.FALLBACK_INTERIM_BY_SOURCE[source], result["reply"]
+            )
+            pending = [
+                item for item in server.muse_queue_list(config)["items"]
+                if item["id"] == result["queue_id"]
+            ]
+            self.assertEqual(source, pending[0]["source"])
+        log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
+        for source, _, failure_name in cases:
+            entries = [e for e in log if e.get("source") == source]
+            self.assertEqual(["user", "system"], [e["role"] for e in entries])
+            self.assertEqual("fallback", entries[1].get("event"))
+            self.assertEqual(failure_name, entries[1].get("failure"))
+            self.assertTrue(entries[1].get("queue_id"))
+            self.assertIn("elapsed_ms", entries[1])
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual(
+            [("watch", "TimeoutError"), ("earbuds", "OSError")],
+            [(e["source"], e["detail"].get("failure")) for e in events],
+        )
+
+    def test_voice_chat_budget_is_source_specific_and_pwa_unchanged(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        calls: list[dict] = []
+
+        def fake_reply(cfg, prefix, text, **kwargs):
+            calls.append(kwargs)
+            return "ok"
+
+        with mock.patch.object(server, "_fast_chat_reply", side_effect=fake_reply):
+            server.handle_chat(config, lock, {"source": "watch", "text": "w"})
+            server.handle_chat(config, lock, {"source": "earbuds", "text": "e"})
+            server.handle_chat(config, lock, {"source": "unified-pwa", "text": "p"})
+        self.assertLess(server.WATCH_CHAT_TIMEOUT, config.chat_timeout)
+        self.assertLess(server.EARBUDS_CHAT_TIMEOUT, config.chat_timeout)
+        self.assertEqual(server.WATCH_CHAT_TIMEOUT, calls[0].get("timeout"))
+        self.assertEqual(server.WATCH_CHAT_TIMEOUT, calls[0].get("total_timeout"))
+        self.assertEqual(server.EARBUDS_CHAT_TIMEOUT, calls[1].get("timeout"))
+        self.assertEqual(server.EARBUDS_CHAT_TIMEOUT, calls[1].get("total_timeout"))
+        self.assertEqual({}, calls[2])
+
+    def test_opencode_reply_total_timeout_caps_both_calls(self) -> None:
+        config = self.make_config()
+        recorded: list[float] = []
+
+        def fake_post(url, payload, timeout):
+            recorded.append(timeout)
+            if len(recorded) == 1:
+                return {"id": "ses-budget"}
+            return {"parts": [{"type": "text", "text": "ok"}]}
+
+        with mock.patch.object(server, "_post_json", side_effect=fake_post):
+            reply = server._opencode_reply(config, "prompt", total_timeout=0.5)
+        self.assertEqual("ok", reply)
+        self.assertEqual(2, len(recorded))
+        self.assertTrue(all(0 < t <= 0.5 for t in recorded))
+
+    def test_voice_edit_marker_never_starts_edit_job(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        calls: list[tuple[str, dict]] = []
+        with mock.patch.object(
+            server, "_start_edit_job", side_effect=AssertionError("must not edit")
+        ), mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode("[[EDIT]]\n見出しを大きくして", calls),
+        ):
+            result = server.handle_chat(
+                config, lock, {"source": "watch", "text": "見出し大きくして"}
+            )
+        self.assertTrue(result["dispatched"])
+        self.assertFalse(result.get("editing", False))
+        pending = server.muse_queue_list(config, pending_only=True)["items"]
+        self.assertEqual(1, len(pending))
+        self.assertEqual("watch", pending[0]["source"])
+        self.assertIn("見出しを大きくして", pending[0]["handoff_note"])
+
+    def test_watch_assistant_alias_normalizes_to_watch(self) -> None:
+        config = self.make_config()
+        calls: list[tuple[str, dict]] = []
+        with mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode("[[MUSE]]\nメモ", calls),
+        ):
+            result = server.handle_chat(
+                config, threading.RLock(),
+                {"source": "watch-assistant", "text": "エイリアス依頼"},
+            )
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(
+            server.SOURCE_PREFIXES["watch"],
+            server.SOURCE_PREFIXES["watch-assistant"],
+        )
+        self.assertTrue(
+            calls[1][1]["parts"][0]["text"].startswith(
+                server.SOURCE_PREFIXES["watch"]
+            )
+        )
+        pending = server.muse_queue_list(config, pending_only=True)["items"]
+        self.assertEqual("watch", pending[0]["source"])
+        log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
+        self.assertEqual({"watch"}, {e.get("source") for e in log})
+
+    def test_dispatch_failure_is_recorded_and_reason_returned(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        self.muse_queue_path.write_text("{broken", encoding="utf-8")
+        calls: list[tuple[str, dict]] = []
+        with mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode("[[MUSE]]\nメモ", calls),
+        ):
+            result = server.handle_chat(
+                config, lock, {"source": "watch", "text": "投げ込み失敗テスト"}
+            )
+        self.assertFalse(result["dispatched"])
+        self.assertIn("Museへの投げ込みに失敗", result["reply"])
+        self.assertTrue(result.get("error"))
+        log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
+        self.assertEqual(["user", "system"], [e["role"] for e in log])
+        self.assertEqual({"watch"}, {e.get("source") for e in log})
+        self.assertEqual("dispatch_failed", log[1].get("event"))
+        self.assertEqual("BadRequestError", log[1].get("failure"))
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual(["dispatch_failed"], [e["type"] for e in events])
+        self.assertEqual("watch", events[0]["source"])
+
+    def test_muse_queue_response_and_ack_http_contract(self) -> None:
+        config = self.make_config()
+        httpd, thread, base = self.start_server(config)
+        try:
+            calls: list[tuple[str, dict]] = []
+            with mock.patch.object(
+                server, "urlopen",
+                side_effect=self._fake_opencode("[[MUSE]]\nメモ", calls),
+            ):
+                status, body = self.post_json(
+                    f"{base}/api/chat",
+                    {"source": "earbuds", "text": "耳から質問"},
+                )
+            self.assertEqual(200, status)
+            self.assertTrue(body["dispatched"])
+            queue_id = body["queue_id"]
+
+            status, item = self.get_json(
+                f"{base}/api/muse-queue/item?id={queue_id}"
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("pending", item["status"])
+            self.assertEqual("earbuds", item["source"])
+            self.assertEqual("", item["reply"])
+            self.assertFalse(item["acked"])
+            self.assertIsNone(item["acked_at"])
+
+            status, _ = self.post_json(
+                f"{base}/api/muse-queue/ack", {"id": queue_id}
+            )
+            self.assertEqual(409, status)
+
+            status, answered = self.post_json(
+                f"{base}/api/muse-queue/reply",
+                {"id": queue_id, "reply": "耳への返答"},
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("answered", answered["status"])
+
+            status, item = self.get_json(
+                f"{base}/api/muse-queue/item?id={queue_id}"
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("answered", item["status"])
+            self.assertEqual("耳への返答", item["reply"])
+            self.assertEqual("earbuds", item["source"])
+            self.assertFalse(item["acked"])
+            self.assertTrue(item["answered_at"])
+
+            status, ack = self.post_json(
+                f"{base}/api/muse-queue/ack", {"id": queue_id}
+            )
+            self.assertEqual(200, status)
+            self.assertTrue(ack["acked"])
+            self.assertFalse(ack["already_acked"])
+            self.assertTrue(ack["acked_at"])
+            acked_at = ack["acked_at"]
+
+            status, ack2 = self.post_json(
+                f"{base}/api/muse-queue/ack", {"id": queue_id}
+            )
+            self.assertEqual(200, status)
+            self.assertTrue(ack2["acked"])
+            self.assertTrue(ack2["already_acked"])
+            self.assertEqual(acked_at, ack2["acked_at"])
+
+            status, item = self.get_json(
+                f"{base}/api/muse-queue/item?id={queue_id}"
+            )
+            self.assertTrue(item["acked"])
+
+            status, _ = self.get_json(f"{base}/api/muse-queue/item?id=missing")
+            self.assertEqual(404, status)
+            status, _ = self.get_json(f"{base}/api/muse-queue/item")
+            self.assertEqual(400, status)
+            status, _ = self.post_json(
+                f"{base}/api/muse-queue/ack", {"id": "missing"}
+            )
+            self.assertEqual(404, status)
+
+            status, listing = self.get_json(f"{base}/api/muse-queue")
+            self.assertEqual(200, status)
+            self.assertEqual("earbuds", listing["items"][0]["source"])
+            self.assertEqual("耳への返答", listing["items"][0]["reply"])
+        finally:
+            self.stop_server(httpd, thread)
+        log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
+        muse_entries = [e for e in log if e["role"] == "muse"]
+        self.assertEqual(["earbuds"], [e.get("source") for e in muse_entries])
+
+    def test_pwa_history_and_pending_are_isolated_from_voice_sources(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        calls: list[tuple[str, dict]] = []
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_opencode("watch返答", calls)
+        ):
+            server.handle_chat(
+                config, lock, {"source": "watch", "text": "watch質問"}
+            )
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_opencode("pwa返答", calls)
+        ):
+            server.handle_chat(
+                config, lock, {"source": "unified-pwa", "text": "pwa質問"}
+            )
+        with mock.patch.object(
+            server, "urlopen",
+            side_effect=self._fake_opencode("[[MUSE]]\nメモ", calls),
+        ):
+            server.handle_chat(
+                config, lock, {"source": "watch", "text": "watch投げ込み"}
+            )
+        pwa_history = server.chat_history(config, "unified-pwa")
+        self.assertEqual(
+            [("user", "pwa質問"), ("assistant", "pwa返答")],
+            [(m["role"], m["text"]) for m in pwa_history["messages"]],
+        )
+        self.assertEqual(0, pwa_history["muse_pending"]["count"])
+        watch_history = server.chat_history(config, "watch")
+        self.assertEqual(
+            ["user", "assistant", "user", "system"],
+            [m["role"] for m in watch_history["messages"]],
+        )
+        self.assertEqual(1, watch_history["muse_pending"]["count"])
+
+    def test_chat_server_log_observes_source_result_elapsed_without_utterance(self) -> None:
+        config = self.make_config()
+        lock = threading.RLock()
+        calls: list[tuple[str, dict]] = []
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with mock.patch.object(
+                server, "urlopen",
+                side_effect=self._fake_opencode("log返答", calls),
+            ):
+                server.handle_chat(
+                    config, lock,
+                    {"source": "earbuds", "text": "本文を複製しない確認ABC"},
+                )
+            with mock.patch.object(
+                server, "urlopen",
+                side_effect=self._fake_opencode("[[MUSE]]\nメモ", calls),
+            ):
+                server.handle_chat(
+                    config, lock,
+                    {"source": "watch", "text": "本文を複製しない確認DEF"},
+                )
+            with mock.patch.object(
+                server, "_fast_chat_reply", side_effect=TimeoutError("timed out")
+            ):
+                server.handle_chat(
+                    config, lock,
+                    {"source": "earbuds", "text": "本文を複製しない確認GHI"},
+                )
+        output = buf.getvalue()
+        self.assertIn("chat source=earbuds result=self_answer", output)
+        self.assertIn("chat source=watch result=dispatch", output)
+        self.assertIn("chat source=earbuds result=fallback", output)
+        self.assertIn("elapsed_ms=", output)
+        self.assertIn("text_len=", output)
+        self.assertIn("failure=TimeoutError", output)
+        self.assertNotIn("本文を複製しない確認", output)
+
 
 if __name__ == "__main__":
     unittest.main()

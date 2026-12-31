@@ -15,6 +15,8 @@ existing data sources without becoming a source of truth itself:
 - GET  /api/screen-state
 - GET  /api/context        (screen state + recent activity, for Muse dispatch)
 - GET  /api/agent-events   (sidebar agent action log, cursor-based diff)
+- GET  /api/muse-queue/item?id=<id>  (queue status/reply for companion)
+- POST /api/muse-queue/ack  (mark an answered queue item as read)
 
 Data paths and the OpenCode Web API endpoint are configured via environment
 variables. Missing or corrupt data files never crash the server; they are
@@ -83,6 +85,31 @@ EDIT_MARKER = "[[EDIT]]"
 # as a handoff note on the queue item, never displayed.
 DISPATCH_INTERIM = "Museに確認しています。少し待ってください。返答はここに追記されます。"
 
+# Voice entry interim/fallback lines. Per-entry wording stays separate from
+# the PWA wording: watch is a throw-in surface (shortest ack), earbuds are
+# spoken aloud (states what happens next).
+DISPATCH_INTERIM_BY_SOURCE = {
+    "unified-pwa": DISPATCH_INTERIM,
+    "watch": "Museに聞いてます。",
+    "earbuds": "Museに聞いてます。返ってきたら読み上げます。",
+}
+FALLBACK_INTERIM_BY_SOURCE = {
+    "unified-pwa": "即時エージェントが応答できないため、Museに聞いています。返答はここに追記されます。",
+    "watch": "Museに聞いてます。",
+    "earbuds": "Museに聞いてます。返ってきたら読み上げます。",
+}
+
+# Voice ack budget rationale: the user needs an audible/haptic ack within
+# about 3 seconds after speech ends. Watch is dispatch-first (2.0s), earbuds
+# get a bit more room for a real immediate answer (3.0s). PWA keeps the
+# existing config.chat_timeout (default 30s) because it shows progress.
+WATCH_CHAT_TIMEOUT = 2.0
+EARBUDS_CHAT_TIMEOUT = 3.0
+CANONICAL_SOURCES = ("unified-pwa", "watch", "earbuds")
+# Legacy source name from the watch assistant prototype (#274). Normalized
+# to "watch" internally; kept accepted for staged client migration.
+SOURCE_ALIASES = {"watch-assistant": "watch"}
+
 # Compact resident knowledge: what the app is, where things live, how a
 # small UI edit is applied. Kept short on purpose — every chat message pays
 # for it, and the 15KB context injection tried on 2026-12-30 was too slow.
@@ -141,11 +168,64 @@ SOURCE_PREFIXES = {
         "現在と混同しないこと。直前の会話への言及（例：「長くね？」）は"
         "【直近の会話】で判断すること。\n---\n"
     ),
-    "watch-assistant": (
+    "watch": (
         "【ウォッチアシスタント】時計から送られた短いメッセージです。"
-        "音声で読み上げやすい簡潔な返答をしてください。\n---\n"
+        "時計では長いやり取りを前提にしません。確実に答えられる簡単なことだけ"
+        "短く返し、それ以外は 1行目に " + DISPATCH_MARKER + " とだけ書いて"
+        "2行目以降にMuseへの短い引き継ぎメモを書く（自分で判断・推測しない）。"
+        "返答は短く、現在時刻は【現在時刻】を正とする。\n---\n"
+    ),
+    "earbuds": (
+        "【イヤホン音声アシスタント】耳で聞く前提の音声メッセージです。"
+        "即答できるものは読み上げやすく簡潔な文で返し、"
+        "文脈・判断・実データ・操作が必要なものは 1行目に "
+        + DISPATCH_MARKER + " とだけ書いて2行目以降にMuseへの短い引き継ぎメモを書く。"
+        "現在時刻は【現在時刻】を正とする。\n---\n"
     ),
 }
+# Backward-compatible alias key for existing callers/tests; canonical
+# resolution maps watch-assistant -> watch before lookup.
+SOURCE_PREFIXES["watch-assistant"] = SOURCE_PREFIXES["watch"]
+
+
+def _canonical_source(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    source = raw.strip()
+    if not source:
+        return None
+    source = SOURCE_ALIASES.get(source, source)
+    return source if source in CANONICAL_SOURCES else None
+
+
+def _source_chat_budget(source: str) -> float | None:
+    if source == "watch":
+        return WATCH_CHAT_TIMEOUT
+    if source == "earbuds":
+        return EARBUDS_CHAT_TIMEOUT
+    return None
+
+
+def _log_chat_event(
+    source: str,
+    result: str,
+    elapsed_ms: int,
+    *,
+    queue_id: str | None = None,
+    failure: str | None = None,
+    text_len: int | None = None,
+) -> None:
+    parts = [
+        f"chat source={source} result={result} elapsed_ms={elapsed_ms}",
+    ]
+    if queue_id:
+        parts.append(f"queue_id={queue_id}")
+    if failure:
+        parts.append(f"failure={failure}")
+    if text_len is not None:
+        parts.append(f"text_len={text_len}")
+    print(" ".join(parts), flush=True)
+
 
 STATIC_CACHE_IMMUTABLE = "public, max-age=300"
 # Vite emits content-hashed files under assets/; they never change in place.
@@ -816,7 +896,12 @@ def _append_chat_log(
 ) -> None:
     with lock, _file_lock(config.chat_log_path):
         entries = _load_chat_log(config.chat_log_path)
-        entry: dict[str, Any] = {"role": role, "text": text, "at": iso_now()}
+        entry: dict[str, Any] = {
+            "role": role,
+            "text": text,
+            "at": iso_now(),
+            "source": "unified-pwa",
+        }
         if extra:
             entry.update(extra)
         entries.append(entry)
@@ -833,21 +918,36 @@ def _opencode_reply(
     *,
     directory: str | None = None,
     timeout: float | None = None,
+    total_timeout: float | None = None,
     title: str = "unified-pwa sidebar",
 ) -> str:
     """One stateless round trip: fresh session, fast default model.
 
     Chat replies run in a scratch directory (no repository exploration);
     small UI edits run in the app directory so the agent can edit
-    frontend/src/ with its file tools.
+    frontend/src/ with its file tools. When ``total_timeout`` is given, the
+    session-create and message calls share one overall deadline so a voice
+    request cannot consume twice the ack budget.
     """
     base = config.opencode_base_url.rstrip("/")
     wait = timeout if timeout is not None else config.chat_timeout
+    deadline = (
+        time.monotonic() + total_timeout if total_timeout is not None else None
+    )
+
+    def call_timeout() -> float:
+        if deadline is None:
+            return wait
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("chat budget exceeded")
+        return min(wait, remaining)
+
     if directory is None:
         query = _directory_query(config)
     else:
         query = f"?directory={quote(directory, safe='')}"
-    created = _post_json(f"{base}/session{query}", {"title": title}, wait)
+    created = _post_json(f"{base}/session{query}", {"title": title}, call_timeout())
     if not (isinstance(created, dict) and isinstance(created.get("id"), str) and created["id"]):
         raise ChatError(502, "OpenCode API のセッション作成応答に id がありません")
     payload: dict[str, Any] = {"parts": [{"type": "text", "text": prompt}]}
@@ -857,13 +957,25 @@ def _opencode_reply(
             "modelID": config.chat_model_id,
         }
     message = _post_json(
-        f"{base}/session/{created['id']}/message{query}", payload, wait
+        f"{base}/session/{created['id']}/message{query}", payload, call_timeout()
     )
     return _extract_reply(message)
 
 
-def _fast_chat_reply(config: Config, prefix: str, text: str) -> str:
-    return _opencode_reply(config, prefix + text)
+def _fast_chat_reply(
+    config: Config,
+    prefix: str,
+    text: str,
+    *,
+    timeout: float | None = None,
+    total_timeout: float | None = None,
+) -> str:
+    return _opencode_reply(
+        config,
+        prefix + text,
+        timeout=timeout,
+        total_timeout=total_timeout,
+    )
 
 
 # --- Operation log + screen state (2026-12-30, user request) ---------------
@@ -1243,6 +1355,7 @@ AGENT_EVENT_LABELS = {
     "self_answer": "自己回答",
     "dispatch": "Museへディスパッチ",
     "fallback": "フォールバックでMuseへ",
+    "dispatch_failed": "Museへの投げ込み失敗",
     "edit_started": "UI編集開始",
     "edit_completed": "UI編集完了",
     "edit_failed": "UI編集失敗（Museへ）",
@@ -1526,15 +1639,65 @@ def _dispatch_to_muse(
     event_type: str = "dispatch",
     failure: str = "",
     handoff_note: str = "",
+    source: str = "unified-pwa",
+    elapsed_ms: int | None = None,
 ) -> dict[str, Any]:
-    item = _enqueue_muse(
-        config, lock, text, screen_state=screen_state, handoff_note=handoff_note
-    )
-    _append_chat_log(config, lock, "system", interim)
+    canonical = _canonical_source(source) or "unified-pwa"
+    try:
+        item = _enqueue_muse(
+            config,
+            lock,
+            text,
+            screen_state=screen_state,
+            handoff_note=handoff_note,
+            source=canonical,
+        )
+    except Exception as exc:  # noqa: BLE001 - never lose the request or its record
+        failure_name = type(exc).__name__
+        message = (
+            f"Museへの投げ込みに失敗しました（{failure_name}）。"
+            "依頼は記録に残しています。"
+        )
+        extra: dict[str, Any] = {
+            "source": canonical,
+            "event": "dispatch_failed",
+            "failure": failure_name,
+        }
+        if elapsed_ms is not None:
+            extra["elapsed_ms"] = elapsed_ms
+        _append_chat_log(config, lock, "system", message, extra=extra)
+        detail: dict[str, Any] = {"failure": failure_name}
+        if elapsed_ms is not None:
+            detail["elapsed_ms"] = elapsed_ms
+        record_agent_event(
+            config, lock, "dispatch_failed",
+            source=canonical, user_text=text, reply=message, detail=detail,
+        )
+        return {
+            "reply": message,
+            "dispatched": False,
+            "error": message,
+            "failure": failure_name,
+            "queue_id": None,
+        }
+    extra = {
+        "source": canonical,
+        "event": event_type,
+        "queue_id": item["id"],
+    }
+    if failure:
+        extra["failure"] = failure
+    if elapsed_ms is not None:
+        extra["elapsed_ms"] = elapsed_ms
+    _append_chat_log(config, lock, "system", interim, extra=extra)
+    detail = {"queue_id": item["id"]}
+    if failure:
+        detail["failure"] = failure
+    if elapsed_ms is not None:
+        detail["elapsed_ms"] = elapsed_ms
     record_agent_event(
         config, lock, event_type,
-        user_text=text, reply=interim,
-        detail={"queue_id": item["id"], **({"failure": failure} if failure else {})},
+        source=canonical, user_text=text, reply=interim, detail=detail,
     )
     return {"reply": interim, "dispatched": True, "queue_id": item["id"]}
 
@@ -1542,28 +1705,36 @@ def _dispatch_to_muse(
 def handle_chat(
     config: Config, lock: threading.Lock, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    source = payload.get("source")
-    if not isinstance(source, str) or not source.strip():
+    raw_source = payload.get("source")
+    if not isinstance(raw_source, str) or not raw_source.strip():
         raise ChatError(400, "source is required")
-    source = source.strip()
-    prefix = SOURCE_PREFIXES.get(source)
-    if prefix is None:
-        raise ChatError(400, f"unsupported source: {source}")
+    source = _canonical_source(raw_source)
+    if source is None:
+        raise ChatError(400, f"unsupported source: {raw_source.strip()}")
+    prefix = SOURCE_PREFIXES[source]
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ChatError(400, "text is required")
     text = text.strip()
+    started = time.monotonic()
     # The client attaches what the user is looking at right now. Persist it
-    # as the latest screen state and hand a compact summary to both the
-    # fast sidebar agent and (on dispatch) Muse.
+    # as the latest screen state and hand a compact summary to the PWA
+    # resident agent only; voice sources never carry PWA context.
     snapshot = None
     prior_chat: list[dict[str, Any]] = []
     if source == "unified-pwa":
         # Capture history before appending the current message so the
         # stateless fast agent can resolve references to the previous
         # exchange (the chat log is the record; it was not being passed).
-        prior_chat = _load_chat_log(config.chat_log_path)[-8:]
-        _append_chat_log(config, lock, "user", text)
+        prior_chat = [
+            entry
+            for entry in _load_chat_log(config.chat_log_path)
+            if (_canonical_source(entry.get("source")) or "unified-pwa")
+            == "unified-pwa"
+        ][-8:]
+        _append_chat_log(
+            config, lock, "user", text, extra={"source": source}
+        )
         if isinstance(payload.get("screen_state"), dict):
             try:
                 save_screen_state(config, lock, payload)
@@ -1577,12 +1748,22 @@ def handle_chat(
             SCREEN_STATE_FRESH_MINUTES,
         ):
             snapshot = None  # stale snapshot: do not present it as "now"
-    context_text = (
-        f"\n【現在時刻】{jst_label(iso_now())}（Asia/Tokyo）。"
-        "時刻や経過時間はこの現在時刻を使って答えてください。"
-        "以下の操作ログ・画面状態の時刻は過去の記録であり、現在時刻ではない。"
-        "ログが古い・無い場合は、その旨を踏まえて答えてください。\n---\n"
-    )
+    else:
+        _append_chat_log(
+            config, lock, "user", text, extra={"source": source}
+        )
+    if source == "unified-pwa":
+        context_text = (
+            f"\n【現在時刻】{jst_label(iso_now())}（Asia/Tokyo）。"
+            "時刻や経過時間はこの現在時刻を使って答えてください。"
+            "以下の操作ログ・画面状態の時刻は過去の記録であり、現在時刻ではない。"
+            "ログが古い・無い場合は、その旨を踏まえて答えてください。\n---\n"
+        )
+    else:
+        context_text = (
+            f"\n【現在時刻】{jst_label(iso_now())}（Asia/Tokyo）。"
+            "時刻や経過時間はこの現在時刻を使って答えてください。\n---\n"
+        )
     if source == "unified-pwa" and prior_chat:
         role_labels = {
             "user": "本人",
@@ -1617,52 +1798,129 @@ def handle_chat(
         recent = activity_summary(fresh_events)
         if recent:
             context_text += "\n【直近の操作】\n" + recent + "\n---\n"
-    started = time.monotonic()
+    budget = _source_chat_budget(source)
     try:
-        reply = _fast_chat_reply(config, prefix + context_text, text)
+        if budget is None:
+            reply = _fast_chat_reply(config, prefix + context_text, text)
+        else:
+            reply = _fast_chat_reply(
+                config,
+                prefix + context_text,
+                text,
+                timeout=budget,
+                total_timeout=budget,
+            )
     except Exception as exc:  # noqa: BLE001 - fall back to Muse dispatch
-        if source != "unified-pwa":
-            if isinstance(exc, ChatError):
-                raise
-            raise ChatError(502, f"OpenCode API との通信に失敗しました ({type(exc).__name__})")
-        return _dispatch_to_muse(
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        failure_name = type(exc).__name__
+        result = _dispatch_to_muse(
             config,
             lock,
             text,
-            "即時エージェントが応答できないため、Museに聞いています。返答はここに追記されます。",
-            screen_state=snapshot,
+            FALLBACK_INTERIM_BY_SOURCE[source],
+            screen_state=snapshot if source == "unified-pwa" else None,
             event_type="fallback",
-            failure=type(exc).__name__,
+            failure=failure_name,
+            source=source,
+            elapsed_ms=elapsed_ms,
         )
+        if result.get("dispatched"):
+            _log_chat_event(
+                source, "fallback", elapsed_ms,
+                queue_id=result.get("queue_id"),
+                failure=failure_name,
+                text_len=len(text),
+            )
+        else:
+            _log_chat_event(
+                source, "dispatch_failed", elapsed_ms,
+                failure=result.get("failure") or failure_name,
+                text_len=len(text),
+            )
+        return result
     elapsed_ms = int((time.monotonic() - started) * 1000)
-    if source == "unified-pwa" and reply.lstrip().startswith(EDIT_MARKER):
-        instruction = reply.lstrip()[len(EDIT_MARKER):].strip() or text
-        return _start_edit_job(config, lock, text, instruction, snapshot)
-    if source == "unified-pwa" and reply.lstrip().startswith(DISPATCH_MARKER):
+    stripped = reply.lstrip()
+    if source == "unified-pwa" and stripped.startswith(EDIT_MARKER):
+        instruction = stripped[len(EDIT_MARKER):].strip() or text
+        result = _start_edit_job(config, lock, text, instruction, snapshot)
+        _log_chat_event(source, "edit", elapsed_ms, text_len=len(text))
+        return result
+    if stripped.startswith(DISPATCH_MARKER):
         # Text after the marker is a handoff note for Muse, not display
         # text; the user sees the fixed interim sentence.
-        handoff_note = reply.lstrip()[len(DISPATCH_MARKER):].strip()
-        return _dispatch_to_muse(
-            config, lock, text, DISPATCH_INTERIM,
-            screen_state=snapshot, handoff_note=handoff_note,
+        handoff_note = stripped[len(DISPATCH_MARKER):].strip()
+        result = _dispatch_to_muse(
+            config, lock, text, DISPATCH_INTERIM_BY_SOURCE[source],
+            screen_state=snapshot if source == "unified-pwa" else None,
+            handoff_note=handoff_note,
+            event_type="dispatch",
+            source=source,
+            elapsed_ms=elapsed_ms,
         )
-    if source == "unified-pwa":
-        _append_chat_log(config, lock, "assistant", reply)
+        if result.get("dispatched"):
+            _log_chat_event(
+                source, "dispatch", elapsed_ms,
+                queue_id=result.get("queue_id"),
+                text_len=len(text),
+            )
+        else:
+            _log_chat_event(
+                source, "dispatch_failed", elapsed_ms,
+                failure=result.get("failure"),
+                text_len=len(text),
+            )
+        return result
+    if source != "unified-pwa" and stripped.startswith(EDIT_MARKER):
+        # [[EDIT]] is PWA-only. Voice entries never start an edit job;
+        # hand the request to Muse instead of dropping it.
+        handoff_note = stripped[len(EDIT_MARKER):].strip() or text
+        result = _dispatch_to_muse(
+            config, lock, text, DISPATCH_INTERIM_BY_SOURCE[source],
+            screen_state=None,
+            handoff_note=handoff_note,
+            event_type="dispatch",
+            source=source,
+            elapsed_ms=elapsed_ms,
+        )
+        if result.get("dispatched"):
+            _log_chat_event(
+                source, "dispatch", elapsed_ms,
+                queue_id=result.get("queue_id"),
+                text_len=len(text),
+            )
+        else:
+            _log_chat_event(
+                source, "dispatch_failed", elapsed_ms,
+                failure=result.get("failure"),
+                text_len=len(text),
+            )
+        return result
+    _append_chat_log(
+        config, lock, "assistant", reply, extra={"source": source}
+    )
     record_agent_event(
         config, lock, "self_answer",
         source=source, user_text=text, reply=reply,
         detail={"elapsed_ms": elapsed_ms},
     )
+    _log_chat_event(
+        source, "self_answer", elapsed_ms, text_len=len(text)
+    )
     return {"reply": reply, "dispatched": False}
 
 
+def _entry_source(entry: dict[str, Any]) -> str:
+    return _canonical_source(entry.get("source")) or "unified-pwa"
+
+
 def chat_history(config: Config, source: str) -> dict[str, Any]:
-    if source not in SOURCE_PREFIXES:
+    canonical = _canonical_source(source)
+    if canonical is None:
         raise ChatError(400, f"unsupported source: {source}")
-    if source != "unified-pwa":
-        return {"messages": []}
     messages = []
     for entry in _load_chat_log(config.chat_log_path):
+        if _entry_source(entry) != canonical:
+            continue
         if entry.get("role") not in ("user", "assistant", "muse", "system"):
             continue
         if not isinstance(entry.get("text"), str) or not entry["text"].strip():
@@ -1679,11 +1937,13 @@ def chat_history(config: Config, source: str) -> dict[str, Any]:
         messages.append(message)
     # Pending Muse items drive the sidebar progress indicator: while the
     # user waits for the dispatched reply, the UI shows elapsed time instead
-    # of silence (2026-12-30 user request).
+    # of silence (2026-12-30 user request). Filtered per source so voice
+    # traffic never changes the PWA sidebar.
     pending = [
         item
         for item in _load_muse_queue(config.muse_queue_path)
         if item.get("status") == "pending"
+        and _entry_source(item) == canonical
     ]
     created = [str(item.get("created_at")) for item in pending if item.get("created_at")]
     return {
@@ -1735,29 +1995,44 @@ def _enqueue_muse(
     text: str,
     screen_state: dict[str, Any] | None = None,
     handoff_note: str = "",
+    source: str = "unified-pwa",
 ) -> dict[str, Any]:
-    snapshot = screen_state if screen_state is not None else latest_screen_state(config)
-    if snapshot is not None and not _is_fresh(
-        snapshot.get("received_at") or snapshot.get("at"), SCREEN_STATE_FRESH_MINUTES
-    ):
+    canonical = _canonical_source(source) or "unified-pwa"
+    if canonical == "unified-pwa":
+        snapshot = screen_state if screen_state is not None else latest_screen_state(config)
+        if snapshot is not None and not _is_fresh(
+            snapshot.get("received_at") or snapshot.get("at"),
+            SCREEN_STATE_FRESH_MINUTES,
+        ):
+            snapshot = None
+        events = recent_activity(config, 30)
+        screen_summary = screen_state_summary(snapshot)
+        recent_summary = activity_summary(events)
+    else:
+        # PWA screen state / operation log never travel with voice queues.
         snapshot = None
-    events = recent_activity(config, 30)
+        events = []
+        screen_summary = ""
+        recent_summary = ""
     item = {
         "id": uuid.uuid4().hex[:12],
         "text": text.strip(),
         "status": "pending",
         "reply": "",
+        "source": canonical,
         "created_at": iso_now(),
         "answered_at": None,
+        "acked": False,
+        "acked_at": None,
         # Sidebar agent's handoff memo for Muse; not shown to the user.
         "handoff_note": handoff_note.strip()[:1000],
         # What the user was looking at and doing when they asked, so the
         # dispatched Muse can answer in context. Fresh data is also
-        # available via GET /api/context.
+        # available via GET /api/context. PWA-only (empty for voice).
         "screen_state": snapshot,
-        "screen_state_summary": screen_state_summary(snapshot),
+        "screen_state_summary": screen_summary,
         "recent_activity": events,
-        "recent_activity_summary": activity_summary(events),
+        "recent_activity_summary": recent_summary,
     }
     with lock, _file_lock(config.muse_queue_path):
         items = _load_muse_queue_strict(config.muse_queue_path)
@@ -1800,20 +2075,35 @@ def muse_queue_add(config: Config, lock: threading.Lock, payload: dict[str, Any]
     if not isinstance(text, str) or not text.strip():
         raise BadRequestError(400, "text is required")
     text = text.strip()
+    raw_source = payload.get("source", "unified-pwa")
+    source = _canonical_source(raw_source)
+    if source is None:
+        raise BadRequestError(400, f"unsupported source: {raw_source}")
     existing = _recent_same_question(config, text)
     if existing is not None:
-        return {"id": existing["id"], "status": existing.get("status"), "deduped": True}
+        return {
+            "id": existing["id"],
+            "status": existing.get("status"),
+            "source": _entry_source(existing),
+            "deduped": True,
+        }
     already_in_chat = _chat_already_has_question(config, text)
-    item = _enqueue_muse(config, lock, text)
+    item = _enqueue_muse(config, lock, text, source=source)
     if not already_in_chat:
-        _append_chat_log(config, lock, "user", text)
-        _append_chat_log(config, lock, "system", "Museに聞いています。返答はここに追記されます。")
+        _append_chat_log(
+            config, lock, "user", text, extra={"source": source}
+        )
+        _append_chat_log(
+            config, lock, "system", DISPATCH_INTERIM_BY_SOURCE[source],
+            extra={"source": source, "event": "dispatch", "queue_id": item["id"]},
+        )
     record_agent_event(
         config, lock, "dispatch",
+        source=source,
         user_text=text,
         detail={"queue_id": item["id"], "via": "muse-queue-api"},
     )
-    return {"id": item["id"], "status": "pending"}
+    return {"id": item["id"], "status": "pending", "source": source}
 
 
 def muse_queue_list(config: Config, pending_only: bool = False) -> dict[str, Any]:
@@ -1821,6 +2111,57 @@ def muse_queue_list(config: Config, pending_only: bool = False) -> dict[str, Any
     if pending_only:
         items = [item for item in items if item.get("status") == "pending"]
     return {"items": list(reversed(items))}
+
+
+def muse_queue_item(config: Config, item_id: Any) -> dict[str, Any]:
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise BadRequestError(400, "id is required")
+    item_id = item_id.strip()
+    for item in _load_muse_queue(config.muse_queue_path):
+        if item.get("id") == item_id:
+            reply = item.get("reply")
+            return {
+                "ok": True,
+                "id": item_id,
+                "source": _entry_source(item),
+                "status": item.get("status") or "pending",
+                "reply": reply if isinstance(reply, str) else "",
+                "created_at": item.get("created_at"),
+                "answered_at": item.get("answered_at"),
+                "acked": bool(item.get("acked")),
+                "acked_at": item.get("acked_at"),
+            }
+    raise BadRequestError(404, "queue item not found")
+
+
+def muse_queue_ack(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    item_id = payload.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise BadRequestError(400, "id is required")
+    item_id = item_id.strip()
+    with lock, _file_lock(config.muse_queue_path):
+        items = _load_muse_queue_strict(config.muse_queue_path)
+        for item in items:
+            if item.get("id") != item_id:
+                continue
+            if item.get("status") != "answered":
+                raise BadRequestError(409, "queue item is not answered yet")
+            already = bool(item.get("acked"))
+            if not already:
+                item["acked"] = True
+                item["acked_at"] = iso_now()
+                _save_muse_queue(config.muse_queue_path, items)
+            return {
+                "ok": True,
+                "id": item_id,
+                "status": "answered",
+                "acked": True,
+                "acked_at": item.get("acked_at"),
+                "already_acked": already,
+            }
+    raise BadRequestError(404, "queue item not found")
 
 
 def muse_queue_reply(config: Config, lock: threading.Lock, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1846,30 +2187,49 @@ def muse_queue_reply(config: Config, lock: threading.Lock, payload: dict[str, An
                     # the reply in the chat history.
                     return {"ok": True, "id": item_id, "status": "answered",
                             "deduped": True}
+                item_source = _entry_source(item)
+                item["source"] = item_source
                 item["reply"] = reply
                 item["status"] = "answered"
                 item["answered_at"] = iso_now()
+                item.setdefault("acked", False)
+                item.setdefault("acked_at", None)
                 if extra.get("continue_url"):
                     item["continue_url"] = extra["continue_url"]
                 _save_muse_queue(config.muse_queue_path, items)
-                _append_chat_log(config, lock, "muse", reply, extra=extra)
-                return {"ok": True, "id": item_id, "status": "answered"}
+                _append_chat_log(
+                    config, lock, "muse", reply,
+                    extra={**extra, "source": item_source},
+                )
+                return {"ok": True, "id": item_id, "status": "answered",
+                        "source": item_source}
         # The item is gone (lost write, manual cleanup, ...). The answer
         # must still reach the user: record it in the chat log and leave a
         # tombstone so a retry stays idempotent instead of 404ing.
+        raw_source = payload.get("source", "unified-pwa")
+        source = _canonical_source(raw_source)
+        if source is None:
+            raise BadRequestError(400, f"unsupported source: {raw_source}")
         items.append({
             "id": item_id,
             "text": "",
             "status": "answered",
             "reply": reply,
+            "source": source,
             "created_at": iso_now(),
             "answered_at": iso_now(),
+            "acked": False,
+            "acked_at": None,
             "recovered": True,
             **({"continue_url": extra["continue_url"]} if extra else {}),
         })
         _save_muse_queue(config.muse_queue_path, items)
-        _append_chat_log(config, lock, "muse", reply, extra=extra)
-        return {"ok": True, "id": item_id, "status": "answered", "recovered": True}
+        _append_chat_log(
+            config, lock, "muse", reply,
+            extra={**extra, "source": source},
+        )
+        return {"ok": True, "id": item_id, "status": "answered",
+                "recovered": True, "source": source}
 
 
 class UnifiedServer(ThreadingHTTPServer):
@@ -1991,6 +2351,17 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     200, muse_queue_list(self.unified_server.config, pending_only=True)
                 )
+            elif path == "/api/muse-queue/item":
+                params = parse_qs(urlsplit(self.path).query)
+                item_id = (params.get("id") or [""])[0]
+                try:
+                    self._send_json(
+                        200, muse_queue_item(self.unified_server.config, item_id)
+                    )
+                except BadRequestError as exc:
+                    self._send_json(
+                        exc.status, {"ok": False, "error": exc.message}
+                    )
             elif path == "/api/activity":
                 params = parse_qs(urlsplit(self.path).query)
                 try:
@@ -2082,6 +2453,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/muse-queue/reply":
                 payload = self._read_json_body()
                 result = muse_queue_reply(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/muse-queue/ack":
+                payload = self._read_json_body()
+                result = muse_queue_ack(
                     self.unified_server.config,
                     self.unified_server.queue_lock,
                     payload,
