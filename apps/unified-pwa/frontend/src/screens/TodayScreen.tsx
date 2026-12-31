@@ -9,7 +9,7 @@ import CardContent from "@mui/material/CardContent";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import StatusChip from "../components/StatusChip";
+import StatusChip, { itemHeaderSx } from "../components/StatusChip";
 import { logEvent } from "../activity";
 import type { ApiState, StatusItem } from "../types";
 import { splitTitle, statusLabel } from "../types";
@@ -53,14 +53,12 @@ function OvernightGroup({
                 disableGutters
               >
                 <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                  <Stack
-                    direction="row"
-                    spacing={1}
-                    sx={{ alignItems: "center", justifyContent: "space-between", width: "100%" }}
-                  >
-                    <Typography sx={{ fontWeight: 600 }}>{splitTitle(item.title || item.id).head}</Typography>
+                  <Box sx={itemHeaderSx}>
+                    <Typography sx={{ fontWeight: 600, minWidth: 0, overflowWrap: "anywhere" }}>
+                      {splitTitle(item.title || item.id).head}
+                    </Typography>
                     <StatusChip item={item} />
-                  </Stack>
+                  </Box>
                 </AccordionSummary>
                 <AccordionDetails>
                   {splitTitle(item.title || "").detail && (

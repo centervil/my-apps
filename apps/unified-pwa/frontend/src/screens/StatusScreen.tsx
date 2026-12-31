@@ -8,7 +8,7 @@ import MenuItem from "@mui/material/MenuItem";
 import Select from "@mui/material/Select";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import StatusChip from "../components/StatusChip";
+import StatusChip, { itemHeaderSx } from "../components/StatusChip";
 import { logEvent } from "../activity";
 import type { ApiState } from "../types";
 import { splitTitle, statusLabel } from "../types";
@@ -96,16 +96,15 @@ export default function StatusScreen({
               data-screen-status={statusLabel(item)}
             >
               <CardContent sx={{ "&:last-child": { pb: 2 } }}>
-                <Stack
-                  direction="row"
-                  spacing={1}
-                  sx={{ alignItems: "center", justifyContent: "space-between" }}
-                >
-                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                <Box sx={itemHeaderSx}>
+                  <Typography
+                    variant="subtitle1"
+                    sx={{ fontWeight: 600, minWidth: 0, overflowWrap: "anywhere" }}
+                  >
                     {splitTitle(item.title || item.id).head}
                   </Typography>
                   <StatusChip item={item} />
-                </Stack>
+                </Box>
                 {splitTitle(item.title || "").detail && (
                   <Typography variant="body2" color="text.secondary">
                     {splitTitle(item.title || "").detail}
