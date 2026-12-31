@@ -1458,7 +1458,7 @@ class MainActivity : Activity() {
                                 meta = mapOf(
                                     "requestId" to id,
                                     "input" to inputSource,
-                                    "actionType" to response.actionType,
+                                    "actionType" to response.actionType.orEmpty(),
                                 ),
                             )
                             acknowledgeThrowIn(statusText = "記録しました")
