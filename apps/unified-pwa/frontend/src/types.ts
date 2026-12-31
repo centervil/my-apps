@@ -110,6 +110,16 @@ export const STATUS_LABELS: Record<string, string> = {
   waiting: "待ち",
 };
 
+// Ledger/status titles are often a whole paragraph (headline + detail
+// glued with ： or 。). Show the headline first and the rest as smaller
+// detail text; nobody reads a wall of text in a list (2026-12-31).
+export function splitTitle(title: string): { head: string; detail: string } {
+  const text = (title || "").trim();
+  const match = text.match(/^(.{4,60}?)[：。](.+)$/s);
+  if (!match) return { head: text, detail: "" };
+  return { head: match[1].trim(), detail: match[2].trim() };
+}
+
 export function statusLabel(item: StatusItem): string {
   return item.status_label || STATUS_LABELS[item.status] || item.status || "不明";
 }

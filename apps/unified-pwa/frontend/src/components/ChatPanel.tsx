@@ -117,7 +117,7 @@ export default function ChatPanel({
         ...prev,
         {
           role: result.dispatched || result.editing ? "system" : "assistant",
-          text: result.reply || "（返答がありませんでした）",
+          text: result.reply || "返答がありませんでした。",
         },
       ]);
       if (result.editing) {
@@ -156,7 +156,7 @@ export default function ChatPanel({
   return (
     <Stack spacing={1.5} sx={{ flex: 1, minHeight: 0, p: 2 }}>
       <Typography variant="body2" color="text.secondary">
-        アプリの中のエージェントが答えます。表示データの質問や見た目の小さな変更はここで処理し、本人の文脈・承諾が要るものだけMuseへ回します。
+        アプリのことはここで答えます。判断が要るものはMuseへ回します。
       </Typography>
       <Box
         ref={boxRef}
@@ -179,7 +179,7 @@ export default function ChatPanel({
       >
         {!messages.length && !busy && musePending.count === 0 && editPending.count === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ alignSelf: "center" }}>
-            メッセージを送ると、ここに返答が表示されます。
+            話しかけてください。
           </Typography>
         )}
         {messages.map((message, index) => (
@@ -191,15 +191,15 @@ export default function ChatPanel({
         ))}
         {busy && (
           <ProgressBubble
-            label="エージェントが考え中"
+            label="考え中"
             since={busySince}
             now={now}
           />
         )}
         {!busy && editPending.count > 0 && (
           <ProgressBubble
-            label="アプリ内で修正中"
-            note="終わったら結果がここに追記されます"
+            label="直しています"
+            note="終わったらここに出ます"
             since={Number.isNaN(editSince) ? null : editSince}
             now={now}
           />
@@ -208,10 +208,10 @@ export default function ChatPanel({
           <ProgressBubble
             label={
               musePending.count > 1
-                ? `Museが対応中（${musePending.count}件）`
-                : "Museが対応中"
+                ? `Museに確認中（${musePending.count}件）`
+                : "Museに確認中"
             }
-            note="返答はここに追記されます"
+            note="返答はここに出ます"
             since={Number.isNaN(pendingSince) ? null : pendingSince}
             now={now}
             muse
@@ -221,7 +221,7 @@ export default function ChatPanel({
       <Stack direction="row" spacing={1} sx={{ alignItems: "flex-end" }}>
         <TextField
           label="メッセージ"
-          placeholder="話しかける（修正指示もここから）"
+          placeholder="話しかける"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -437,7 +437,7 @@ function Bubble({ message, question }: { message: ChatMessage; question: string 
             color="text.secondary"
             sx={{ display: "block", mt: 0.5 }}
           >
-            ブラウザ（スマホではアプリ内ブラウザ）でMuse Webを開きます。続きの文脈もコピーするので、担当スレッドに貼って続けてください。
+            文脈をコピーして開きます。貼り付けて続けてください。
           </Typography>
         </Box>
       )}

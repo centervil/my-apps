@@ -83,7 +83,7 @@ EDIT_MARKER = "[[EDIT]]"
 # handoff-memo phrasing ("〜とのことです") shown to the user
 # (2026-12-31 feedback). The model's own text after the marker is kept
 # as a handoff note on the queue item, never displayed.
-DISPATCH_INTERIM = "Museに確認しています。少し待ってください。返答はここに追記されます。"
+DISPATCH_INTERIM = "Museに確認しています。返答はここに出ます。"
 
 # Voice entry interim/fallback lines. Per-entry wording stays separate from
 # the PWA wording: watch is a throw-in surface (shortest ack), earbuds are
@@ -94,7 +94,7 @@ DISPATCH_INTERIM_BY_SOURCE = {
     "earbuds": "Museに聞いてます。返ってきたら読み上げます。",
 }
 FALLBACK_INTERIM_BY_SOURCE = {
-    "unified-pwa": "即時エージェントが応答できないため、Museに聞いています。返答はここに追記されます。",
+    "unified-pwa": "ここでは答えられないため、Museに確認しています。返答はここに出ます。",
     "watch": "Museに聞いてます。",
     "earbuds": "Museに聞いてます。返ってきたら読み上げます。",
 }
@@ -137,7 +137,10 @@ APP_VERSION = "2026-12-30.3"
 SOURCE_PREFIXES = {
     "unified-pwa": (
         "あなたはこのアプリ（Museホーム）の中に住む常駐エージェントです。"
-        "アプリに閉じた話は最大限あなた自身で処理してください。簡潔に答えてください。\n"
+        "アプリに閉じた話は最大限あなた自身で処理してください。\n"
+        "答え方は短く。2つ以上並べるときは箇条書き（- ）にする。"
+        "長い文章は書かない。英語を直訳したような言い回し（例：次の一手）は使わず、"
+        "普通の日本語で書く。\n"
         + APP_KNOWLEDGE
         + "【自分で処理する】（1）【表示データ】【ユーザーが今見ている画面】"
         "【直近の操作】から判断できる質問は、その場で答える。"
@@ -404,15 +407,15 @@ def _read_json_file(path: Path, warnings: list[str], label: str) -> Any:
     try:
         raw_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        warnings.append(f"{label}: ファイルが見つかりません")
+        warnings.append(f"{label}のデータがありません")
         return None
     except OSError as exc:
-        warnings.append(f"{label}: 読み込みに失敗しました ({exc.strerror or type(exc).__name__})")
+        warnings.append(f"{label}のデータを読み込めませんでした")
         return None
     try:
         return json.loads(raw_text)
     except json.JSONDecodeError as exc:
-        warnings.append(f"{label}: JSON が壊れています ({exc.msg})")
+        warnings.append(f"{label}のデータが壊れています")
         return None
 
 
@@ -479,7 +482,7 @@ def _derive_waiting(
     if raw is None:
         return []
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
-        warnings.append("waiting.json: items 配列が見つかりません")
+        warnings.append("要対応のデータが読み取れませんでした")
         return []
     result: list[dict[str, Any]] = []
     for entry in raw["items"]:
@@ -533,7 +536,7 @@ def _derive_status(
     if raw is None:
         return empty, [], None
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
-        warnings.append("status.json: items 配列が見つかりません")
+        warnings.append("運用データが読み取れませんでした")
         return empty, [], None
     generated_at = _str_or_none(raw.get("generated_at"))
 
@@ -1561,12 +1564,9 @@ def _run_edit_job(
     with _edit_jobs_lock:
         _edit_jobs.pop(job_id, None)
     if failure is None:
-        files = "、".join(p.removeprefix("apps/unified-pwa/") for p in changed)
         _append_chat_log(
             config, lock, "assistant",
-            f"アプリ内で修正しました。{summary.strip()[:300]}\n"
-            f"（変更: {files}。リロードで反映されます。本番未反映の変更として表示され、"
-            "固まったらPRで正規反映します）",
+            f"直しました。{summary.strip()[:300]}",
         )
         record_agent_event(
             config, lock, "edit_completed",
@@ -1577,8 +1577,7 @@ def _run_edit_job(
     else:
         _append_chat_log(
             config, lock, "system",
-            f"アプリ内での修正に失敗したため（{failure}）、Museに聞いています。"
-            "返答はここに追記されます。",
+            "ここでは直せなかったため、Museに確認しています。返答はここに出ます。",
         )
         item = _enqueue_muse(
             config, lock,
@@ -1604,7 +1603,7 @@ def _start_edit_job(
     job_id = uuid.uuid4().hex[:12]
     with _edit_jobs_lock:
         _edit_jobs[job_id] = {"id": job_id, "created_at": iso_now()}
-    interim = "アプリ内で修正しています。終わったらここに結果を追記します。"
+    interim = "直しています。終わったらここに出ます。"
     _append_chat_log(config, lock, "system", interim)
     record_agent_event(
         config, lock, "edit_started",
@@ -1655,8 +1654,8 @@ def _dispatch_to_muse(
     except Exception as exc:  # noqa: BLE001 - never lose the request or its record
         failure_name = type(exc).__name__
         message = (
-            f"Museへの投げ込みに失敗しました（{failure_name}）。"
-            "依頼は記録に残しています。"
+            "Museへ送れませんでした。"
+            "内容は記録に残しています。"
         )
         extra: dict[str, Any] = {
             "source": canonical,

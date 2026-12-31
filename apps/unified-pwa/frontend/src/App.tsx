@@ -166,21 +166,25 @@ export default function App() {
   const updatedLabel = (() => {
     if (!data) return loadError ? "読み込みに失敗しました" : "読み込み中…";
     const parsed = new Date(data.generated_at);
-    return "更新: " + (Number.isNaN(parsed.getTime()) ? data.generated_at : parsed.toLocaleString("ja-JP"));
+    if (Number.isNaN(parsed.getTime())) return "";
+    return parsed.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) + " 更新";
   })();
 
   // Data age per screen: generated_at is only when the server assembled the
   // response; the underlying sources can be hours older. Show each source's
   // own timestamp so stale data never reads as current (2026-12-30).
-  const SOURCE_BY_TAB: Record<TabKey, { key: string; label: string }> = {
-    morning: { key: "status", label: "運用データ" },
-    manga: { key: "manga", label: "本棚データ" },
-    waiting: { key: "waiting", label: "対応待ち台帳" },
-    ops: { key: "status", label: "運用データ" },
+  const SOURCE_BY_TAB: Record<TabKey, { key: string; label: string; staleAfter: number }> = {
+    morning: { key: "status", label: "運用データ", staleAfter: 120 },
+    // Manga cards carry their own added date; an old source timestamp just
+    // means no new episode, not stale data.
+    manga: { key: "manga", label: "本棚", staleAfter: 60 * 72 },
+    // The waiting ledger syncs every 6 hours by design.
+    waiting: { key: "waiting", label: "要対応", staleAfter: 60 * 7 },
+    ops: { key: "status", label: "運用データ", staleAfter: 120 },
   };
   const freshness = (() => {
     if (!data?.sources) return null;
-    const { key, label } = SOURCE_BY_TAB[tab];
+    const { key, label, staleAfter } = SOURCE_BY_TAB[tab];
     const source = data.sources[key];
     if (!source || source.age_minutes == null) return null;
     const age = source.age_minutes;
@@ -198,7 +202,7 @@ export default function App() {
           minute: "2-digit",
         })
       : "";
-    return { label, ageLabel, stamp, stale: age >= 120 };
+    return { label, ageLabel, stamp, stale: age >= staleAfter };
   })();
 
   const statusStrip = (
@@ -220,15 +224,10 @@ export default function App() {
       aria-label="状態ストリップ"
     >
       <Chip label={`承諾待ち ${data ? approval : "-"} 件`} size="small" sx={pillSx} />
-      <Chip
-        label={`夜中 ${data ? `完了${data.overnight.done.length}・失敗${data.overnight.failed.length}` : "-"}`}
-        size="small"
-        sx={pillSx}
-      />
       <Chip label={`要対応 ${data ? waitingPending : "-"} 件`} size="small" sx={pillSx} />
-      {data?.live_edit.dirty && (
+      {data && data.overnight.failed.length > 0 && (
         <Chip
-          label={`本番未反映の変更 ${data.live_edit.files.length} 件`}
+          label={`止まっているもの ${data.overnight.failed.length} 件`}
           size="small"
           color="warning"
           sx={{ fontWeight: 700 }}
@@ -305,7 +304,7 @@ export default function App() {
         )}
         {data && data.warnings.length > 0 && (
           <Alert severity="warning" sx={{ mb: 1.5 }}>
-            <strong>データの注意事項</strong>
+            <strong>データが取れていないところがあります</strong>
             <ul style={{ margin: "4px 0 0", paddingLeft: 20 }}>
               {data.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
@@ -349,15 +348,15 @@ export default function App() {
           ))}
         </Tabs>
 
-        {freshness && (
-          <Alert
-            severity={freshness.stale ? "warning" : "info"}
-            sx={{ mb: 2 }}
-            role="status"
-          >
-            {freshness.label}は {freshness.stamp} 時点（{freshness.ageLabel}）のものです
-            {freshness.stale ? "。古い可能性があります。" : "。"}
+        {freshness && freshness.stale && (
+          <Alert severity="warning" sx={{ mb: 2 }} role="status">
+            {freshness.label}は {freshness.stamp} 時点（{freshness.ageLabel}）です。古い可能性があります。
           </Alert>
+        )}
+        {freshness && !freshness.stale && (
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.5 }}>
+            {freshness.label}：{freshness.stamp} 時点（{freshness.ageLabel}）
+          </Typography>
         )}
 
         {data ? (

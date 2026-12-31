@@ -1,6 +1,7 @@
 import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
 import CardContent from "@mui/material/CardContent";
+import Chip from "@mui/material/Chip";
 import FormControl from "@mui/material/FormControl";
 import InputLabel from "@mui/material/InputLabel";
 import MenuItem from "@mui/material/MenuItem";
@@ -10,7 +11,7 @@ import Typography from "@mui/material/Typography";
 import StatusChip from "../components/StatusChip";
 import { logEvent } from "../activity";
 import type { ApiState } from "../types";
-import { statusLabel } from "../types";
+import { splitTitle, statusLabel } from "../types";
 
 export type OpsFilter = "all" | "attention" | "active" | "done";
 
@@ -38,9 +39,6 @@ export default function StatusScreen({
     const key = statusLabel(item);
     counts[key] = (counts[key] || 0) + 1;
   });
-  const summary = Object.keys(counts)
-    .map((key) => `${key} ${counts[key]}`)
-    .join(" / ");
 
   return (
     <Box>
@@ -65,23 +63,29 @@ export default function StatusScreen({
             }}
           >
             <MenuItem value="all">すべて</MenuItem>
-            <MenuItem value="attention">要対応（承諾待ち・停滞・待ち）</MenuItem>
+            <MenuItem value="attention">確認待ち・止まっているもの</MenuItem>
             <MenuItem value="active">進行中</MenuItem>
             <MenuItem value="done">完了</MenuItem>
           </Select>
         </FormControl>
       </Stack>
 
-      <Typography color="text.secondary" variant="body2" sx={{ mb: 2 }}>
-        全 {data.ops.length} 件: {summary || "なし"}
-        {data.ops.some((item) => item.stale)
-          ? `（うち長期未更新 ${data.ops.filter((item) => item.stale).length} 件）`
-          : ""}
-        。新しい順に表示しています。
-      </Typography>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mb: 2 }}>
+        {Object.keys(counts).map((key) => (
+          <Chip key={key} label={`${key} ${counts[key]}`} size="small" variant="outlined" />
+        ))}
+        {data.ops.some((item) => item.stale) && (
+          <Chip
+            label={`しばらく動きなし ${data.ops.filter((item) => item.stale).length}`}
+            size="small"
+            color="warning"
+            variant="outlined"
+          />
+        )}
+      </Stack>
 
       {!items.length ? (
-        <Typography color="text.secondary">該当する項目はありません。</Typography>
+        <Typography color="text.secondary">ありません。</Typography>
       ) : (
         <Stack spacing={1.5}>
           {items.map((item) => (
@@ -98,14 +102,21 @@ export default function StatusScreen({
                   sx={{ alignItems: "center", justifyContent: "space-between" }}
                 >
                   <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                    {item.title || item.id}
+                    {splitTitle(item.title || item.id).head}
                   </Typography>
                   <StatusChip item={item} />
                 </Stack>
-                {item.next_action && <Typography>次の一手: {item.next_action}</Typography>}
+                {splitTitle(item.title || "").detail && (
+                  <Typography variant="body2" color="text.secondary">
+                    {splitTitle(item.title || "").detail}
+                  </Typography>
+                )}
+                {item.next_action && (
+                  <Typography variant="body2">次：{item.next_action}</Typography>
+                )}
                 {item.due && (
-                  <Typography color="error" sx={{ fontWeight: 600 }}>
-                    期限: {item.due}
+                  <Typography variant="body2" color="error" sx={{ fontWeight: 600 }}>
+                    期限：{item.due}
                   </Typography>
                 )}
               </CardContent>
