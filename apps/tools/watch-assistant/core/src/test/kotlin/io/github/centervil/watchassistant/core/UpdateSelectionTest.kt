@@ -229,7 +229,7 @@ class CertificatePinTest {
 
 class UpdateIntervalTest {
     @Test
-    fun checkIntervalIsSixHours() {
-        assertEquals(6L * 60 * 60 * 1000, AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS)
+    fun checkIntervalIsOneHour() {
+        assertEquals(1L * 60 * 60 * 1000, AssistantProtocol.UPDATE_CHECK_INTERVAL_MILLIS)
     }
 }

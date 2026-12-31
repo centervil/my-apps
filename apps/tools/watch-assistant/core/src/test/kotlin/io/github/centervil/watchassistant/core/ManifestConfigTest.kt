@@ -99,6 +99,11 @@ class ManifestConfigTest {
         ).readText()
         assertTrue(phoneBoot.contains("UpdateScheduler.enqueuePeriodic"))
 
+        val phoneListener = rootFile(
+            "phone/src/main/java/io/github/centervil/watchassistant/phone/messaging/PhoneAssistantListenerService.kt",
+        ).readText()
+        assertTrue(phoneListener.contains("UpdateScheduler.enqueuePeriodic"))
+
         val wearMain = rootFile(
             "wear/src/main/java/io/github/centervil/watchassistant/wear/MainActivity.kt",
         ).readText()

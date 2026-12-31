@@ -20,6 +20,7 @@ import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
 import io.github.centervil.watchassistant.phone.update.UpdateManager
+import io.github.centervil.watchassistant.phone.update.UpdateScheduler
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -35,6 +36,7 @@ class PhoneAssistantListenerService : WearableListenerService() {
         store = CompanionHubStore(applicationContext)
         ProvisioningManager(applicationContext, logger).ensureCode()
         updateManager = UpdateManager(applicationContext, logger)
+        UpdateScheduler.enqueuePeriodic(applicationContext, logger)
         updateManager.checkOnLaunch(trigger = "service")
     }
 
