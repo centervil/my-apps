@@ -17,7 +17,7 @@ export default function StatusChip({ item }: { item: StatusItem }) {
   return (
     <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", flexShrink: 0 }}>
       {item.stale && (
-        <Chip label="長期未更新" color="warning" size="small" sx={{ fontWeight: 700 }} />
+        <Chip label="動きなし" color="warning" size="small" sx={{ fontWeight: 700 }} />
       )}
       <Chip
         label={statusLabel(item)}

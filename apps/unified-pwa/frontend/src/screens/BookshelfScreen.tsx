@@ -47,7 +47,7 @@ export default function BookshelfScreen({
       </Typography>
       {!active.length ? (
         <Typography color="text.secondary" sx={{ mb: 3 }}>
-          全部読み終わりました。おつかれさまでした。
+          未読はありません。
         </Typography>
       ) : (
         <Box
@@ -76,12 +76,9 @@ export default function BookshelfScreen({
               <CardContent sx={{ flex: 1 }}>
                 <Stack direction="row" spacing={1} sx={{ mb: 1, flexWrap: "wrap" }}>
                   {item.app && <Chip label={item.app} size="small" />}
-                  <Chip
-                    label={item.status_label || "未読"}
-                    size="small"
-                    color="success"
-                    variant="outlined"
-                  />
+                  {item.status_label && item.status_label !== "未読" && (
+                    <Chip label={item.status_label} size="small" variant="outlined" />
+                  )}
                 </Stack>
                 <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
                   {item.series || item.title}
@@ -116,10 +113,10 @@ export default function BookshelfScreen({
                       logEvent("link_open", { href: item.url!.slice(0, 300) })
                     }
                   >
-                    ビューワーを開く
+                    読む
                   </Button>
                 ) : (
-                  <Typography color="text.secondary">URL未設定</Typography>
+                  <Typography color="text.secondary">リンクなし</Typography>
                 )}
                 <Button variant="outlined" onClick={() => markRead(item)}>
                   読んだ
@@ -134,7 +131,7 @@ export default function BookshelfScreen({
         読んだもの（{read.length}）
       </Typography>
       {!read.length ? (
-        <Typography color="text.secondary">読んだものはまだありません。</Typography>
+        <Typography color="text.secondary">まだありません。</Typography>
       ) : (
         <List disablePadding>
           {read.map((item) => (
@@ -161,7 +158,7 @@ export default function BookshelfScreen({
         open={!!undoItem}
         autoHideDuration={8000}
         onClose={() => setUndoItem(null)}
-        message={undoItem ? `${undoItem.title} を読んだことにしました` : ""}
+        message={undoItem ? "読んだことにしました" : ""}
         action={
           <Button
             color="inherit"

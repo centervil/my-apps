@@ -8,6 +8,7 @@ import ListItemIcon from "@mui/material/ListItemIcon";
 import ListItemText from "@mui/material/ListItemText";
 import Typography from "@mui/material/Typography";
 import type { ApiState, WaitingItem } from "../types";
+import { splitTitle } from "../types";
 
 // 要対応: インボックス型（Linear / Gmail）。チェックで拾い待ちへ。
 function WaitingRow({
@@ -35,10 +36,14 @@ function WaitingRow({
           />
         </ListItemIcon>
         <ListItemText
-          primary={item.title}
+          primary={splitTitle(item.title).head}
           secondary={
-            (item.thread || "スレッド未設定") +
-            (item.due ? `／期限: ${item.due}` : "")
+            [
+              splitTitle(item.title).detail,
+              item.due ? `期限：${item.due}` : "",
+            ]
+              .filter(Boolean)
+              .join("　") || undefined
           }
           slotProps={{ primary: { sx: { fontWeight: 600, overflowWrap: "anywhere" } } }}
         />
@@ -59,10 +64,10 @@ export default function WaitingScreen({
   return (
     <Box>
       <Typography variant="h6" component="h2" sx={{ mb: 1 }}>
-        要対応（{active.length}）
+        残っているもの（{active.length}）
       </Typography>
       {!active.length ? (
-        <Typography color="text.secondary">未対応の項目はありません。</Typography>
+        <Typography color="text.secondary">残っているものはありません。</Typography>
       ) : (
         <List disablePadding>
           {active.map((item) => (
@@ -73,10 +78,10 @@ export default function WaitingScreen({
 
       <Divider sx={{ my: 3 }} />
       <Typography variant="h6" component="h2" sx={{ mb: 1 }}>
-        拾い待ち（チェック済み {picked.length}）
+        チェック済み（{picked.length}）
       </Typography>
       {!picked.length ? (
-        <Typography color="text.secondary">チェック済みの項目はありません。</Typography>
+        <Typography color="text.secondary">まだありません。</Typography>
       ) : (
         <List disablePadding>
           {picked.map((item) => (

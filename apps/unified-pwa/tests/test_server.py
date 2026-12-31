@@ -571,7 +571,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
         )
         history = server.chat_history(config, "unified-pwa")
         self.assertEqual("assistant", history["messages"][-1]["role"])
-        self.assertIn("アプリ内で修正しました", history["messages"][-1]["text"])
+        self.assertIn("直しました", history["messages"][-1]["text"])
         self.assertEqual(
             [], server.muse_queue_list(config, pending_only=True)["items"]
         )
@@ -603,7 +603,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
                 config, lock, {"source": "unified-pwa", "text": "状況は？"}
             )
         self.assertTrue(result["dispatched"])
-        self.assertIn("Museに聞いています", result["reply"])
+        self.assertIn("Museに確認しています", result["reply"])
         pending = server.muse_queue_list(config, pending_only=True)["items"]
         self.assertEqual("状況は？", pending[0]["text"])
 
@@ -832,7 +832,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
         with mock.patch.object(
             server,
             "urlopen",
-            side_effect=self._fake_opencode("[[MUSE]]\nMuseに聞いています。", calls),
+            side_effect=self._fake_opencode("[[MUSE]]\nMuseに確認しています。", calls),
         ):
             result = server.handle_chat(
                 config,
@@ -1098,7 +1098,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
         # Dispatch via marker.
         with mock.patch.object(
             server, "urlopen",
-            side_effect=self._fake_opencode("[[MUSE]]\nMuseに聞いています。", calls),
+            side_effect=self._fake_opencode("[[MUSE]]\nMuseに確認しています。", calls),
         ):
             result = server.handle_chat(
                 config, lock, {"source": "unified-pwa", "text": "決めて"}
@@ -1218,7 +1218,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
         lock = threading.RLock()
         server._append_chat_log(config, lock, "user", "消えた質問")
         server._append_chat_log(
-            config, lock, "system", "Museに聞いています。返答はここに追記されます。"
+            config, lock, "system", "Museに確認しています。返答はここに追記されます。"
         )
         added = server.muse_queue_add(config, lock, {"text": "消えた質問"})
         self.assertEqual("pending", added["status"])
@@ -1509,7 +1509,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
                 config, lock, {"source": "watch", "text": "投げ込み失敗テスト"}
             )
         self.assertFalse(result["dispatched"])
-        self.assertIn("Museへの投げ込みに失敗", result["reply"])
+        self.assertIn("Museへ送れませんでした", result["reply"])
         self.assertTrue(result.get("error"))
         log = json.loads(self.chat_log_path.read_text(encoding="utf-8"))
         self.assertEqual(["user", "system"], [e["role"] for e in log])
