@@ -36,3 +36,15 @@
 - [ ] 29. CI 成功確認と PR 作成（Muse がマージ・タグ・署名・Release・実機/エミュレータ検証）
 - [ ] 30. エミュレータで聞き取り中・部分結果・処理中・結果・エラー・タイマー画面の見た目と遷移を確認
 - [x] 31. watch5 454x454 でタイマー画面ボタンが1行・全文表示されるよう、PillButton 文字14sp/左右余白8dp、リング96dp、ボタン高48dp・間隔6dpへ調整し、収まりテストを追加
+
+## 追加: コンパニオンハブ＋スマホ側入口（v0.4.0）
+- [x] 32. docs/issues/298 に v0.4.0 設計（/api/chat、queue永続化、ポーリング、ack、outbox、音声フォーカス、Android制約、debug注入）を記載
+- [x] 33. core テスト先行追加（応答判定・ポーリング間隔/期限・queue codec/遷移・ack再試行・outbox・音声経路・分割・watchタイムアウト・不変条件）
+- [x] 34. core `CompanionHub.kt` 実装と `AssistantProtocol`/`AssistantResponse` 更新
+- [x] 35. phone HTTP クライアントを `/api/chat` 契約へ置換、即答/投げ込み/失敗の応答とログ
+- [x] 36. phone queue/outbox 永続化、CompanionHubService（FGS・段階ポーリング・ack再試行）、起動/再起動復帰
+- [x] 37. phone 返答配達（イヤホン判定、一時フォーカス、TTS分割、停止アクション、通知、未接続時ウォッチ送信）
+- [x] 38. phone VoiceInteractionService / ASSIST 入口（即聞き取り・部分結果・ローカル定型・earbuds送信）
+- [x] 39. wear 応答の dispatched 処理、タイムアウト7秒化、queue返答受信（振動+表示）
+- [x] 40. debug 専用モックサーバー・注入 receiver・release 分離、backend テスト
+- [ ] 41. README / docs / 日本語開発ログ更新、core/backend テスト・コンパイル・DEX検査、PR 作成

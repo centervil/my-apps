@@ -186,11 +186,21 @@ class BackendEndpointTest {
     }
 
     @Test
-    fun buildsRequestUrl() {
+    fun buildsChatAndQueueUrls() {
         assertEquals(
-            "http://100.64.0.10:8787/assistant/request",
-            BackendEndpoint.requestUrl("http://100.64.0.10:8787/"),
+            "http://100.64.0.10:8787/api/chat",
+            BackendEndpoint.chatUrl("http://100.64.0.10:8787/"),
         )
-        assertEquals("", BackendEndpoint.requestUrl("not a url"))
+        assertEquals("", BackendEndpoint.chatUrl("not a url"))
+        assertEquals(
+            "http://100.64.0.10:8787/api/muse-queue/item?id=abc123",
+            BackendEndpoint.queueItemUrl("http://100.64.0.10:8787", "abc123"),
+        )
+        assertEquals(
+            "http://100.64.0.10:8787/api/muse-queue/ack",
+            BackendEndpoint.queueAckUrl("http://100.64.0.10:8787/"),
+        )
+        assertEquals("", BackendEndpoint.queueItemUrl("bad", "abc"))
+        assertEquals("", BackendEndpoint.queueAckUrl(""))
     }
 }

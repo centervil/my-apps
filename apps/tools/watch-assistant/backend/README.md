@@ -42,3 +42,14 @@ WATCH_ASSISTANT_TOKEN="任意の共有トークン" python3 echo_server.py --hos
 cd apps/tools/watch-assistant/backend
 python3 -m unittest -v
 ```
+
+## モック Muse サーバ（v0.4.0 コンパニオンハブ検証用）
+
+`mock_muse_server.py` は `/api/chat`・`/api/muse-queue/item`・`/api/muse-queue/ack` を
+標準ライブラリのみで実装した検証用モックです。詳細は `apps/tools/watch-assistant/README.md` を参照してください。
+
+```bash
+python3 mock_muse_server.py --host 127.0.0.1 --port 8787
+# 投げ込みの回答遅延を短縮する例
+MOCK_ANSWER_DELAY_SEC=1 python3 mock_muse_server.py
+```

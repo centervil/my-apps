@@ -1,8 +1,11 @@
 # Watch Assistant（Galaxy Watch 5 プロトタイプ）
 
 Wear OS ウォッチで一発起動→即聞き取りし、タイマー／アラームは時計内で実行、それ以外は
-スマホ経由（Tailscale 前提）でバックエンドへ送って返答を読み上げる自作アシスタントの第1段階です。
-詳細な設計は [docs/issues/274/design.md](../../../docs/issues/274/design.md) を参照してください。
+スマホ経由（Tailscale 前提）でバックエンドへ送って返答を読み上げる自作アシスタントです。
+v0.4.0 でスマホ側にコンパニオンハブ（`/api/chat` 受け口、queue 永続化・段階ポーリング・ack再試行・outbox再送・返答配達）と
+ASSIST 入口（Buds 長押し等）を追加しました。詳細な設計は
+[docs/issues/274/design.md](../../../docs/issues/274/design.md) と
+[docs/issues/298/design.md](../../../docs/issues/298/design.md) の第12章を参照してください。
 
 ## 構成
 
@@ -10,9 +13,9 @@ Wear OS ウォッチで一発起動→即聞き取りし、タイマー／アラ
 apps/tools/watch-assistant/
 ├── core/     時間解析・ルーティング・プロトコル・更新判定（純粋 Kotlin、JVM テスト）
 ├── wear/     Wear OS アプリ（音声認識、タイマー、Tile、Complication、更新、ログ）
-├── phone/    スマホコンパニオン（Data Layer 受信 → HTTP → 応答返送、設定画面）
+├── phone/    スマホコンパニオン（Data Layer 受信、コンパニオンハブ、ASSIST 入口、設定画面）
 ├── scripts/  tailnet 内で実行する後署名スクリプト（鍵生成はしない）
-└── backend/  Python 標準ライブラリのみの echo サーバ
+└── backend/  Python 標準ライブラリのみの echo サーバ・モック Muse サーバ
 ```
 
 - applicationId は wear / phone 共通で `io.github.centervil.watchassistant`（Data Layer の要件。実運用では同一署名鍵で署名する）。
@@ -80,6 +83,31 @@ WATCH_ASSISTANT_TOKEN="<共有トークン>" python3 echo_server.py --host 0.0.0
 - トークンを設定した場合は `Authorization: Bearer <共有トークン>` が必須になります。
 - リポジトリやログに実際の tailnet アドレス・トークンを書かないでください。
 
+## バックエンド（モック Muse）の起動
+
+コンパニオンハブの即答・投げ込み（queue）・ack を手元で検証するための標準ライブラリ製モックです。
+
+```bash
+cd apps/tools/watch-assistant/backend
+MOCK_MUSE_TOKEN="<共有トークン>" MOCK_ANSWER_DELAY_SEC=5   python3 mock_muse_server.py --host 0.0.0.0 --port 8787
+```
+
+環境変数:
+
+| 変数 | 既定値 | 説明 |
+| --- | --- | --- |
+| `MOCK_MUSE_HOST` | `127.0.0.1` | 待受アドレス（`--host` が優先） |
+| `MOCK_MUSE_PORT` | `8787` | 待受ポート（`--port` が優先） |
+| `MOCK_MUSE_TOKEN` | 空（認証なし） | 設定すると `Authorization: Bearer <token>` 必須（`--token` が優先） |
+| `MOCK_ANSWER_DELAY_SEC` | `5` | 投げ込み項目が answered になるまでの秒数（`--answer-delay` が優先） |
+| `MOCK_DISPATCH_TRIGGER` | `投げ込み` | この文字列を含む発話を投げ込み扱いにする（`--trigger` が優先） |
+
+- `POST /api/chat` `{source: "watch"|"earbuds", text}`: 通常は即答（`dispatched: false`）、
+  `text` に `投げ込み` を含むと `dispatched: true` と `queue_id` を返します。
+- `GET /api/muse-queue/item?id=<id>`: `pending` / `answered`（`reply` 付き）を返します。
+- `POST /api/muse-queue/ack` `{id}`: answered なら冪等成功（`already_acked`）、pending は 409、未知 id は 404。
+- 発話本文・返答本文はログに出さず、文字数・状態のみ記録します。テストは `python3 -m unittest -v` で実行されます。
+
 ## 初回配置手順（手動）
 
 1. **バックエンドを起動**する（上記）。
@@ -141,6 +169,36 @@ WATCH_ASSISTANT_TOKEN="<共有トークン>" python3 echo_server.py --host 0.0.0
   無い端末では「音声認識を利用できません」と表示します。
 - 画面は丸型ベゼル内に収まるよう、丸型インセットと system bar / display cutout を padding に反映します。
 
+## スマホ側アシスタント入口とコンパニオンハブ（v0.4.0）
+
+- スマホのデフォルトアシスタントに `Watch Assistant`（phone 側の `PhoneAssistantVoiceInteractionService`）を設定すると、
+  Buds 長押し等の ASSIST 起動で `AssistActivity` が即時に ja-JP 部分結果を表示しながら聞き取ります。
+  必要権限はマイク（`RECORD_AUDIO`）と通知（`POST_NOTIFICATIONS`）です。
+  ADB での確認例:
+  ```bash
+  adb shell cmd role add-role-holder android.app.role.ASSISTANT \
+    io.github.centervil.watchassistant/io.github.centervil.watchassistant.phone.assist.PhoneAssistantVoiceInteractionService
+  ```
+- タイマー・アラームはスマホ内で `AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM`（`EXTRA_SKIP_UI=true`）を実行し、
+  入力は `earbuds` として送信しません。それ以外は `POST /api/chat`（`source: "earbuds"`）へ送ります。
+  即答時はイヤホン接続なら一時フォーカス＋TTS、未接続なら画面表示（振動あり）で終了します。
+  投げ込み時は中継文を即返し、queue に永続化して `CompanionHubService` が返答を待ちます。
+- ウォッチからの依頼は `source: "watch"` で即答/投げ込みを返します。投げ込み時はスマホが queue を15秒→30秒→60秒間隔
+  （全体2時間）でポーリングし、回答後に配達します。
+- 返答配達:
+  - イヤホン（A2DP/SCO/有線/USB）接続時: 一時フォーカス取得 → 停止アクション付き通知 → TTS（ja-JP、120文字分割）→ フォーカス解放 → ack。
+  - 未接続時: TTS・スピーカー・フォーカス取得は行わず、通知＋Data Layer `/assistant/queue_reply` で
+    ウォッチを振動・表示させてから ack。ウォッチ側は背面なら pending に保存し、次回起動/通知タップ相当で表示します。
+  - ack は冪等で5秒から60秒上限の再試行（期限24時間）。配達着手前に状態を永続化し、再読み上げを防止します。
+- 送信前の確実な失敗（未接続・名前解決不可等）のみ outbox に最大5件・試行5回・期限10分・30/60/120/240秒で再送します。
+  送信後のタイムアウトやHTTPエラーは二重送信防止のため自動再送しません。直近のリクエストID 50件で重複を防止します。
+- スマホの `CompanionHubService` は `foregroundServiceType="dataSync"` の最小通知で処理中のみ常駐し、
+  起動時・受信時・アプリ起動時・`BOOT_COMPLETED` で必要な場合に再開します。Android 12+ の FGS 起動制限や
+  メーカー独自の電池最適化で止まる場合があるため、その場合はログ（`hub_start_failed` 等）を確認してください。
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` は要求しません。
+- ログには発話本文・返答本文を残さず、`textLen` / `replyLen` / `queueId` / `source` / 状態・遅延のみ記録します。
+  発話・返答の本文の正本はサーバー側の chat-log です。
+
 ## デバッグ用の発話テキスト注入（debug ビルドのみ）
 
 debug ビルドでは、音声認識を介さずに intent extra で発話テキストを注入できます。エミュレータで
@@ -195,11 +253,31 @@ adb shell am start -S \
   ```
   CI の build ジョブ（PR/main）と release ジョブ（タグ）でも同じ DEX 文字列検査を行い、マーカーが含まれていれば失敗します。
 
+### スマホ側の返答注入・停止（debug ビルドのみ）
+
+phone の debug ビルドには検証用の `DebugHubReceiver` があり、モックサーバーの返答を待たずに配達経路を確認できます。
+release ビルドには receiver もマーカー文字列も含まれず、CI の DEX 検査で `DEBUG_INJECT_REPLY` /
+`DEBUG_STOP_REPLY` / `debug_inject_reply` が検出された場合は失敗します。
+
+```bash
+# 返答を注入して配達（イヤホン判定は端末状態に従う。force_headset=true|false で上書き可）
+adb shell am broadcast -a io.github.centervil.watchassistant.DEBUG_INJECT_REPLY \
+  --es reply "Museからのデバッグ返答です。" --es force_headset true
+# 読み上げ中に停止アクション相当を実行
+adb shell am broadcast -a io.github.centervil.watchassistant.DEBUG_STOP_REPLY
+```
+
+- 注入された項目は `answered` として保存され、サービスが `delivered` にしてから配達・ack を試みます。
+- 読み上げ停止・割り込み時は `reply_tts_interrupted`、フォーカス取得/解放は `reply_focus_acquired` /
+  `reply_focus_released`、通知は `reply_notification_posted` としてログに残ります。
+
 ## スマホ側の注意（Tailscale オフ時）
 
-スマホの Tailscale がオフ、またはバックエンドに届かない場合、ウォッチは応答待ちのタイムアウト
-（ウォッチ側20秒、スマホ側 connect 4秒/read 8秒）後に日本語のエラーを画面と音声で通知します。
-キューイングや公開経路へのフォールバックは第1段階では未実装です。
+スマホの Tailscale がオフ、またはバックエンドに届かない場合、ウォッチは応答待ちタイムアウト
+（ウォッチ側7秒、スマホ側 HTTP connect 1.5秒/read 4.0秒）後に短い日本語エラーを画面・振動・音声で通知します。
+スマホは未設定・到達不能など送信前の失敗を outbox に保存し、復帰後に最大5回まで再送します。
+送信後のタイムアウトや HTTP エラーは二重送信防止のため自動再送しません。返答のキューイングと配達は
+`CompanionHubService` が行いますが、OS の電池最適化等で停止した場合は次回起動時に永続化状態から再開します。
 
 ## リリースとアプリ内更新
 

@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.centervil.watchassistant.core.BackendEndpoint
+import io.github.centervil.watchassistant.phone.hub.CompanionHubService
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
@@ -29,6 +30,7 @@ class MainActivity : Activity() {
         val logger = EventLogger(this)
         updateManager = UpdateManager(applicationContext, logger)
         ProvisioningManager(applicationContext, logger).ensureCode()
+        CompanionHubService.startIfNeeded(applicationContext)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 48, 48, 48)

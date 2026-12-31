@@ -45,6 +45,8 @@ object ResponseDispatcher {
                     null
                 },
                 serverTime = optNullableString(obj, "serverTime"),
+                dispatched = obj.optBoolean("dispatched", false),
+                queueId = optNullableString(obj, "queue_id"),
             )
         } catch (_: Throwable) {
             null
