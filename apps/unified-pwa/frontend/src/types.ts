@@ -52,6 +52,8 @@ export interface MangaItem {
 export interface MangaReadFavorite {
   series: string;
   site?: string;
+  url?: string;
+  thumb?: string;
   position_episode: string | null;
   position_source: "home" | "declared" | "scan" | null;
   position_updated_at: string | null;
