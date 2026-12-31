@@ -66,6 +66,11 @@ export interface ApiState {
   counts: { waiting: number; approval: number };
   sources?: Record<string, SourceFreshness>;
   live_edit: { dirty: boolean; files: string[] };
+  health?: {
+    checked_at: string | null;
+    ok: boolean;
+    anomalies: Record<string, string>;
+  };
   warnings: string[];
 }
 

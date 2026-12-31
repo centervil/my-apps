@@ -1,0 +1,7 @@
+[Unit]
+Description=Mechanical health check for the unified PWA
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/workspace/my-apps
+ExecStart=/usr/bin/python3 %h/workspace/my-apps/apps/unified-pwa/deploy/health-check.py

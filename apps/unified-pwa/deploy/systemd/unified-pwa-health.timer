@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly health check for the unified PWA
+
+[Timer]
+OnCalendar=*:23
+Persistent=true
+RandomizedDelaySec=120
+Unit=unified-pwa-health.service
+
+[Install]
+WantedBy=timers.target
