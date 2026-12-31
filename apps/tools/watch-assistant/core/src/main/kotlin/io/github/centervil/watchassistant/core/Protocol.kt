@@ -5,7 +5,7 @@ object AssistantProtocol {
     const val PATH_RESPONSE = "/assistant/response"
     const val PATH_LOG_UPLOAD = "/assistant/log_upload"
     const val REQUEST_TIMEOUT_MILLIS = CompanionProtocol.WATCH_RESPONSE_TIMEOUT_MILLIS
-    const val UPDATE_CHECK_INTERVAL_MILLIS = 6L * 60 * 60 * 1000
+    const val UPDATE_CHECK_INTERVAL_MILLIS = 1L * 60 * 60 * 1000
     const val UPDATE_FAILURE_RETRY_INTERVAL_MILLIS = 15L * 60 * 1000
     const val RELEASE_TAG_PREFIX = "watch-assistant-v"
     const val UPDATE_REPOSITORY = "centervil/my-apps"
