@@ -8,6 +8,7 @@ existing data sources without becoming a source of truth itself:
 - GET  /api/state
 - POST /api/check
 - POST /api/manga/cards    (add an unread episode card, server-side)
+- POST /api/manga/read-marks (record read episodes from app read-mark scan)
 - POST /api/chat
 - POST /api/activity       (operation log ingest, batched)
 - GET  /api/activity       (recent operation log)
@@ -306,6 +307,8 @@ class Config:
     activity_log_path: Path = APP_DIR / "data" / "activity-log.jsonl"
     agent_events_path: Path = APP_DIR / "data" / "agent-events.jsonl"
     manga_cards_path: Path = APP_DIR / "data" / "manga-cards.json"
+    manga_read_log_path: Path = APP_DIR / "data" / "manga-read-log.jsonl"
+    manga_read_state_path: Path = APP_DIR / "data" / "manga-read-state.json"
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
     health_path: Path = APP_DIR / "data" / "health.json"
 
@@ -369,6 +372,12 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         activity_log_path=path_value("ACTIVITY_LOG_PATH", evidence_dir / "activity-log.jsonl"),
         agent_events_path=path_value("AGENT_EVENTS_PATH", evidence_dir / "agent-events.jsonl"),
         screen_state_path=path_value("SCREEN_STATE_PATH", evidence_dir / "screen-state.json"),
+        manga_read_log_path=path_value(
+            "MANGA_READ_LOG_PATH", evidence_dir / "manga-read-log.jsonl"
+        ),
+        manga_read_state_path=path_value(
+            "MANGA_READ_STATE_PATH", evidence_dir / "manga-read-state.json"
+        ),
         health_path=path_value("HEALTH_PATH", evidence_dir / "health.json"),
     )
 
@@ -632,6 +641,8 @@ def _manga_card(entry: Any, checks: dict[str, dict[str, bool]]) -> dict[str, Any
         ),
         "added_at": _str_or_none(entry.get("added_at")),
         "checked": bool(checks["manga"].get(item_id)),
+        "read_at": None,
+        "read_source": None,
     }
 
 
@@ -702,6 +713,125 @@ def add_manga_card(
     return {"ok": True, "id": stored["id"]}
 
 
+def load_read_state(path: Path) -> dict[str, Any]:
+    """Per-series read record: {series: {last_episode, episodes: {label:
+    {detected_at, source}}}}. Written only by record_read_marks and the
+    manual check path; a corrupt file reads as empty rather than crashing,
+    but record_read_marks refuses to overwrite a corrupt file."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {"series": {}, "updated_at": None}
+    if not isinstance(raw, dict) or not isinstance(raw.get("series"), dict):
+        return {"series": {}, "updated_at": None}
+    return {"series": raw["series"], "updated_at": raw.get("updated_at")}
+
+
+def _episode_number(label: str) -> int | None:
+    import re as _re
+
+    m = _re.search(r"(\d+)\s*$", label or "")
+    return int(m.group(1)) if m else None
+
+
+def record_read_marks(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Record read episodes detected from the Magapoke app read marks
+    (my-apps #324). Marks only ever turn shelf cards read, never unread;
+    un-reading stays a manual action. First detection per series+episode
+    is appended to the consumption log; repeats are idempotent."""
+    source = payload.get("source")
+    if source not in ("app-read-mark", "manual"):
+        raise BadRequestError(400, "source must be 'app-read-mark' or 'manual'")
+    marks = payload.get("marks")
+    if not isinstance(marks, list) or not marks:
+        raise BadRequestError(400, "marks must be a non-empty list")
+    cleaned: list[dict[str, str]] = []
+    for mark in marks:
+        if not isinstance(mark, dict):
+            raise BadRequestError(400, "each mark must be an object")
+        series = mark.get("series")
+        episode = mark.get("episode")
+        if not isinstance(series, str) or not series.strip():
+            raise BadRequestError(400, "mark.series is required")
+        if not isinstance(episode, str) or not episode.strip():
+            raise BadRequestError(400, "mark.episode is required")
+        cleaned.append(
+            {
+                "series": series.strip(),
+                "episode": episode.strip(),
+                "card_id": mark.get("card_id").strip()
+                if isinstance(mark.get("card_id"), str)
+                else "",
+            }
+        )
+    now = iso_now()
+    added = 0
+    cards_checked = 0
+    with lock:
+        if config.manga_read_state_path.is_file():
+            try:
+                json.loads(config.manga_read_state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise BadRequestError(
+                    500, "既読記録ファイルが壊れているため上書きしません"
+                ) from exc
+        state = load_read_state(config.manga_read_state_path)
+        checks = load_checks(config.checks_path)
+        log_lines: list[str] = []
+        for mark in cleaned:
+            entry = state["series"].setdefault(
+                mark["series"], {"last_episode": None, "episodes": {}}
+            )
+            if not isinstance(entry.get("episodes"), dict):
+                entry["episodes"] = {}
+            if mark["episode"] not in entry["episodes"]:
+                entry["episodes"][mark["episode"]] = {
+                    "detected_at": now,
+                    "source": source,
+                }
+                added += 1
+                log_lines.append(
+                    json.dumps(
+                        {
+                            "series": mark["series"],
+                            "episode": mark["episode"],
+                            "detected_at": now,
+                            "source": source,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            num = _episode_number(mark["episode"])
+            last = _episode_number(entry.get("last_episode") or "")
+            if num is not None and (last is None or num > last):
+                entry["last_episode"] = mark["episode"]
+            card_id = mark["card_id"]
+            if card_id and not checks["manga"].get(card_id):
+                checks["manga"][card_id] = True
+                cards_checked += 1
+        state["updated_at"] = now
+        _atomic_write_text(
+            config.manga_read_state_path,
+            json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        )
+        if log_lines:
+            config.manga_read_log_path.parent.mkdir(parents=True, exist_ok=True)
+            with config.manga_read_log_path.open("a", encoding="utf-8") as fh:
+                fh.write("\n".join(log_lines) + "\n")
+        if cards_checked:
+            save_checks(config.checks_path, checks)
+    return {
+        "ok": True,
+        "recorded": added,
+        "already_known": len(cleaned) - added,
+        "cards_checked": cards_checked,
+        "updated_at": now,
+    }
+
+
+
 def client_version(config: Config) -> str:
     """Version of the built frontend in public_dir, stamped by
     deploy/build-frontend.sh into version.json. Falls back to APP_VERSION
@@ -736,6 +866,14 @@ def build_state(config: Config) -> dict[str, Any]:
     waiting = _derive_waiting(config, checks, warnings)
     overnight, ops, status_generated_at = _derive_status(config, warnings)
     manga = _derive_manga(config, checks, warnings)
+    read_state = load_read_state(config.manga_read_state_path)
+    for card in manga:
+        series_entry = read_state["series"].get(card.get("series") or "")
+        if isinstance(series_entry, dict):
+            ep = (series_entry.get("episodes") or {}).get(card.get("episode") or "")
+            if isinstance(ep, dict):
+                card["read_at"] = ep.get("detected_at")
+                card["read_source"] = ep.get("source")
     manga_stamp = max(
         (c["added_at"] for c in manga if c.get("added_at")), default=None
     )
@@ -756,6 +894,17 @@ def build_state(config: Config) -> dict[str, Any]:
         "overnight": overnight,
         "ops": ops,
         "manga": manga,
+        "manga_read": {
+            "updated_at": read_state.get("updated_at"),
+            "series": {
+                name: {
+                    "last_episode": entry.get("last_episode"),
+                    "read_count": len(entry.get("episodes") or {}),
+                }
+                for name, entry in read_state["series"].items()
+                if isinstance(entry, dict)
+            },
+        },
         "counts": {
             "waiting": sum(1 for item in waiting if not item["checked"]),
             "approval": len(overnight["approval"]),
@@ -847,6 +996,30 @@ def apply_check(config: Config, lock: threading.Lock, payload: dict[str, Any]) -
             save_checks(config.checks_path, checks)
         except OSError as exc:
             raise BadRequestError(500, f"チェック状態を保存できません ({exc.strerror or type(exc).__name__})")
+    if kind == "manga" and checked:
+        # Record the manual read in the consumption log too (#324).
+        # Best effort: the check itself already succeeded.
+        try:
+            warnings: list[str] = []
+            for card in _derive_manga(config, load_checks(config.checks_path), warnings):
+                if card["id"] == key and card.get("series") and card.get("episode"):
+                    record_read_marks(
+                        config,
+                        lock,
+                        {
+                            "source": "manual",
+                            "marks": [
+                                {
+                                    "series": card["series"],
+                                    "episode": card["episode"],
+                                    "card_id": key,
+                                }
+                            ],
+                        },
+                    )
+                    break
+        except Exception:  # noqa: BLE001 - logging must not break the check
+            pass
     return {"ok": True, "kind": kind, "id": item_id, "checked": checked}
 
 
@@ -2445,6 +2618,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/check":
                 payload = self._read_json_body()
                 result = apply_check(
+                    self.unified_server.config,
+                    self.unified_server.checks_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/manga/read-marks":
+                payload = self._read_json_body()
+                result = record_read_marks(
                     self.unified_server.config,
                     self.unified_server.checks_lock,
                     payload,

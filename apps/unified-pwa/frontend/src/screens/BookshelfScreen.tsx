@@ -147,7 +147,13 @@ export default function BookshelfScreen({
             >
               <ListItemText
                 primary={item.title || item.id}
-                secondary={item.app || undefined}
+                secondary={
+                  item.read_at
+                    ? `${item.read_at.slice(0, 10)} ${
+                        item.read_source === "app-read-mark" ? "自動で記録" : "手動で記録"
+                      }`
+                    : item.app || undefined
+                }
               />
             </ListItem>
           ))}

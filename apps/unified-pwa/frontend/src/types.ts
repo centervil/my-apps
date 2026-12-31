@@ -45,6 +45,8 @@ export interface MangaItem {
   status_label?: string;
   added_at?: string;
   checked: boolean;
+  read_at?: string | null;
+  read_source?: string | null;
 }
 
 export interface SourceFreshness {
