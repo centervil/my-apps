@@ -41,31 +41,40 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Test echo backend
+      - name: Test backend
         working-directory: apps/tools/watch-assistant/backend
         run: python3 -m unittest -v
 
-      - name: Test core and build debug/release wear APKs
+      - name: Test core and build debug/release wear and phone APKs
         if: "!startsWith(github.ref, 'refs/tags/watch-assistant-v')"
         working-directory: apps/tools/watch-assistant
-        run: gradle --no-daemon :core:test :wear:assembleDebug :phone:assembleDebug :wear:assembleRelease
+        run: gradle --no-daemon :core:test :wear:assembleDebug :phone:assembleDebug :wear:assembleRelease :phone:assembleRelease
 
-      - name: Verify release APK has no debug-only injection marker
+      - name: Verify release APKs have no debug-only injection markers
         if: "!startsWith(github.ref, 'refs/tags/watch-assistant-v')"
         working-directory: apps/tools/watch-assistant
         run: |
-          python3 - wear/build/outputs/apk/release/wear-release-unsigned.apk <<'PY'
+          python3 - \
+            wear/build/outputs/apk/release/wear-release-unsigned.apk \
+            phone/build/outputs/apk/release/phone-release-unsigned.apk <<'PY'
           import sys
           import zipfile
 
-          needles = (b"DEBUG_UTTERANCE", b"debug_inject")
-          with zipfile.ZipFile(sys.argv[1]) as apk:
-              dex = b"".join(
-                  apk.read(name) for name in apk.namelist() if name.endswith(".dex")
-              )
-          if any(needle in dex for needle in needles):
-              raise SystemExit("debug-only utterance injection marker found in release APK")
-          print("release APK has no debug utterance injection marker")
+          checks = (
+              (sys.argv[1], (b"DEBUG_UTTERANCE", b"debug_inject")),
+              (
+                  sys.argv[2],
+                  (b"DEBUG_INJECT_REPLY", b"DEBUG_STOP_REPLY", b"debug_inject_reply"),
+              ),
+          )
+          for apk_path, needles in checks:
+              with zipfile.ZipFile(apk_path) as apk:
+                  dex = b"".join(
+                      apk.read(name) for name in apk.namelist() if name.endswith(".dex")
+                  )
+              if any(needle in dex for needle in needles):
+                  raise SystemExit(f"debug-only marker found in release APK: {apk_path}")
+              print(f"release APK has no debug-only markers: {apk_path}")
           PY
 
       - name: Test core on release tag
@@ -183,18 +192,25 @@ jobs:
           fi
           "$apksigner" verify --print-certs "$wear_debug"
           "$apksigner" verify --print-certs "$phone_debug"
-          python3 - "$wear_unsigned" <<'PY'
+          python3 - "$wear_unsigned" "$phone_unsigned" <<'PY'
           import sys
           import zipfile
 
-          needles = (b"DEBUG_UTTERANCE", b"debug_inject")
-          with zipfile.ZipFile(sys.argv[1]) as apk:
-              dex = b"".join(
-                  apk.read(name) for name in apk.namelist() if name.endswith(".dex")
-              )
-          if any(needle in dex for needle in needles):
-              raise SystemExit("debug-only utterance injection marker found in release APK")
-          print("release APK has no debug utterance injection marker")
+          checks = (
+              (sys.argv[1], (b"DEBUG_UTTERANCE", b"debug_inject")),
+              (
+                  sys.argv[2],
+                  (b"DEBUG_INJECT_REPLY", b"DEBUG_STOP_REPLY", b"debug_inject_reply"),
+              ),
+          )
+          for apk_path, needles in checks:
+              with zipfile.ZipFile(apk_path) as apk:
+                  dex = b"".join(
+                      apk.read(name) for name in apk.namelist() if name.endswith(".dex")
+                  )
+              if any(needle in dex for needle in needles):
+                  raise SystemExit(f"debug-only marker found in release APK: {apk_path}")
+              print(f"release APK has no debug-only markers: {apk_path}")
           PY
           sha256sum "$wear_unsigned" "$phone_unsigned" "$wear_debug" "$phone_debug" > dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt

@@ -284,3 +284,140 @@ Web 参照可能だったため以下を参照（2026-12-31）:
 - 再発防止テスト: `WearUiPolicyTest.timerButtonRowFitsWatch5RoundContentWithFullLabelsOnOneLine` で
   454x454（インセット67px・密度2.0）のコンテンツ幅/高さに対しボタン行・列が余裕を持って収まることを固定。
   併せて `WearUiInvariantTest` で PillButton がポリシー定数を使うこと、タイマー画面がポリシー定数を使うことを固定。
+
+## 12. コンパニオンハブ＋スマホ側入口（v0.4.0）
+
+### 12.1 着手時の実測確認
+- phone `PhoneAssistantListenerService` は Data Layer `/assistant/request` を受け、
+  `HttpBackendClient.postText` で旧 echo 形式 `POST /assistant/request {id,text,clientSentAt}` を呼んでいた。
+- phone には queue 永続化・ポーリング・音声フォーカス・TTS・通知・アシスタント入口が無かった。
+- wear は `AssistantProtocol.REQUEST_TIMEOUT_MILLIS=20_000` で無言待ちし、応答の `dispatched` を見ていなかった。
+- #299 で `POST /api/chat {source,text}` → `{reply,dispatched,queue_id}`、`GET /api/muse-queue/item?id=`、
+  `POST /api/muse-queue/ack {id}` が実装・本番反映済み。
+- phone/ wear は同一 applicationId・同一署名前提。phone の release は `run-as` 不可。
+
+### 12.2 コンパニオン→共通受け口
+- phone は Data Layer `PATH_REQUEST`（watch 内部トランスポート。旧 echo HTTP ではない）を受けたら
+  `POST {backend}/api/chat` に `{"source":"watch","text":...}` を送る。旧 echo HTTP `/assistant/request` 呼び出しは廃止。
+  互換は不要（#299 の `watch-assistant` alias はサーバー側に残るが、v0.4.0 は `watch` を送る）。
+- 応答の解釈は core `ChatOutcomeClassifier` で固定する:
+  - `dispatched=false` かつ `reply` 非空 → 即答。Data Layer 応答（`ok=true,text=reply,dispatched=false`）を返す。
+  - `dispatched=true` かつ `queue_id` 非空 → 投げ込み。中継文 `reply` を即 Data Layer 応答（`dispatched=true,queueId`）で返す。
+    watch は従来どおり表示/TTS/振動し、待機を終了する（聞き取り・オーディオは既存経路で解放）。
+    同時に phone は queue_id を永続化し、ポーリングを開始する。
+  - HTTP 非 2xx / 応答不正 / 到達不可 / タイムアウト → 失敗。watch にエラー応答を返し、表示+振動（既存 `finishWithReply`）させる。
+- HTTP タイムアウト: connect 1.5s、read 4.0s（最大 5.5s）。watch 側の無言タイムアウトは 20s→7s に短縮し、
+  失敗時も即エラー表示+振動する。サーバー側音声予算（watch 2.0s / earbuds 3.0s）と合わせ体感を壊さない。
+- 失敗時ログ: `chat_send` / `chat_self_answer` / `chat_dispatched` / `chat_failed` を phone `EventLogger` に残す。
+  発話本文はログに複製せず `text_len` のみ（記録の正本はサーバー側 chat-log）。
+
+### 12.3 再送キュー（outbox）の上限・期限・二重送信防止
+- 送達が確実に失敗した場合のみ永続 outbox に入れる（再送対象）:
+  - DNS 解決不能・接続拒否・接続タイムアウト等、リクエストボディを送る前の失敗。
+  - 送信後にタイムアウト/切断/HTTP 5xx/応答不正となった場合は「サーバーに届いて処理された可能性」があるため
+    自動再送しない（二重投げ込み・二重即答を防ぐ）。watch には失敗を返しログに残す。
+- 上限: `OUTBOX_MAX_ITEMS=5`（超過時は最古を `outbox_dropped reason=evicted` でログして破棄）、
+  `OUTBOX_MAX_ATTEMPTS=5`、期限 `OUTBOX_DEADLINE_MILLIS=10分`、再送間隔 30s→60s→120s→240s。
+- 重複防止: `requestId` をキーに outbox 内で一意。直近処理済み requestId を最大50件保持し、
+  同じ Data Layer リクエストの再配達は無視（`duplicate_request` ログ）。
+- outbox 消化はハブサービス起動時・受信時・次回スケジュールで行う。期限超過/試行上限は
+  `outbox_dropped reason=expired|max_attempts` でログして終了。
+
+### 12.4 queue 永続化・ポーリング・状態遷移
+- 永続化形式は core `MuseQueueCodec`（1行1項目、フィールドは URL-safe Base64）で文字列化し、
+  phone の SharedPreferences に保存する。再起動で消えない。
+- 状態: `PENDING`（投げ込み済み・返答待ち）→ `ANSWERED`（返答取得済み・未配達）→ `DELIVERED`（配達着手済み・ack待ち）→ 消去（ack成功）。
+  - `PENDING`: `GET /api/muse-queue/item?id=` を段階的間隔でポーリング。
+    15秒（〜60秒）→30秒（〜5分）→上限60秒。全体期限2時間。期限超過は `queue_poll_expired` で消去。
+  - `ANSWERED`: 配達処理へ。配達着手前に `DELIVERED` を永続化する（at-most-once。再起動しても読み上げを繰り返さない）。
+  - `DELIVERED`: ack のみ再試行（5s→10s→20s…上限60s、`QUEUE_ACK_DEADLINE=24時間`）。
+    ack 失敗は `queue_ack_failed` をログし、読み上げ自体は繰り返さない。期限超過は `queue_ack_expired` で消去。
+- ack 成功は項目を消去。ack はサーバー側で冪等（pending 409 / answered 200 / already_acked）。
+- ポーリングは Actions と無関係（端末内処理）。GitHub Actions の定期実行は追加しない。
+
+### 12.5 フォアグラウンドサービスと Android 制約
+- `CompanionHubService` を `dataSync` 型のフォアグラウンドサービスとして実装。
+  queue または outbox に処理対象がある間だけ起動し、空になったら `stopSelf()`。
+  常時通知は最小限（低重要度・ongoing「Museの返答を待っています」）で、待機が無いときは出さない。
+- 起動契機: 投げ込み発生時 / outbox 追加時 / MainActivity 起動時に処理対象があるとき /
+  BOOT_COMPLETED（保留項目があるとき）。`onStartCommand` はスケジュールされた次時刻に
+  `ScheduledExecutorService` でポーリング・ack・outbox を処理する。
+- Android 制約への設計判断:
+  - Android 12+ のバックグラウンドからの FGS 起動制限があるため、`startForegroundService` は try/catch し、
+    拒否時は `hub_start_failed` をログして永続 queue を残す。次回のアプリ起動・Data Layer 受信・boot で再開する。
+  - Android 14+ で必要な FGS 種別は `dataSync`。Android 15 の dataSync 6時間/24時間制限内に収まるよう
+    ポーリング期限を2時間とする。
+  - 電池最適化（Doze/OEM 殺害）は FGS で緩和するが保証しない。`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` は
+    追加しない（権限・ストア要件を重くするため）。端末側の電池制限で遅延・停止し得ることを未検証制約として明記。
+  - 追加権限は最小限: `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC`、`RECEIVE_BOOT_COMPLETED`、
+    スマホ側アシスタント用の `RECORD_AUDIO`、タイマー/アラーム用の `com.android.alarm.permission.SET_ALARM`。
+    `POST_NOTIFICATIONS` は既存。いずれも通常権限または実行時ダイアログで、課金・特権は無い。
+
+### 12.6 返答の配達（耳／未接続）
+- イヤホン接続判定は `AudioManager.getDevices(GET_DEVICES_OUTPUTS)` に
+  Bluetooth A2DP / Bluetooth SCO / 有線ヘッドセット / USB ヘッドセットが含まれるかで行う（接続=装着前提）。
+  判定は core `AudioRoutePolicy`、配達手順は core `DeliveryPolicy.plan(headsetConnected)` で固定。
+- 接続時:
+  1. `AudioFocusRequest`（`AUDIOFOCUS_GAIN_TRANSIENT`、AudioAttributes `USAGE_ASSISTANT`/`CONTENT_SPEECH`）を取得。
+     duck は採用しない: 返答を確実に聞き取れることと、返却後に再生アプリが自動再開する挙動を優先する。
+     duck/pause の実挙動は再生アプリ依存のため実機確認項目。
+  2. 通知（停止アクション付き）を出す。停止アクションは読み上げを中断しフォーカスを返却して ack へ進む
+     （耳を塞がない割り込み手段）。
+  3. 返答を文境界で最大120文字に分割（`ReplyTextChunker`）し、TTS（ja-JP）で順次読み上げ。
+  4. 完了・エラー・中断・フォーカス喪失のいずれでも `abandonAudioFocusRequest` してフォーカスを返却。
+  5. 完了後に `POST /api/muse-queue/ack`。失敗は再試行し、読み上げは繰り返さない。
+- 未接続時:
+  - TTS・フォーカス取得・スマホスピーカー出力は行わない（無音）。
+  - 通知（返答テキスト）とサーバー chat-log 記録のみ。加えて Data Layer `PATH_QUEUE_REPLY` で
+    接続中ウォッチへ返答を送り、ウォッチは振動+表示する（アプリ非前面でも振動、前面なら表示/TTS）。
+    ウォッチ不在・送信失敗は `reply_watch_send_failed` をログ。
+  - その後に ack。
+- ログ: `reply_delivery_start` / `reply_focus_acquired` / `reply_focus_released` / `reply_notification_posted` /
+  `reply_tts_start` / `reply_tts_done` / `reply_tts_interrupted` / `reply_watch_sent` / `queue_ack` /
+  `queue_ack_failed`。返答本文はログに保存せず長さのみ。
+
+### 12.7 スマホ側アシスタント入口（Buds 長押し）
+- phone に `PhoneVoiceInteractionService` / `PhoneVoiceInteractionSessionService` / `AssistActivity` を追加し、
+  デフォルトアシスタント候補に出るようにする。`AssistActivity` は `ACTION_ASSIST` でも起動可能。
+- 起動直後に `SpeechRecognizer`（ja-JP、部分結果）を開始し、部分結果を画面に即時表示。
+- 確定後は既存 core `CommandRouter` を再利用:
+  - タイマー/アラームは `AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM`（SKIP_UI）でローカル即実行し、
+    確認文を即返す。受け手が無い場合はエラー文言（スマホ側はフォールバックタイマー未実装のため範囲外）。
+  - それ以外は `POST /api/chat {source:"earbuds",text}`。
+    - 即答: イヤホン接続時はフォーカス一時取得→TTS→返却。未接続時はスマホスピーカーで鳴らさず画面表示のみ。
+    - 投げ込み: サーバー中継文「Museに聞いてます。返ってきたら読み上げます。」を即読み上げ/表示して
+      フォーカスを即返却し、queue を永続化してハブサービスへ渡し、Activity を終了する。返答は 12.6 と同じ経路。
+    - 到達不可等: 即エラー表示+振動（可能なら TTS）、ログ。
+- 画面ロック中・画面オフ: `AssistActivity` に `showWhenLocked` / `turnScreenOn` を設定し、
+  VoiceInteractionSession 経由の起動を試みる。ただしロック画面での音声認識・Activity 起動は
+  OS/OEM・デフォルトアシスタント設定・キーガード設定に依存し、保証できない（未検証制約として記録）。
+- 権限: `RECORD_AUDIO`（実行時許可が必要。未許可ならエラー表示と設定誘導）、`SET_ALARM`（通常）。
+
+### 12.8 ウォッチ側の変更
+- Data Layer 応答に `dispatched` / `queueId` を追加し、`Dispatcher`/`MainActivity` でログ `backend_dispatched` を残す。
+  投げ込み応答でも既存 `finishWithReply` で表示/TTS/振動して待機終了する（20秒待ちは廃止、7秒へ短縮）。
+- `PATH_QUEUE_REPLY` 受信サービスを追加。前面なら既存 UI へ返答を表示+TTS、背面でも振動し、
+  取得できなかった場合は通知（権限あり時）と保留保存で次回起動時に表示する。
+- 既存 UI（v0.3.0）、タイマー定型、自動更新、プロビジョニング、権限・ロール、orientation、debug 発話注入は維持。
+
+### 12.9 デバッグ検証手段（本番経路に影響なし）
+- `backend/mock_muse_server.py`（標準ライブラリのみ）: `/api/chat`、`/api/muse-queue/item`、`/api/muse-queue/ack`、`/health`。
+  発話に「投げ込み」を含むと dispatch（中継文、`queue_id` 発行）、それ以外は即答。返答は
+  `MOCK_ANSWER_DELAY_SEC`（既定5秒）後に answered になる。ack は冪等、pending へは 409。
+- phone debug ビルドのみの `DebugHubReceiver`（`phone/src/debug` と `src/debug/AndroidManifest.xml`）:
+  - `DEBUG_INJECT_REPLY`（extras: `reply`, `force_headset`）: ANSWERED 項目を注入して配達経路を実行。
+  - `DEBUG_STOP_REPLY`: 読み上げ中断（通知の停止アクションと同じ処理）。
+  - release APK には receiver・クラス・文字列を含めない（variant source set 分離 + DEX 検査）。
+- wear の既存 `DEBUG_UTTERANCE` で「即答」「投げ込み」「到達不可」を確認できる。
+
+### 12.10 テスト方針・Actions 使用量
+- core JUnit（テスト先行）: ChatOutcome 判定、ポーリング間隔/期限、queue 永続化 codec と状態遷移、
+  ack 再試行（読み上げ再実行なし）、outbox 上限/期限/再送可否/重複防止、イヤホン判定と配達計画順序、
+  返答分割、watch タイムアウト短縮、manifest/不変条件。
+- backend: mock_muse_server の unittest（既存 echo テストも維持）。
+- Android: kotlinc + android.jar API34 + 依存 jar で wear/phone の debug/release コンパイル確認。
+- CI: 既存 `Watch Assistant` workflow のみ。新規ワークフロー・定期実行・dispatch は追加しない（追加 0 分/月）。
+  PR 1回の実行時間は従来同等〜やや増（目安 2〜4 分）。月20回でも 40〜80 分/月（無料枠 2,000 分/月の 2〜4%）。
+  端末ポーリングはアプリ内処理であり Actions を消費しない。
+- 未検証: 実機での音声フォーカス/duck 挙動、ロック画面起動、OEM 電池最適化、Buds 長押し実機、
+  Data Layer 往復の実機確認は Muse が検証する。

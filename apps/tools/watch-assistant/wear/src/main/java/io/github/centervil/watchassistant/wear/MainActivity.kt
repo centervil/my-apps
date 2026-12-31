@@ -41,6 +41,7 @@ import io.github.centervil.watchassistant.core.WearUiPolicy
 import io.github.centervil.watchassistant.wear.debug.DebugUtterance
 import io.github.centervil.watchassistant.wear.logging.EventLogger
 import io.github.centervil.watchassistant.wear.logging.WearSettings
+import io.github.centervil.watchassistant.wear.messaging.QueueReplyBridge
 import io.github.centervil.watchassistant.wear.messaging.WearDataLayerTransport
 import io.github.centervil.watchassistant.wear.recognition.RecognitionServiceResolver
 import io.github.centervil.watchassistant.wear.speech.AssistantSpeaker
@@ -147,6 +148,7 @@ class MainActivity : Activity() {
             handleInjectedUtterance(text, inputSource)
         }
         if (injected) return
+        if (handleQueueReplyIntent(intent) || consumePendingQueueReply()) return
         ensurePermissionThenStart()
     }
 
@@ -167,6 +169,7 @@ class MainActivity : Activity() {
         if (debugUiApplied) return
         if (handleTimerFiredIntent(intent)) return
         hideTimerScreen()
+        if (handleQueueReplyIntent(intent) || consumePendingQueueReply()) return
         val injected = DebugUtterance.injectIfPresent(intent, logger) { text, inputSource ->
             handleInjectedUtterance(text, inputSource)
         }
@@ -178,13 +181,22 @@ class MainActivity : Activity() {
         super.onResume()
         activityResumed = true
         arcView.onHostResume()
+        QueueReplyBridge.setActiveListener { reply, queueId ->
+            runOnUiThread {
+                if (activityResumed && !isFinishing && !isDestroyed) {
+                    showQueueReply(reply, queueId, "foreground")
+                }
+            }
+        }
         mainHandler.removeCallbacks(clockTicker)
         mainHandler.post(clockTicker)
         if (timerScreenVisible) startTimerTicker()
+        if (consumePendingQueueReply()) return
     }
 
     override fun onPause() {
         activityResumed = false
+        QueueReplyBridge.setActiveListener(null)
         mainHandler.removeCallbacks(clockTicker)
         stopTimerTicker()
         arcView.onHostPause()
@@ -193,6 +205,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        QueueReplyBridge.setActiveListener(null)
         cancelPendingBackend()
         stopTimerTicker()
         mainHandler.removeCallbacks(clockTicker)
@@ -500,6 +513,45 @@ class MainActivity : Activity() {
         Haptics.vibrate(this, 1200L)
         showTimerScreen(seconds, alreadyCompleted = true)
         return true
+    }
+
+    private fun handleQueueReplyIntent(intent: Intent?): Boolean {
+        val reply = intent?.getStringExtra(EXTRA_QUEUE_REPLY)?.trim().orEmpty()
+        if (reply.isEmpty()) return false
+        val queueId = intent?.getStringExtra(EXTRA_QUEUE_REPLY_ID).orEmpty()
+        settings.clearPendingQueueReply()
+        showQueueReply(reply, queueId, "intent")
+        return true
+    }
+
+    private fun consumePendingQueueReply(): Boolean {
+        val reply = settings.pendingQueueReply.trim()
+        if (reply.isEmpty()) return false
+        val queueId = settings.pendingQueueReplyId
+        settings.clearPendingQueueReply()
+        showQueueReply(reply, queueId, "pending")
+        return true
+    }
+
+    private fun showQueueReply(reply: String, queueId: String, surface: String) {
+        cancelPendingBackend()
+        listeningActive = false
+        retryButton.visibility = View.GONE
+        resetRecognizer()
+        hideTimerScreen()
+        logger.log(
+            AssistantEvents.QUEUE_REPLY_RECEIVED,
+            meta = mapOf(
+                "queueId" to queueId,
+                "length" to reply.length.toString(),
+                "surface" to surface,
+            ),
+        )
+        finishWithReply(
+            reply,
+            statusText = "Museから返答",
+            state = AssistantUiState.RESULT,
+        )
     }
 
     private fun ensurePermissionThenStart() {
@@ -935,7 +987,7 @@ class MainActivity : Activity() {
                     meta = mapOf("requestId" to id, "input" to inputSource),
                 )
                 finishWithReply(
-                    message = "タイムアウトしました。スマホまたはバックエンドから応答がありません",
+                    message = "応答がありません",
                     statusText = "タイムアウト",
                     state = AssistantUiState.ERROR,
                 )
@@ -971,8 +1023,20 @@ class MainActivity : Activity() {
                                         (response.backendLatencyMillis ?: -1).toString(),
                                     )
                                     response.serverTime?.let { put("serverTime", it) }
+                                    put("dispatched", response.dispatched.toString())
+                                    response.queueId?.let { put("queueId", it) }
                                 },
                             )
+                            if (response.dispatched) {
+                                logger.log(
+                                    AssistantEvents.BACKEND_DISPATCHED,
+                                    meta = mapOf(
+                                        "requestId" to id,
+                                        "input" to inputSource,
+                                        "queueId" to response.queueId.orEmpty(),
+                                    ),
+                                )
+                            }
                             finishWithReply(
                                 replyText,
                                 statusText = "返答を受信",
@@ -1063,6 +1127,10 @@ class MainActivity : Activity() {
     companion object {
         const val ACTION_START_LISTENING =
             "io.github.centervil.watchassistant.action.START_LISTENING"
+        const val ACTION_QUEUE_REPLY =
+            "io.github.centervil.watchassistant.action.QUEUE_REPLY"
+        const val EXTRA_QUEUE_REPLY = "queue_reply_text"
+        const val EXTRA_QUEUE_REPLY_ID = "queue_reply_id"
         private const val REQUEST_RECORD_AUDIO = 1001
         private const val REQUEST_POST_NOTIFICATIONS = 1002
         private const val TIMER_TICK_MILLIS = 250L

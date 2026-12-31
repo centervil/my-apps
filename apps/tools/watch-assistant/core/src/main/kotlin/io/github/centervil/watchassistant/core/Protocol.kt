@@ -4,7 +4,7 @@ object AssistantProtocol {
     const val PATH_REQUEST = "/assistant/request"
     const val PATH_RESPONSE = "/assistant/response"
     const val PATH_LOG_UPLOAD = "/assistant/log_upload"
-    const val REQUEST_TIMEOUT_MILLIS = 20_000L
+    const val REQUEST_TIMEOUT_MILLIS = CompanionProtocol.WATCH_RESPONSE_TIMEOUT_MILLIS
     const val UPDATE_CHECK_INTERVAL_MILLIS = 6L * 60 * 60 * 1000
     const val RELEASE_TAG_PREFIX = "watch-assistant-v"
     const val UPDATE_REPOSITORY = "centervil/my-apps"
@@ -37,6 +37,8 @@ data class AssistantResponse(
     val errorCode: String?,
     val backendLatencyMillis: Long?,
     val serverTime: String?,
+    val dispatched: Boolean = false,
+    val queueId: String? = null,
 )
 
 sealed interface TransportResult {
@@ -112,6 +114,8 @@ object AssistantEvents {
     const val BACKEND_RESPONSE = "backend_response"
     const val BACKEND_ERROR = "backend_error"
     const val BACKEND_TIMEOUT = "backend_timeout"
+    const val BACKEND_DISPATCHED = "backend_dispatched"
+    const val QUEUE_REPLY_RECEIVED = "queue_reply_received"
     const val RESPONSE_SPOKEN = "response_spoken"
     const val UPDATE_CHECK = "update_check"
     const val UPDATE_AVAILABLE = "update_available"

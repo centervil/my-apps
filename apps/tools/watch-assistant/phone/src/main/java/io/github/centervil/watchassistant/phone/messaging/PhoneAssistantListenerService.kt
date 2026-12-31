@@ -4,9 +4,16 @@ import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import io.github.centervil.watchassistant.core.AssistantProtocol
-import io.github.centervil.watchassistant.core.BackendResult
+import io.github.centervil.watchassistant.core.ChatOutcome
+import io.github.centervil.watchassistant.core.CompanionEvents
+import io.github.centervil.watchassistant.core.CompanionProtocol
 import io.github.centervil.watchassistant.core.ErrorCodes
+import io.github.centervil.watchassistant.core.MuseQueue
+import io.github.centervil.watchassistant.core.OutboxPolicy
+import io.github.centervil.watchassistant.core.OutboxRequest
 import io.github.centervil.watchassistant.phone.backend.HttpBackendClient
+import io.github.centervil.watchassistant.phone.hub.CompanionHubService
+import io.github.centervil.watchassistant.phone.hub.CompanionHubStore
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
@@ -17,10 +24,13 @@ import java.util.concurrent.Executors
 class PhoneAssistantListenerService : WearableListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var updateManager: UpdateManager
+    private lateinit var logger: EventLogger
+    private lateinit var store: CompanionHubStore
 
     override fun onCreate() {
         super.onCreate()
-        val logger = EventLogger(applicationContext)
+        logger = EventLogger(applicationContext)
+        store = CompanionHubStore(applicationContext)
         ProvisioningManager(applicationContext, logger).ensureCode()
         updateManager = UpdateManager(applicationContext, logger)
         updateManager.checkOnLaunch(trigger = "service")
@@ -43,20 +53,29 @@ class PhoneAssistantListenerService : WearableListenerService() {
         if (id.isEmpty() || text.isEmpty()) return
         val sourceNodeId = messageEvent.sourceNodeId
         executor.execute {
-            val result = handleRequest(id, text)
-            val response = JSONObject().apply {
+            val response = handleRequest(id, text) ?: return@execute
+            val payload = JSONObject().apply {
                 put("id", id)
-                put("ok", result.ok)
-                if (result.text != null) put("text", result.text)
-                if (result.error != null) put("error", result.error)
-                if (result.errorCode != null) put("errorCode", result.errorCode)
-                put("backendLatencyMs", result.latencyMillis)
-                if (result.serverTime != null) put("serverTime", result.serverTime)
+                put("ok", response.ok)
+                if (response.text != null) put("text", response.text)
+                if (response.error != null) put("error", response.error)
+                if (response.errorCode != null) put("errorCode", response.errorCode)
+                put("backendLatencyMs", response.latencyMillis)
+                if (response.serverTime != null) put("serverTime", response.serverTime)
+                put("dispatched", response.dispatched)
+                if (response.queueId != null) put("queue_id", response.queueId)
             }.toString().toByteArray(Charsets.UTF_8)
             try {
                 Wearable.getMessageClient(applicationContext)
-                    .sendMessage(sourceNodeId, AssistantProtocol.PATH_RESPONSE, response)
-            } catch (_: Throwable) {
+                    .sendMessage(sourceNodeId, AssistantProtocol.PATH_RESPONSE, payload)
+            } catch (t: Throwable) {
+                logger.log(
+                    "response_send_failed",
+                    meta = mapOf(
+                        "requestId" to id,
+                        "error" to t.javaClass.simpleName,
+                    ),
+                )
             }
         }
     }
@@ -87,18 +106,176 @@ class PhoneAssistantListenerService : WearableListenerService() {
         }
     }
 
-    private fun handleRequest(id: String, text: String): BackendResult {
+    private data class ResponseData(
+        val ok: Boolean,
+        val text: String?,
+        val error: String?,
+        val errorCode: String?,
+        val latencyMillis: Long,
+        val serverTime: String? = null,
+        val dispatched: Boolean = false,
+        val queueId: String? = null,
+    )
+
+    private fun handleRequest(id: String, text: String): ResponseData? {
+        val recentIds = store.recentRequestIds()
+        if (recentIds.contains(id)) {
+            logger.log(
+                CompanionEvents.DUPLICATE_REQUEST,
+                meta = mapOf("requestId" to id, "source" to CompanionProtocol.SOURCE_WATCH),
+            )
+            return null
+        }
         val settings = CompanionSettings(applicationContext)
         if (!settings.isConfigured()) {
-            return BackendResult(
+            store.recordRequestId(id)
+            logger.log(
+                CompanionEvents.CHAT_FAILED,
+                latencyMs = 0L,
+                meta = mapOf(
+                    "requestId" to id,
+                    "source" to CompanionProtocol.SOURCE_WATCH,
+                    "errorCode" to ErrorCodes.NOT_CONFIGURED,
+                    "retryable" to "false",
+                ),
+            )
+            return ResponseData(
                 ok = false,
                 text = null,
                 error = "スマホ側のバックエンドURLが未設定です",
                 errorCode = ErrorCodes.NOT_CONFIGURED,
                 latencyMillis = 0L,
-                serverTime = null,
             )
         }
-        return HttpBackendClient(settings.backendUrl, settings.apiToken).postText(id, text)
+        logger.log(
+            CompanionEvents.CHAT_SEND,
+            meta = mapOf(
+                "requestId" to id,
+                "source" to CompanionProtocol.SOURCE_WATCH,
+                "textLen" to text.length.toString(),
+            ),
+        )
+        val result = HttpBackendClient(settings.backendUrl, settings.apiToken)
+            .postChat(CompanionProtocol.SOURCE_WATCH, text)
+        val latency = result.latencyMillis
+        store.recordRequestId(id)
+        return when (val outcome = result.outcome) {
+            is ChatOutcome.SelfAnswer -> {
+                logger.log(
+                    CompanionEvents.CHAT_SELF_ANSWER,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to id,
+                        "source" to CompanionProtocol.SOURCE_WATCH,
+                        "replyLen" to outcome.reply.length.toString(),
+                    ),
+                )
+                ResponseData(
+                    ok = true,
+                    text = outcome.reply,
+                    error = null,
+                    errorCode = null,
+                    latencyMillis = latency,
+                )
+            }
+            is ChatOutcome.Dispatched -> {
+                logger.log(
+                    CompanionEvents.CHAT_DISPATCHED,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to id,
+                        "source" to CompanionProtocol.SOURCE_WATCH,
+                        "queueId" to outcome.queueId,
+                        "replyLen" to outcome.reply.length.toString(),
+                    ),
+                )
+                val now = System.currentTimeMillis()
+                store.updateQueue { items ->
+                    MuseQueue.addDispatched(items, outcome.queueId, CompanionProtocol.SOURCE_WATCH, now)
+                }
+                logger.log(
+                    CompanionEvents.QUEUE_PERSISTED,
+                    meta = mapOf(
+                        "queueId" to outcome.queueId,
+                        "source" to CompanionProtocol.SOURCE_WATCH,
+                    ),
+                )
+                CompanionHubService.start(applicationContext)
+                ResponseData(
+                    ok = true,
+                    text = outcome.reply,
+                    error = null,
+                    errorCode = null,
+                    latencyMillis = latency,
+                    dispatched = true,
+                    queueId = outcome.queueId,
+                )
+            }
+            is ChatOutcome.Failure -> {
+                logger.log(
+                    CompanionEvents.CHAT_FAILED,
+                    latencyMs = latency,
+                    meta = mapOf(
+                        "requestId" to id,
+                        "source" to CompanionProtocol.SOURCE_WATCH,
+                        "errorCode" to outcome.errorCode,
+                        "retryable" to outcome.retryable.toString(),
+                    ),
+                )
+                if (outcome.retryable) {
+                    val now = System.currentTimeMillis()
+                    var evicted: OutboxRequest? = null
+                    store.updateOutbox { items ->
+                        val result = OutboxPolicy.enqueue(
+                            items = items,
+                            request = OutboxRequest(
+                                requestId = id,
+                                source = CompanionProtocol.SOURCE_WATCH,
+                                text = text,
+                                createdAtMillis = now,
+                                nextAttemptAtMillis = now,
+                            ),
+                            now = now,
+                        )
+                        evicted = result.evicted
+                        result.items
+                    }
+                    if (evicted != null) {
+                        logger.log(
+                            CompanionEvents.OUTBOX_DROPPED,
+                            meta = mapOf(
+                                "requestId" to evicted?.requestId.orEmpty(),
+                                "source" to CompanionProtocol.SOURCE_WATCH,
+                                "reason" to "queue_full",
+                            ),
+                        )
+                    }
+                    logger.log(
+                        CompanionEvents.OUTBOX_ENQUEUED,
+                        meta = mapOf(
+                            "requestId" to id,
+                            "source" to CompanionProtocol.SOURCE_WATCH,
+                        ),
+                    )
+                    CompanionHubService.start(applicationContext)
+                    val message = "届きませんでした。あとで再送します"
+                    ResponseData(
+                        ok = false,
+                        text = message,
+                        error = outcome.message,
+                        errorCode = outcome.errorCode,
+                        latencyMillis = latency,
+                    )
+                } else {
+                    ResponseData(
+                        ok = false,
+                        text = outcome.message,
+                        error = outcome.message,
+                        errorCode = outcome.errorCode,
+                        latencyMillis = latency,
+                    )
+                }
+            }
+        }
     }
 }

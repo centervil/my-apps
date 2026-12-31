@@ -1,8 +1,9 @@
 package io.github.centervil.watchassistant.phone.backend
 
-import io.github.centervil.watchassistant.core.BackendClient
 import io.github.centervil.watchassistant.core.BackendEndpoint
-import io.github.centervil.watchassistant.core.BackendResult
+import io.github.centervil.watchassistant.core.ChatOutcome
+import io.github.centervil.watchassistant.core.ChatOutcomeClassifier
+import io.github.centervil.watchassistant.core.CompanionProtocol
 import io.github.centervil.watchassistant.core.ErrorCodes
 import org.json.JSONObject
 import java.io.IOException
@@ -12,158 +13,242 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.URL
 
+data class ChatCallResult(
+    val outcome: ChatOutcome,
+    val latencyMillis: Long,
+)
+
+sealed interface QueuePollResult {
+    data class Pending(val source: String?) : QueuePollResult
+    data class Answered(
+        val reply: String,
+        val source: String?,
+        val alreadyAcked: Boolean,
+    ) : QueuePollResult
+    data class Failure(
+        val errorCode: String,
+        val message: String,
+        val httpStatus: Int? = null,
+    ) : QueuePollResult
+}
+
+sealed interface QueueAckResult {
+    data class Success(val alreadyAcked: Boolean) : QueueAckResult
+    data class Failure(val errorCode: String, val message: String) : QueueAckResult
+}
+
 class HttpBackendClient(
     private val baseUrl: String,
     private val apiToken: String,
-) : BackendClient {
-    override fun postText(requestId: String, text: String): BackendResult {
-        val endpoint = BackendEndpoint.requestUrl(baseUrl)
+) {
+    fun postChat(source: String, text: String): ChatCallResult {
+        val endpoint = BackendEndpoint.chatUrl(baseUrl)
         if (endpoint.isEmpty()) {
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = "バックエンドURLが未設定または不正です",
-                errorCode = ErrorCodes.BAD_URL,
+            return ChatCallResult(
+                ChatOutcome.Failure(
+                    errorCode = ErrorCodes.BAD_URL,
+                    message = "バックエンドURLが未設定または不正です",
+                    retryable = false,
+                ),
                 latencyMillis = 0L,
-                serverTime = null,
             )
         }
         val startedAt = System.nanoTime()
         fun elapsed(): Long = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
+        var requestWritten = false
         var connection: HttpURLConnection? = null
         try {
             val body = JSONObject().apply {
-                put("id", requestId)
+                put("source", source)
                 put("text", text)
-                put("clientSentAt", System.currentTimeMillis())
             }.toString()
-            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = CONNECT_TIMEOUT_MILLIS
-                readTimeout = READ_TIMEOUT_MILLIS
+            connection = openConnection(endpoint, "POST", apiToken).apply {
                 doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "watch-assistant-phone")
-                if (apiToken.isNotBlank()) {
-                    setRequestProperty("Authorization", "Bearer $apiToken")
-                }
             }
+            requestWritten = true
             connection.outputStream.use { output ->
                 output.write(body.toByteArray(Charsets.UTF_8))
             }
             val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val responseBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            val parsed = try {
-                if (responseBody.isBlank()) null else JSONObject(responseBody)
-            } catch (_: Throwable) {
-                null
-            }
-            val latency = elapsed()
-            if (code in 200..299) {
-                if (parsed == null) {
-                    return BackendResult(
-                        ok = false,
-                        text = null,
-                        error = "バックエンドの応答を解析できませんでした",
-                        errorCode = ErrorCodes.BAD_RESPONSE,
-                        latencyMillis = latency,
-                        serverTime = null,
-                    )
-                }
-                val ok = parsed.optBoolean("ok", false)
-                val replyText = optNullableString(parsed, "text")
-                val serverTime = optNullableString(parsed, "serverTime")
-                if (ok && !replyText.isNullOrBlank()) {
-                    return BackendResult(
-                        ok = true,
-                        text = replyText,
-                        error = null,
-                        errorCode = null,
-                        latencyMillis = latency,
-                        serverTime = serverTime,
-                    )
-                }
-                return BackendResult(
-                    ok = false,
-                    text = null,
-                    error = optNullableString(parsed, "error")
-                        ?: "バックエンドが成功以外を返しました",
-                    errorCode = optNullableString(parsed, "errorCode") ?: ErrorCodes.BAD_RESPONSE,
-                    latencyMillis = latency,
-                    serverTime = serverTime,
-                )
-            }
-            val errorMessage = parsed?.let { optNullableString(it, "error") }
-                ?: "バックエンドが HTTP $code を返しました"
-            val errorCode = parsed?.let { optNullableString(it, "errorCode") }
-                ?: ErrorCodes.HTTP_ERROR
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = errorMessage,
-                errorCode = errorCode,
-                latencyMillis = latency,
-                serverTime = parsed?.let { optNullableString(it, "serverTime") },
+            val responseBody = readBody(connection, code)
+            val parsed = parseJson(responseBody)
+            val outcome = ChatOutcomeClassifier.classify(
+                httpStatus = code,
+                reply = if (code in 200..299) optNullableString(parsed, "reply") else null,
+                dispatched = parsed?.optBoolean("dispatched", false) ?: false,
+                queueId = optNullableString(parsed, "queue_id"),
+                error = optNullableString(parsed, "error"),
+                requestWritten = requestWritten,
             )
+            return ChatCallResult(outcome, elapsed())
         } catch (_: SocketTimeoutException) {
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = "バックエンドへの接続がタイムアウトしました",
-                errorCode = ErrorCodes.TIMEOUT,
-                latencyMillis = elapsed(),
-                serverTime = null,
+            return ChatCallResult(
+                ChatOutcomeClassifier.networkFailure(
+                    ErrorCodes.TIMEOUT,
+                    "バックエンドへの通信がタイムアウトしました",
+                    requestWritten,
+                ),
+                elapsed(),
             )
         } catch (_: UnknownHostException) {
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = "バックエンドのホストを解決できませんでした",
-                errorCode = ErrorCodes.UNREACHABLE,
-                latencyMillis = elapsed(),
-                serverTime = null,
+            return ChatCallResult(
+                ChatOutcomeClassifier.networkFailure(
+                    ErrorCodes.UNREACHABLE,
+                    "バックエンドのホストを解決できませんでした",
+                    requestWritten,
+                ),
+                elapsed(),
             )
         } catch (_: ConnectException) {
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = "バックエンドに接続できませんでした",
-                errorCode = ErrorCodes.UNREACHABLE,
-                latencyMillis = elapsed(),
-                serverTime = null,
+            return ChatCallResult(
+                ChatOutcomeClassifier.networkFailure(
+                    ErrorCodes.UNREACHABLE,
+                    "バックエンドに接続できませんでした",
+                    requestWritten,
+                ),
+                elapsed(),
             )
         } catch (_: IOException) {
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = "バックエンドとの通信でネットワークエラーが発生しました",
-                errorCode = ErrorCodes.NETWORK_ERROR,
-                latencyMillis = elapsed(),
-                serverTime = null,
+            return ChatCallResult(
+                ChatOutcomeClassifier.networkFailure(
+                    ErrorCodes.NETWORK_ERROR,
+                    "バックエンドとの通信でネットワークエラーが発生しました",
+                    requestWritten,
+                ),
+                elapsed(),
             )
         } catch (t: Throwable) {
-            return BackendResult(
-                ok = false,
-                text = null,
-                error = "通信処理でエラー: ${t.javaClass.simpleName}",
-                errorCode = ErrorCodes.NETWORK_ERROR,
-                latencyMillis = elapsed(),
-                serverTime = null,
+            return ChatCallResult(
+                ChatOutcomeClassifier.networkFailure(
+                    ErrorCodes.NETWORK_ERROR,
+                    "通信処理でエラー: ${t.javaClass.simpleName}",
+                    requestWritten,
+                ),
+                elapsed(),
             )
         } finally {
             connection?.disconnect()
         }
     }
 
-    private fun optNullableString(obj: JSONObject, key: String): String? {
-        if (!obj.has(key) || obj.isNull(key)) return null
-        return obj.optString(key, "").takeIf { it.isNotEmpty() }
+    fun pollQueueItem(queueId: String): QueuePollResult {
+        val endpoint = BackendEndpoint.queueItemUrl(baseUrl, queueId)
+        if (endpoint.isEmpty()) {
+            return QueuePollResult.Failure(ErrorCodes.BAD_URL, "バックエンドURLが未設定または不正です")
+        }
+        var connection: HttpURLConnection? = null
+        try {
+            connection = openConnection(endpoint, "GET", apiToken)
+            val code = connection.responseCode
+            val responseBody = readBody(connection, code)
+            val parsed = parseJson(responseBody)
+            if (code !in 200..299 || parsed == null) {
+                return QueuePollResult.Failure(
+                    ErrorCodes.HTTP_ERROR,
+                    optNullableString(parsed, "error") ?: "バックエンドが HTTP $code を返しました",
+                    httpStatus = code,
+                )
+            }
+            val status = parsed.optString("status", "")
+            val source = optNullableString(parsed, "source")
+            return when (status) {
+                "pending" -> QueuePollResult.Pending(source)
+                "answered" -> {
+                    val reply = optNullableString(parsed, "reply").orEmpty().trim()
+                    if (reply.isEmpty()) {
+                        QueuePollResult.Failure(ErrorCodes.BAD_RESPONSE, "返答本文が空です", httpStatus = code)
+                    } else {
+                        QueuePollResult.Answered(
+                            reply = reply,
+                            source = source,
+                            alreadyAcked = parsed.optBoolean("acked", false),
+                        )
+                    }
+                }
+                else -> QueuePollResult.Failure(
+                    ErrorCodes.BAD_RESPONSE,
+                    "未知のキュー状態です",
+                    httpStatus = code,
+                )
+            }
+        } catch (_: SocketTimeoutException) {
+            return QueuePollResult.Failure(ErrorCodes.TIMEOUT, "ポーリングがタイムアウトしました")
+        } catch (_: UnknownHostException) {
+            return QueuePollResult.Failure(ErrorCodes.UNREACHABLE, "バックエンドのホストを解決できませんでした")
+        } catch (_: ConnectException) {
+            return QueuePollResult.Failure(ErrorCodes.UNREACHABLE, "バックエンドに接続できませんでした")
+        } catch (_: IOException) {
+            return QueuePollResult.Failure(ErrorCodes.NETWORK_ERROR, "ポーリングで通信エラーが発生しました")
+        } catch (t: Throwable) {
+            return QueuePollResult.Failure(ErrorCodes.NETWORK_ERROR, "通信処理でエラー: ${t.javaClass.simpleName}")
+        } finally {
+            connection?.disconnect()
+        }
     }
 
-    companion object {
-        private const val CONNECT_TIMEOUT_MILLIS = 4000
-        private const val READ_TIMEOUT_MILLIS = 8000
+    fun ackQueue(queueId: String): QueueAckResult {
+        val endpoint = BackendEndpoint.queueAckUrl(baseUrl)
+        if (endpoint.isEmpty()) {
+            return QueueAckResult.Failure(ErrorCodes.BAD_URL, "バックエンドURLが未設定または不正です")
+        }
+        var connection: HttpURLConnection? = null
+        try {
+            val body = JSONObject().apply { put("id", queueId) }.toString()
+            connection = openConnection(endpoint, "POST", apiToken).apply {
+                doOutput = true
+            }
+            connection.outputStream.use { output ->
+                output.write(body.toByteArray(Charsets.UTF_8))
+            }
+            val code = connection.responseCode
+            val responseBody = readBody(connection, code)
+            val parsed = parseJson(responseBody)
+            if (code in 200..299 && parsed != null && parsed.optBoolean("ok", false)) {
+                return QueueAckResult.Success(parsed.optBoolean("already_acked", false))
+            }
+            return QueueAckResult.Failure(
+                ErrorCodes.HTTP_ERROR,
+                optNullableString(parsed, "error") ?: "ack が HTTP $code を返しました",
+            )
+        } catch (_: SocketTimeoutException) {
+            return QueueAckResult.Failure(ErrorCodes.TIMEOUT, "ack がタイムアウトしました")
+        } catch (_: IOException) {
+            return QueueAckResult.Failure(ErrorCodes.NETWORK_ERROR, "ack で通信エラーが発生しました")
+        } catch (t: Throwable) {
+            return QueueAckResult.Failure(ErrorCodes.NETWORK_ERROR, "通信処理でエラー: ${t.javaClass.simpleName}")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun openConnection(endpoint: String, method: String, token: String): HttpURLConnection =
+        (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = CompanionProtocol.HTTP_CONNECT_TIMEOUT_MILLIS
+            readTimeout = CompanionProtocol.HTTP_READ_TIMEOUT_MILLIS
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "watch-assistant-phone")
+            if (token.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            if (method == "POST") {
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+
+    private fun readBody(connection: HttpURLConnection, code: Int): String {
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        return stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+    }
+
+    private fun parseJson(body: String): JSONObject? = try {
+        if (body.isBlank()) null else JSONObject(body)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun optNullableString(obj: JSONObject?, key: String): String? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").takeIf { it.isNotEmpty() }
     }
 }

@@ -1,5 +1,7 @@
 package io.github.centervil.watchassistant.core
 
+import java.net.URLEncoder
+
 object BackendEndpoint {
     fun normalizeBaseUrl(raw: String): String? {
         val trimmed = raw.trim()
@@ -17,7 +19,17 @@ object BackendEndpoint {
         return trimmed.trimEnd('/')
     }
 
-    fun requestUrl(baseUrl: String): String {
-        return normalizeBaseUrl(baseUrl)?.let { "$it${AssistantProtocol.PATH_REQUEST}" } ?: ""
+    fun chatUrl(baseUrl: String): String =
+        normalizeBaseUrl(baseUrl)?.let { "$it${CompanionProtocol.PATH_CHAT}" } ?: ""
+
+    fun queueItemUrl(baseUrl: String, queueId: String): String {
+        val base = normalizeBaseUrl(baseUrl) ?: return ""
+        val id = queueId.trim()
+        if (id.isEmpty()) return ""
+        val encoded = URLEncoder.encode(id, Charsets.UTF_8.name())
+        return "$base${CompanionProtocol.PATH_QUEUE_ITEM}?id=$encoded"
     }
+
+    fun queueAckUrl(baseUrl: String): String =
+        normalizeBaseUrl(baseUrl)?.let { "$it${CompanionProtocol.PATH_QUEUE_ACK}" } ?: ""
 }
