@@ -1,5 +1,6 @@
 package io.github.centervil.watchassistant.phone.backend
 
+import io.github.centervil.watchassistant.core.ActionIntentParser
 import io.github.centervil.watchassistant.core.BackendEndpoint
 import io.github.centervil.watchassistant.core.ChatOutcome
 import io.github.centervil.watchassistant.core.ChatOutcomeClassifier
@@ -72,6 +73,23 @@ class HttpBackendClient(
             val code = connection.responseCode
             val responseBody = readBody(connection, code)
             val parsed = parseJson(responseBody)
+            val actionObj = if (code in 200..299) parsed?.optJSONObject("action") else null
+            val rawActionType = actionObj?.let { optNullableString(it, "type") }
+                ?: if (code in 200..299) optNullableString(parsed, "actionType") else null
+            val hasAction = actionObj != null || rawActionType != null
+            val actionDecision = if (hasAction) {
+                ActionIntentParser.parse(
+                    actionType = rawActionType,
+                    seconds = optIntOrNull(actionObj, "seconds"),
+                    hour = optIntOrNull(actionObj, "hour"),
+                    minute = optIntOrNull(actionObj, "minute"),
+                    stopwatchAction = actionObj?.let {
+                        optNullableString(it, "command") ?: optNullableString(it, "action")
+                    },
+                )
+            } else {
+                null
+            }
             val outcome = ChatOutcomeClassifier.classify(
                 httpStatus = code,
                 reply = if (code in 200..299) optNullableString(parsed, "reply") else null,
@@ -79,6 +97,9 @@ class HttpBackendClient(
                 queueId = optNullableString(parsed, "queue_id"),
                 error = optNullableString(parsed, "error"),
                 requestWritten = requestWritten,
+                hasAction = hasAction,
+                actionDecision = actionDecision,
+                rawActionType = rawActionType,
             )
             return ChatCallResult(outcome, elapsed())
         } catch (_: SocketTimeoutException) {
@@ -245,6 +266,16 @@ class HttpBackendClient(
         if (body.isBlank()) null else JSONObject(body)
     } catch (_: Throwable) {
         null
+    }
+
+    private fun optIntOrNull(obj: JSONObject?, key: String): Int? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        val value = obj.opt(key)
+        return when (value) {
+            is Number -> value.toInt()
+            is String -> value.toIntOrNull()
+            else -> null
+        }
     }
 
     private fun optNullableString(obj: JSONObject?, key: String): String? {

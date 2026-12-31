@@ -16,6 +16,17 @@ class ArcStateMapperTest {
     }
 
     @Test
+    fun mapsPreparingToDistinctAnimatedArc() {
+        val preparing = ArcStateMapper.map(AssistantUiState.PREPARING)
+        val listening = ArcStateMapper.map(AssistantUiState.LISTENING)
+        val processing = ArcStateMapper.map(AssistantUiState.PROCESSING)
+        assertEquals(ArcMode.PREPARING, preparing)
+        assertTrue(preparing.animated)
+        assertNotEquals(listening, preparing)
+        assertNotEquals(processing, preparing)
+    }
+
+    @Test
     fun mapsProcessingToDistinctAnimatedArc() {
         val processing = ArcStateMapper.map(AssistantUiState.PROCESSING)
         val listening = ArcStateMapper.map(AssistantUiState.LISTENING)

@@ -24,8 +24,10 @@ class ArcView(context: Context) : View(context) {
     }
 
     private var mode = ArcMode.HIDDEN
+    private var preparingPhase = 0f
     private var listeningPhase = 0f
     private var processingAngle = 0f
+    private var preparingAnimator: ValueAnimator? = null
     private var listeningAnimator: ValueAnimator? = null
     private var processingAnimator: ValueAnimator? = null
     private var hostPaused = false
@@ -88,16 +90,32 @@ class ArcView(context: Context) : View(context) {
     private fun startIfAllowed() {
         if (hostPaused || !isAttachedToWindow || windowVisibility != VISIBLE || visibility != VISIBLE) return
         when (mode) {
+            ArcMode.PREPARING -> startPreparingAnimator()
             ArcMode.LISTENING -> startListeningAnimator()
             ArcMode.PROCESSING -> startProcessingAnimator()
             ArcMode.STATIC_WEAK, ArcMode.HIDDEN -> Unit
         }
     }
 
+    private fun startPreparingAnimator() {
+        if (preparingAnimator != null) return
+        stopOtherAnimatorsExcept(preparingAnimator)
+        preparingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = PREPARING_DURATION_MS
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                preparingPhase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
     private fun startListeningAnimator() {
         if (listeningAnimator != null) return
-        processingAnimator?.cancel()
-        processingAnimator = null
+        stopOtherAnimatorsExcept(listeningAnimator)
         listeningAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = LISTENING_DURATION_MS
             repeatMode = ValueAnimator.REVERSE
@@ -113,8 +131,7 @@ class ArcView(context: Context) : View(context) {
 
     private fun startProcessingAnimator() {
         if (processingAnimator != null) return
-        listeningAnimator?.cancel()
-        listeningAnimator = null
+        stopOtherAnimatorsExcept(processingAnimator)
         processingAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
             duration = PROCESSING_DURATION_MS
             repeatMode = ValueAnimator.RESTART
@@ -128,7 +145,15 @@ class ArcView(context: Context) : View(context) {
         }
     }
 
+    private fun stopOtherAnimatorsExcept(keep: ValueAnimator?) {
+        if (keep != preparingAnimator) { preparingAnimator?.cancel(); preparingAnimator = null }
+        if (keep != listeningAnimator) { listeningAnimator?.cancel(); listeningAnimator = null }
+        if (keep != processingAnimator) { processingAnimator?.cancel(); processingAnimator = null }
+    }
+
     private fun stopAnimators() {
+        preparingAnimator?.cancel()
+        preparingAnimator = null
         listeningAnimator?.cancel()
         listeningAnimator = null
         processingAnimator?.cancel()
@@ -150,6 +175,12 @@ class ArcView(context: Context) : View(context) {
         val sweep: Float
         val alpha: Int
         when (mode) {
+            ArcMode.PREPARING -> {
+                sweep = 90f + 60f * preparingPhase
+                startAngle = 90f - sweep / 2f
+                alpha = (80f + 110f * preparingPhase).toInt().coerceIn(0, 255)
+                color = PREPARING_COLOR
+            }
             ArcMode.LISTENING -> {
                 sweep = WearUiPolicy.ARC_SWEEP_MIN_DEGREES +
                     (WearUiPolicy.ARC_SWEEP_MAX_DEGREES - WearUiPolicy.ARC_SWEEP_MIN_DEGREES) * listeningPhase
@@ -184,9 +215,11 @@ class ArcView(context: Context) : View(context) {
         (value * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
     companion object {
+        private const val PREPARING_COLOR = 0xFF80CBC4.toInt()
         private const val LISTENING_COLOR = 0xFF4FC3F7.toInt()
         private const val PROCESSING_COLOR = 0xFFFFB74D.toInt()
         private const val STATIC_COLOR = 0xFFB0BEC5.toInt()
+        private const val PREPARING_DURATION_MS = 1200L
         private const val LISTENING_DURATION_MS = 950L
         private const val PROCESSING_DURATION_MS = 1100L
     }

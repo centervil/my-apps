@@ -103,7 +103,7 @@ class ReplyDeliveryManager(
             return
         }
         val headset = forceHeadset ?: detectHeadsetConnected()
-        val plan = DeliveryPolicy.plan(headset)
+        val plan = DeliveryPolicy.plan(headset, item.source)
         generationCounter += 1L
         val delivery = ActiveDelivery(generationCounter, item, plan, onFinished)
         active = delivery
@@ -118,6 +118,18 @@ class ReplyDeliveryManager(
                 "replyLen" to item.reply.length.toString(),
             ),
         )
+        if (!plan.useTts && !plan.requestFocus && !plan.notify && !plan.sendWatchReply) {
+            logger.log(
+                CompanionEvents.REPLY_DELIVERY_SKIPPED,
+                meta = mapOf(
+                    "queueId" to item.id,
+                    "source" to item.source,
+                    "reason" to "watch_throw_in_only",
+                ),
+            )
+            finishDelivery(delivery, "skipped_watch")
+            return
+        }
 
         if (plan.requestFocus) {
             requestTransientFocus(delivery)

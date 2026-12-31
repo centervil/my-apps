@@ -174,14 +174,28 @@ SOURCE_PREFIXES = {
     ),
     "watch": (
         "【ウォッチアシスタント】時計から送られた短いメッセージです。"
-        "時計では長いやり取りを前提にしません。確実に答えられる簡単なことだけ"
-        "短く返し、それ以外は 1行目に " + DISPATCH_MARKER + " とだけ書いて"
+        "時計では長いやり取りを前提にしません。"
+        "タイマー・アラーム・ストップウォッチ（起動/停止/リセット/経過）・"
+        "時刻・日付/曜日・電池残量・懐中電灯などの端末制御アクションを実行できる場合は、"
+        "1行目に {\"action\":\"set_timer\",\"seconds\":180} のような1行JSONオブジェクトのみを書いてください。"
+        "アクション型一覧: "
+        "set_timer (seconds), set_alarm (hour, minute), "
+        "stopwatch (command: start|stop|resume|reset|status), "
+        "query_time, query_date, query_battery, open_flashlight。"
+        "当てはまらない質問や文脈・判断が要るものは、1行目に " + DISPATCH_MARKER + " とだけ書いて"
         "2行目以降にMuseへの短い引き継ぎメモを書く（自分で判断・推測しない）。"
         "返答は短く、現在時刻は【現在時刻】を正とする。\n---\n"
     ),
     "earbuds": (
         "【イヤホン音声アシスタント】耳で聞く前提の音声メッセージです。"
-        "即答できるものは読み上げやすく簡潔な文で返し、"
+        "タイマー・アラーム・ストップウォッチ（起動/停止/リセット/経過）・"
+        "時刻・日付/曜日・電池残量などの端末制御アクションを実行できる場合は、"
+        "1行目に {\"action\":\"set_timer\",\"seconds\":180} のような1行JSONオブジェクトのみを書いてください。"
+        "アクション型一覧: "
+        "set_timer (seconds), set_alarm (hour, minute), "
+        "stopwatch (command: start|stop|resume|reset|status), "
+        "query_time, query_date, query_battery, open_flashlight。"
+        "即答できる通常の会話は読み上げやすく簡潔な文で返し、"
         "文脈・判断・実データ・操作が必要なものは 1行目に "
         + DISPATCH_MARKER + " とだけ書いて2行目以降にMuseへの短い引き継ぎメモを書く。"
         "現在時刻は【現在時刻】を正とする。\n---\n"
@@ -190,6 +204,94 @@ SOURCE_PREFIXES = {
 # Backward-compatible alias key for existing callers/tests; canonical
 # resolution maps watch-assistant -> watch before lookup.
 SOURCE_PREFIXES["watch-assistant"] = SOURCE_PREFIXES["watch"]
+
+
+VALID_ACTION_TYPES = {
+    "set_timer",
+    "set_alarm",
+    "stopwatch",
+    "query_time",
+    "query_date",
+    "query_battery",
+    "open_flashlight",
+}
+
+
+def _extract_action(raw_reply: str) -> tuple[dict[str, Any] | None, str, bool]:
+    """Parse structured action from model reply.
+
+    Returns:
+        (action_obj, clean_reply, is_malformed_action)
+    """
+    text = raw_reply.strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None, text, False
+
+    candidate = text[start : end + 1]
+    try:
+        parsed = json.loads(candidate)
+    except Exception:
+        # Detected curly braces intended for JSON action but failed to parse
+        return None, text, True
+
+    if not isinstance(parsed, dict):
+        return None, text, True
+
+    action_dict: dict[str, Any] | None = None
+    if "action" in parsed:
+        val = parsed["action"]
+        if isinstance(val, dict):
+            action_dict = dict(val)
+        elif isinstance(val, str):
+            action_dict = {**parsed, "type": val}
+    elif "type" in parsed and isinstance(parsed["type"], str):
+        action_dict = dict(parsed)
+
+    if not action_dict or not isinstance(action_dict.get("type"), str):
+        return None, text, True
+
+    act_type = action_dict["type"].strip().lower()
+    if act_type not in VALID_ACTION_TYPES:
+        return None, text, True
+
+    action_dict["type"] = act_type
+
+    # Validate action-specific parameters
+    if act_type == "set_timer":
+        sec = action_dict.get("seconds")
+        if not isinstance(sec, (int, float)) or int(sec) <= 0:
+            return None, text, True
+        action_dict["seconds"] = int(sec)
+    elif act_type == "set_alarm":
+        h = action_dict.get("hour")
+        m = action_dict.get("minute", 0)
+        if (
+            not isinstance(h, (int, float))
+            or not (0 <= int(h) <= 23)
+            or not isinstance(m, (int, float))
+            or not (0 <= int(m) <= 59)
+        ):
+            return None, text, True
+        action_dict["hour"] = int(h)
+        action_dict["minute"] = int(m)
+    elif act_type == "stopwatch":
+        cmd = action_dict.get("command") or action_dict.get("action")
+        if not isinstance(cmd, str) or cmd.strip().lower() not in (
+            "start", "stop", "resume", "reset", "status"
+        ):
+            return None, text, True
+        action_dict["command"] = cmd.strip().lower()
+
+    clean_reply = (
+        parsed.get("reply")
+        if isinstance(parsed.get("reply"), str)
+        else (text[:start].strip() + " " + text[end + 1 :].strip()).strip()
+    )
+    if not clean_reply:
+        clean_reply = text
+    return action_dict, clean_reply, False
 
 
 def _canonical_source(raw: Any) -> str | None:
@@ -2038,6 +2140,35 @@ def handle_chat(
         return result
     elapsed_ms = int((time.monotonic() - started) * 1000)
     stripped = reply.lstrip()
+    if source in ("watch", "earbuds"):
+        action_dict, clean_reply, is_malformed = _extract_action(reply)
+        if action_dict:
+            _append_chat_log(
+                config, lock, "assistant", clean_reply, extra={"source": source, "action": action_dict}
+            )
+            record_agent_event(
+                config, lock, "action",
+                source=source, user_text=text, reply=clean_reply,
+                detail={"action": action_dict, "elapsed_ms": elapsed_ms},
+            )
+            _log_chat_event(source, "action", elapsed_ms, text_len=len(text))
+            return {"reply": clean_reply, "dispatched": False, "action": action_dict}
+        if is_malformed:
+            result = _dispatch_to_muse(
+                config, lock, text, FALLBACK_INTERIM_BY_SOURCE[source],
+                screen_state=None,
+                event_type="fallback",
+                failure="malformed_action",
+                source=source,
+                elapsed_ms=elapsed_ms,
+            )
+            _log_chat_event(
+                source, "fallback", elapsed_ms,
+                queue_id=result.get("queue_id"),
+                failure="malformed_action",
+                text_len=len(text),
+            )
+            return result
     if source == "unified-pwa" and stripped.startswith(EDIT_MARKER):
         instruction = stripped[len(EDIT_MARKER):].strip() or text
         result = _start_edit_job(config, lock, text, instruction, snapshot)

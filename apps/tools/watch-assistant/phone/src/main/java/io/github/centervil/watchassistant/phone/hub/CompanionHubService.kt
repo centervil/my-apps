@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import io.github.centervil.watchassistant.core.ActionIntentParser
 import io.github.centervil.watchassistant.core.ChatOutcome
 import io.github.centervil.watchassistant.core.CompanionEvents
 import io.github.centervil.watchassistant.core.CompanionProtocol
@@ -260,6 +261,39 @@ class CompanionHubService : Service() {
                         CompanionEvents.QUEUE_PERSISTED,
                         meta = mapOf("queueId" to outcome.queueId, "source" to due.source),
                     )
+                }
+                is ChatOutcome.LocalAction -> {
+                    val actionType = ActionIntentParser.toPayload(outcome.decision)?.type ?: "unknown"
+                    logger.log(
+                        CompanionEvents.CHAT_ACTION,
+                        latencyMs = latency,
+                        meta = mapOf(
+                            "requestId" to due.requestId,
+                            "source" to due.source,
+                            "actionType" to actionType,
+                            "outbox" to "true",
+                        ),
+                    )
+                    store.updateOutbox { items -> OutboxPolicy.remove(items, due.requestId) }
+                    if (due.source == CompanionProtocol.SOURCE_EARBUDS && outcome.reply.isNotBlank()) {
+                        deliverDirectReply(due, outcome.reply)
+                    }
+                }
+                is ChatOutcome.RejectedAction -> {
+                    logger.log(
+                        CompanionEvents.CHAT_ACTION_REJECTED,
+                        latencyMs = latency,
+                        meta = mapOf(
+                            "requestId" to due.requestId,
+                            "source" to due.source,
+                            "actionType" to (outcome.rawActionType ?: ""),
+                            "outbox" to "true",
+                        ),
+                    )
+                    store.updateOutbox { items -> OutboxPolicy.remove(items, due.requestId) }
+                    if (due.source == CompanionProtocol.SOURCE_EARBUDS && outcome.fallbackReply.isNotBlank()) {
+                        deliverDirectReply(due, outcome.fallbackReply)
+                    }
                 }
                 is ChatOutcome.Failure -> {
                     logger.log(

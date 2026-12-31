@@ -39,6 +39,8 @@ object CompanionProtocol {
 sealed interface ChatOutcome {
     data class SelfAnswer(val reply: String) : ChatOutcome
     data class Dispatched(val reply: String, val queueId: String) : ChatOutcome
+    data class LocalAction(val decision: RouteDecision, val reply: String) : ChatOutcome
+    data class RejectedAction(val rawActionType: String?, val fallbackReply: String) : ChatOutcome
     data class Failure(
         val errorCode: String,
         val message: String,
@@ -54,8 +56,19 @@ object ChatOutcomeClassifier {
         queueId: String?,
         error: String?,
         requestWritten: Boolean,
+        hasAction: Boolean = false,
+        actionDecision: RouteDecision? = null,
+        rawActionType: String? = null,
     ): ChatOutcome {
         if (httpStatus in 200..299) {
+            if (hasAction && !dispatched) {
+                val safeReply = reply?.trim().orEmpty()
+                return if (actionDecision != null) {
+                    ChatOutcome.LocalAction(actionDecision, safeReply)
+                } else {
+                    ChatOutcome.RejectedAction(rawActionType, safeReply.ifEmpty { "受け付けました" })
+                }
+            }
             val text = reply?.trim().orEmpty()
             if (text.isEmpty()) {
                 return ChatOutcome.Failure(
@@ -599,8 +612,21 @@ data class DeliveryPlan(
 )
 
 object DeliveryPolicy {
-    fun plan(headsetConnected: Boolean): DeliveryPlan =
-        if (headsetConnected) {
+    fun plan(
+        headsetConnected: Boolean,
+        source: String = CompanionProtocol.SOURCE_EARBUDS,
+    ): DeliveryPlan =
+        if (source == CompanionProtocol.SOURCE_WATCH) {
+            DeliveryPlan(
+                headsetConnected = headsetConnected,
+                useTts = false,
+                requestFocus = false,
+                notify = false,
+                sendWatchReply = false,
+                ack = true,
+                steps = listOf(DeliveryStep.ACK),
+            )
+        } else if (headsetConnected) {
             DeliveryPlan(
                 headsetConnected = true,
                 useTts = true,
@@ -721,4 +747,7 @@ object CompanionEvents {
     const val ASSIST_ROUTE = "assist_route"
     const val ASSIST_REPLY = "assist_reply"
     const val ASSIST_FAILED = "assist_failed"
+    const val CHAT_ACTION = "chat_action"
+    const val CHAT_ACTION_REJECTED = "chat_action_rejected"
+    const val REPLY_DELIVERY_SKIPPED = "reply_delivery_skipped"
 }
