@@ -20,3 +20,6 @@ frontend/node_modules/
 data/agent-events.jsonl
 data/.*.lock
 data/health.json
+data/manga-read-log.jsonl
+data/manga-read-state.json
+data/manga-cards.json

@@ -1684,6 +1684,69 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertIn("failure=TimeoutError", output)
         self.assertNotIn("本文を複製しない確認", output)
 
+    def test_read_marks_record_log_and_check_shelf_card(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        self.write_json(
+            self.manga_path,
+            {"items": [{"id": "magapoke-giant-killing-328", "series": "GIANT KILLING",
+                        "episode": "#328", "url": "https://example.test/ep/1"}]},
+        )
+        lock = threading.Lock()
+        result = server.record_read_marks(
+            config, lock,
+            {"source": "app-read-mark", "marks": [
+                {"series": "GIANT KILLING", "episode": "#328",
+                 "card_id": "magapoke-giant-killing-328"},
+                {"series": "別作品", "episode": "#10"},
+            ]},
+        )
+        self.assertEqual(result["recorded"], 2)
+        self.assertEqual(result["cards_checked"], 1)
+        # Idempotent: same marks again record nothing new.
+        again = server.record_read_marks(
+            config, lock,
+            {"source": "app-read-mark", "marks": [
+                {"series": "GIANT KILLING", "episode": "#328",
+                 "card_id": "magapoke-giant-killing-328"}]},
+        )
+        self.assertEqual(again["recorded"], 0)
+        self.assertEqual(again["cards_checked"], 0)
+        log_lines = config.manga_read_log_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(log_lines), 2)
+        state = server.build_state(config)
+        card = state["manga"][0]
+        self.assertTrue(card["checked"])
+        self.assertEqual(card["read_source"], "app-read-mark")
+        self.assertIsNotNone(card["read_at"])
+        self.assertEqual(state["manga_read"]["series"]["GIANT KILLING"]["last_episode"], "#328")
+        self.assertEqual(state["manga_read"]["series"]["別作品"]["read_count"], 1)
+
+    def test_manual_check_logs_manual_read(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        self.write_json(
+            self.manga_path,
+            {"items": [{"id": "magapoke-initial-d-324", "series": "頭文字D",
+                        "episode": "Vol.324", "url": "https://example.test/ep/2"}]},
+        )
+        server.apply_check(
+            config, threading.Lock(),
+            {"kind": "manga", "id": "magapoke-initial-d-324", "checked": True},
+        )
+        state = server.build_state(config)
+        self.assertEqual(state["manga"][0]["read_source"], "manual")
+        self.assertEqual(state["manga_read"]["series"]["頭文字D"]["last_episode"], "Vol.324")
+
+    def test_read_marks_rejects_bad_payload(self) -> None:
+        config = self.make_config()
+        with self.assertRaises(server.BadRequestError):
+            server.record_read_marks(config, threading.Lock(), {"source": "link-open", "marks": [{"series": "x", "episode": "#1"}]})
+        with self.assertRaises(server.BadRequestError):
+            server.record_read_marks(config, threading.Lock(), {"source": "app-read-mark", "marks": []})
+
 
 if __name__ == "__main__":
     unittest.main()
