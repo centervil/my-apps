@@ -163,4 +163,7 @@ object AssistantEvents {
     const val PROVISIONING_RESULT = "provisioning_result"
     const val TTS_UNAVAILABLE = "tts_unavailable"
     const val SPEECH_UNAVAILABLE = "speech_unavailable"
+    const val ASSIST_SESSION_SHOW = "assist_session_show"
+    const val ASSIST_LAUNCH = "assist_launch"
+    const val ASSIST_LAUNCH_FAILED = "assist_launch_failed"
 }

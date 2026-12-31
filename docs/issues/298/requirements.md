@@ -86,3 +86,12 @@
 - [ ] ウォッチ UI・タイマー・自動更新・プロビジョニング・権限・ロール・orientation・debug 注入の退行なし。
 - [ ] debug 専用のモック受け口と注入で、即答・投げ込み即解放・返答到着・未接続無音通知・割り込みを検証できる。
 - [ ] テスト先行・CI 合格の PR。Actions 使用量見積りを PR 本文に記載（新規定期実行なし、端末ポーリングは Actions 無関係）。
+
+## 追加: ASSIST 再長押し不発修正（v0.4.2）
+### 受け入れ条件
+- [ ] wear / phone とも `onNewSession()` ではなく `VoiceInteractionSession.onShow()` で毎回 Activity を起動し、`onNewSession()` では起動しない。
+- [ ] セッション `onCreate()` で `setUiEnabled(false)` を呼び、起動後に `finish()`（不可時のみ `hide()`）して残存セッションを残さない。
+- [ ] 構造化ログ `assist_session_show` / `assist_launch` / `assist_launch_failed`（機微情報なし）を既存 `EventLogger` へ記録し、既存 `app_start (source=assist)` を維持する。
+- [ ] 繰り返し `onShow` で毎回起動する判定ロジックを core に抽出し、JVM 単体テストで固定する。
+- [ ] `setting_home_key_long_press` の正常値（`googlevoiceassistant/googlevoiceassistant`）は変更せず、訂正記録を docs に残す。
+- [ ] テスト先行・CI 合格の PR（GitHub Actions 追加使用量 0 分/月）。
