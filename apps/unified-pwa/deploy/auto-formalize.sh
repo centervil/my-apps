@@ -141,8 +141,20 @@ if [[ -z "$pr_url" ]]; then
 fi
 log "PR作成: $pr_url"
 
-# Wait for CI (bounded). --watch exits non-zero when a check fails.
-if ! timeout 1200 gh pr checks "$pr_url" --watch --interval 20 >/dev/null 2>&1; then
+# Wait for CI (bounded). Poll manually: gh 2.45's `pr checks --watch`
+# exits 8 immediately while checks are pending (measured 2026-12-31),
+# which would misread every run as a CI failure. Exit codes here:
+# 0 = all pass, 8 = still pending, anything else = failure.
+ci_ok=0
+for _ in $(seq 1 60); do
+  gh pr checks "$pr_url" >/dev/null 2>&1
+  case $? in
+    0) ci_ok=1; break ;;
+    8) sleep 20 ;;
+    *) break ;;
+  esac
+done
+if [[ "$ci_ok" != "1" ]]; then
   printf '%s' "$diff_hash" > "$STATE_DIR/failed-hash"
   restore_live
   record ci_failed "$pr_url"
