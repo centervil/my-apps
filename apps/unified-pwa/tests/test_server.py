@@ -1877,6 +1877,49 @@ class UnifiedPwaServerTest(unittest.TestCase):
             [],
         )
 
+    def test_declaration_alias_fullwidth_natural_phrasing(self) -> None:
+        # 2027-01-01 second miss: alias + full-width digits + no 第 +
+        # 無料話最新 context was dispatched to Muse instead of recorded.
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        lock = threading.Lock()
+        server.register_favorites(
+            config, lock, {"series": ["転生したらスライムだった件"]})
+
+        def boom(cfg, prefix, text, **kwargs):
+            raise AssertionError("model must not be called")
+
+        with mock.patch.object(server, "_fast_chat_reply", boom):
+            result = server.handle_chat(
+                config, lock,
+                {"source": "unified-pwa",
+                 "text": "てんすらは、１４２話だった。これが無料わ最新で、ここまで読んでる"},
+            )
+        self.assertFalse(result["dispatched"])
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertEqual(
+            fav["転生したらスライムだった件"]["position_episode"], "第142話")
+        self.assertEqual(
+            fav["転生したらスライムだった件"]["position_source"], "declared")
+
+    def test_remove_manga_card(self) -> None:
+        config = self.make_config()
+        lock = threading.Lock()
+        server.add_manga_card(config, lock, {
+            "id": "wrong-148", "series": "転生したらスライムだった件",
+            "episode": "第148話",
+            "url": "https://pocket.shonenmagazine.com/title/00380/episode/447502",
+        })
+        result = server.remove_manga_card(config, lock, {"id": "wrong-148"})
+        self.assertEqual(result["removed"], 1)
+        state = server.build_state(config)
+        self.assertNotIn("wrong-148", {c["id"] for c in state["manga"]})
+        # Idempotent.
+        result = server.remove_manga_card(config, lock, {"id": "wrong-148"})
+        self.assertEqual(result["removed"], 0)
+
     def test_favorite_add_remove_any_site_keeps_history(self) -> None:
         config = self.make_config()
         config.manga_read_log_path = self.root / "manga-read-log.jsonl"

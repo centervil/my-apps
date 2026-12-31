@@ -7,17 +7,20 @@ import ListItem from "@mui/material/ListItem";
 import Snackbar from "@mui/material/Snackbar";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { logEvent } from "../activity";
 import { postFavorite } from "../api";
 import type { ApiState, MangaItem, MangaReadFavorite } from "../types";
 
-// 本棚: 作品でまとめる形（2026-12-31）。マガポケ以外のサイトも増え、
-// 作品数が大きくなる前提。話カード中心だと数が増えたときに破綻するので、
-// 作品を1行とし、未読話はその作品の下にぶら下げる。
+// 本棚タブは2つのビュー（2027-01-01 本人要望で情報設計を一体で見直し）。
+// 「いま読める」: 未読の作品とその話の一覧。開いてすぐ読めるものが主役。
+// 「購読中」: 購読している全作品の俯瞰。サムネイル付きの狭い行で、
+// 未読が無くても「読む」（作品ページ）があり、お気に入りの追加・削除もここ。
+// 読んだ話の一覧は出さない。同じ作品の複数未読はまとめて展開できる。
 // 既読位置の正はホーム側（ホームで読んだ最新・本人の申告）。
 // 未特定の作品は「申告待ち」と出し、サイドバーで申告してもらう。
-// お気に入りの追加・削除もこの画面でできる。
 //
 // リンクは target=_blank にしない。インストール済みPWAで同一ウィンドウ
 // 遷移すると、ChromeがPWAの上にCustom Tab的なブラウザバーを出して開き、
@@ -28,6 +31,10 @@ interface SeriesGroup {
   favorite: MangaReadFavorite | null;
   unread: MangaItem[];
   read: MangaItem[];
+  thumb: string;
+  // 続き・最新話を開く先。未読があればその先頭話、無ければ作品ページ。
+  readUrl: string;
+  readLabel: string;
 }
 
 export default function BookshelfScreen({
@@ -44,13 +51,18 @@ export default function BookshelfScreen({
   const [newSeries, setNewSeries] = useState("");
   const [newSite, setNewSite] = useState("");
   const [notice, setNotice] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [view, setView] = useState<"readable" | "subscribed">(
+    () => (data.manga.some((item) => !item.checked) ? "readable" : "subscribed"),
+  );
 
   const groups = useMemo<SeriesGroup[]>(() => {
     const bySeries = new Map<string, SeriesGroup>();
     const ensure = (series: string): SeriesGroup => {
       let group = bySeries.get(series);
       if (!group) {
-        group = { series, site: "", favorite: null, unread: [], read: [] };
+        group = { series, site: "", favorite: null, unread: [], read: [],
+                  thumb: "", readUrl: "", readLabel: "読む" };
         bySeries.set(series, group);
       }
       return group;
@@ -59,11 +71,24 @@ export default function BookshelfScreen({
       const group = ensure(fav.series);
       group.favorite = fav;
       group.site = fav.site ?? "";
+      if (fav.thumb) group.thumb = fav.thumb;
+      if (fav.url) group.readUrl = fav.url;
     }
     for (const item of data.manga) {
       const group = ensure(item.series || item.title);
       if (!group.site && item.app) group.site = item.app;
+      if (!group.thumb && item.thumb) group.thumb = item.thumb;
       (item.checked ? group.read : group.unread).push(item);
+    }
+    for (const group of bySeries.values()) {
+      const first = group.unread[0];
+      if (first?.url) {
+        group.readUrl = first.url;
+        group.readLabel = first.episode ? `読む（${first.episode}）` : "読む";
+      } else if (!group.readUrl) {
+        const latest = group.read[group.read.length - 1];
+        if (latest?.url) group.readUrl = latest.url;
+      }
     }
     const all = [...bySeries.values()];
     // 未読がある作品 → 申告待ち → その他。同順位は作品名順。
@@ -127,6 +152,101 @@ export default function BookshelfScreen({
         本棚（{groups.length}作品・未読{unreadTotal}話
         {unknownTotal ? `・申告待ち${unknownTotal}作品` : ""}）
       </Typography>
+      <ToggleButtonGroup
+        size="small" exclusive value={view} sx={{ mb: 2 }}
+        onChange={(_, next) => { if (next) setView(next); }}
+        aria-label="本棚の表示切り替え"
+      >
+        <ToggleButton value="readable">
+          いま読める{unreadTotal ? `（${unreadTotal}話）` : ""}
+        </ToggleButton>
+        <ToggleButton value="subscribed">
+          購読中（{groups.length}作品）
+        </ToggleButton>
+      </ToggleButtonGroup>
+      {view === "readable" ? (
+        unreadTotal === 0 ? (
+          <Typography color="text.secondary" sx={{ mb: 3 }}>
+            いま読める未読話はありません。購読中の作品は「購読中」から開けます。
+          </Typography>
+        ) : (
+          <List disablePadding sx={{ mb: 3 }}>
+            {groups.filter((g) => g.unread.length > 0).map((group) => {
+              const isOpen = expanded.has(group.series);
+              const shown = isOpen ? group.unread : group.unread.slice(0, 1);
+              return (
+                <ListItem
+                  key={group.series}
+                  disableGutters
+                  data-screen-title={group.series}
+                  sx={{ flexDirection: "column", alignItems: "stretch",
+                        py: 0.75, borderBottom: 1, borderColor: "divider" }}
+                >
+                  {shown.map((item) => (
+                    <Stack key={item.id} direction="row" spacing={1.25}
+                           sx={{ alignItems: "center", py: 0.25 }}
+                           data-screen-title={item.title || item.id}>
+                      {group.thumb ? (
+                        <Box component="img" src={group.thumb} alt=""
+                             sx={{ width: 72, height: 44, objectFit: "cover",
+                                   borderRadius: 1, flexShrink: 0 }} />
+                      ) : (
+                        <Box sx={{ width: 72, height: 44, borderRadius: 1,
+                                   flexShrink: 0, display: "flex",
+                                   alignItems: "center", justifyContent: "center",
+                                   bgcolor: "action.hover",
+                                   color: "text.secondary", fontWeight: 600 }}>
+                          {group.series.slice(0, 1)}
+                        </Box>
+                      )}
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Typography variant="body1" sx={{ fontWeight: 600 }} noWrap>
+                          {group.series}
+                        </Typography>
+                        <Typography color="text.secondary" variant="body2" noWrap>
+                          {item.episode}
+                          {item.subtitle ? ` ${item.subtitle}` : ""}
+                          {group.site ? ` ・ ${group.site}` : ""}
+                        </Typography>
+                      </Box>
+                      <Button size="small" variant="contained"
+                              disabled={!item.url}
+                              href={item.url || undefined}
+                              onClick={() =>
+                                logEvent("link_open", {
+                                  href: (item.url ?? "").slice(0, 300),
+                                })}>
+                        読む
+                      </Button>
+                      <Button size="small" variant="outlined"
+                              onClick={() => markRead(item)}>
+                        読んだ
+                      </Button>
+                    </Stack>
+                  ))}
+                  {group.unread.length > 1 && (
+                    <Box sx={{ ml: "84px" }}>
+                      <Button size="small" color="inherit"
+                              aria-expanded={isOpen}
+                              onClick={() => setExpanded((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(group.series)) next.delete(group.series);
+                                else next.add(group.series);
+                                return next;
+                              })}>
+                        {isOpen
+                          ? "閉じる"
+                          : `他${group.unread.length - 1}話も表示`}
+                      </Button>
+                    </Box>
+                  )}
+                </ListItem>
+              );
+            })}
+          </List>
+        )
+      ) : (
+      <>
       <TextField
         size="small"
         fullWidth
@@ -141,80 +261,102 @@ export default function BookshelfScreen({
         </Typography>
       ) : (
         <List disablePadding sx={{ mb: 3 }}>
-          {groups.map((group) => (
+          {groups.map((group) => {
+            const isOpen = expanded.has(group.series);
+            return (
             <ListItem
               key={group.series}
               disableGutters
               alignItems="flex-start"
               data-screen-title={group.series}
-              sx={{ flexDirection: "column", alignItems: "stretch", py: 1,
+              sx={{ flexDirection: "column", alignItems: "stretch", py: 0.75,
                     borderBottom: 1, borderColor: "divider" }}
             >
-              <Stack direction="row" spacing={1}
-                     sx={{ flexWrap: "wrap" }}>
-                <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                  {group.series}
-                </Typography>
-                {group.site && <Chip label={group.site} size="small" />}
-                {group.unread.length > 0 && (
-                  <Chip label={`未読${group.unread.length}話`} size="small"
-                        color="primary" />
+              <Stack direction="row" spacing={1.25}
+                     sx={{ alignItems: "center" }}>
+                {group.thumb ? (
+                  <Box component="img" src={group.thumb} alt=""
+                       sx={{ width: 72, height: 44, objectFit: "cover",
+                             borderRadius: 1, flexShrink: 0 }} />
+                ) : (
+                  <Box sx={{ width: 72, height: 44, borderRadius: 1,
+                             flexShrink: 0, display: "flex",
+                             alignItems: "center", justifyContent: "center",
+                             bgcolor: "action.hover",
+                             color: "text.secondary", fontWeight: 600 }}>
+                    {group.series.slice(0, 1)}
+                  </Box>
                 )}
-                {group.favorite && !group.favorite.identified && (
-                  <Chip label="申告待ち" size="small" color="warning" />
-                )}
-                <Box sx={{ flex: 1 }} />
-                {group.unread[0]?.url && (
-                  <Button size="small" variant="contained"
-                          href={group.unread[0].url}
-                          onClick={() =>
-                            logEvent("link_open", {
-                              href: group.unread[0].url!.slice(0, 300),
-                            })}>
-                    読む（{group.unread[0].episode}）
-                  </Button>
-                )}
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Stack direction="row" spacing={0.75}
+                         sx={{ flexWrap: "wrap", alignItems: "center" }}>
+                    <Typography variant="body1" sx={{ fontWeight: 600 }}>
+                      {group.series}
+                    </Typography>
+                    {group.site && <Chip label={group.site} size="small" />}
+                    {group.unread.length > 0 && (
+                      <Chip label={`未読${group.unread.length}話`} size="small"
+                            color="primary" />
+                    )}
+                    {group.favorite && !group.favorite.identified && (
+                      <Chip label="申告待ち" size="small" color="warning" />
+                    )}
+                  </Stack>
+                  <Typography color="text.secondary" variant="body2" noWrap>
+                    読んだ最新：{positionLabel(group)}
+                  </Typography>
+                </Box>
+                {/* 「読む」は作品に1つ。未読が無くても作品ページを開ける。 */}
+                <Button size="small" variant="contained"
+                        disabled={!group.readUrl}
+                        href={group.readUrl || undefined}
+                        onClick={() =>
+                          logEvent("link_open", {
+                            href: group.readUrl.slice(0, 300),
+                          })}>
+                  {group.readLabel}
+                </Button>
                 <Button size="small" color="inherit"
                         onClick={() => removeFavorite(group.series)}>
                   外す
                 </Button>
               </Stack>
-              <Typography color="text.secondary" variant="body2">
-                読んだ最新：{positionLabel(group)}
-              </Typography>
-              {group.unread.map((item) => (
-                <Stack key={item.id} direction="row" spacing={1}
-                       sx={{ mt: 0.5, flexWrap: "wrap", alignItems: "center" }}
-                       data-screen-title={item.title || item.id}>
-                  <Typography variant="body2">
-                    {item.episode}
-                    {item.subtitle ? ` ${item.subtitle}` : ""}
-                  </Typography>
-                  {item.url ? (
-                    <Button size="small" variant="contained" href={item.url}
-                            onClick={() =>
-                              logEvent("link_open", { href: item.url!.slice(0, 300) })}>
-                      読む
-                    </Button>
-                  ) : (
-                    <Typography color="text.secondary" variant="body2">
-                      リンクなし
-                    </Typography>
-                  )}
-                  <Button size="small" variant="outlined"
-                          onClick={() => markRead(item)}>
-                    読んだ
+              {group.unread.length > 0 && (
+                <Box sx={{ ml: "84px" }}>
+                  <Button size="small" color="inherit"
+                          aria-expanded={isOpen}
+                          onClick={() => setExpanded((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(group.series)) next.delete(group.series);
+                            else next.add(group.series);
+                            return next;
+                          })}>
+                    {isOpen ? "未読話を閉じる" : `未読${group.unread.length}話を表示`}
                   </Button>
-                </Stack>
-              ))}
-              {group.read.length > 0 && (
-                <Typography color="text.secondary" variant="body2" sx={{ mt: 0.5 }}>
-                  読んだ話：
-                  {group.read.map((item) => item.episode).filter(Boolean).join("、")}
-                </Typography>
+                  {isOpen && group.unread.map((item) => (
+                    <Stack key={item.id} direction="row" spacing={1}
+                           sx={{ mt: 0.25, flexWrap: "wrap", alignItems: "center" }}
+                           data-screen-title={item.title || item.id}>
+                      <Typography variant="body2">
+                        {item.episode}
+                        {item.subtitle ? ` ${item.subtitle}` : ""}
+                      </Typography>
+                      {!item.url && (
+                        <Typography color="text.secondary" variant="body2">
+                          リンクなし
+                        </Typography>
+                      )}
+                      <Button size="small" variant="outlined"
+                              onClick={() => markRead(item)}>
+                        読んだ
+                      </Button>
+                    </Stack>
+                  ))}
+                </Box>
               )}
             </ListItem>
-          ))}
+            );
+          })}
         </List>
       )}
 
@@ -230,6 +372,9 @@ export default function BookshelfScreen({
           追加
         </Button>
       </Stack>
+
+      </>
+      )}
 
       <Snackbar
         open={!!undoItem}

@@ -834,6 +834,41 @@ def add_manga_card(
     return {"ok": True, "id": stored["id"]}
 
 
+def remove_manga_card(
+    config: Config, lock: threading.Lock, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Remove one episode card from the server-side cards file.
+
+    Needed when a card was added for the wrong episode (2027-01-01:
+    Tensura 第148話 was added as the latest free episode; the free
+    latest was 第142話 and 148 is a paid episode). Seed cards in the
+    repo are not removable here. Idempotent: unknown id is a no-op."""
+    card_id = payload.get("id")
+    if not isinstance(card_id, str) or not card_id.strip():
+        raise BadRequestError(400, "id is required")
+    card_id = card_id.strip()
+    with lock:
+        existing: list[Any] = []
+        if config.manga_cards_path.is_file():
+            try:
+                existing = _manga_items_from(
+                    json.loads(config.manga_cards_path.read_text(encoding="utf-8"))
+                )
+            except (OSError, json.JSONDecodeError):
+                existing = []
+        kept = [
+            e for e in existing
+            if not (isinstance(e, dict) and e.get("id") == card_id)
+        ]
+        removed = len(existing) - len(kept)
+        if removed:
+            _atomic_write_text(
+                config.manga_cards_path,
+                json.dumps({"items": kept}, ensure_ascii=False, indent=2) + "\n",
+            )
+    return {"ok": True, "id": card_id, "removed": removed}
+
+
 def load_read_state(path: Path) -> dict[str, Any]:
     """Per-series read record: {series: {last_episode, episodes: {label:
     {detected_at, source}}}}. Written only by record_read_marks and the
@@ -853,25 +888,30 @@ def load_read_state(path: Path) -> dict[str, Any]:
 
 
 def _normalize_favorites(raw: Any) -> list[dict[str, str]]:
-    """Favorites are series entities: {series, site}. Legacy plain names
-    were all Magapoke. Multi-site from 2026-12-31: same shape any site."""
+    """Favorites are series entities: {series, site, url, thumb}. Legacy
+    plain names were all Magapoke. Multi-site from 2026-12-31: same
+    shape any site. url is the series page (続き・最新話を開く先),
+    thumb its cover image; both optional (2027-01-01: text-only shelf
+    was a regression, thumbnails and a read button per series)."""
     out: list[dict[str, str]] = []
     seen: set[str] = set()
     if not isinstance(raw, list):
         return out
     for item in raw:
         if isinstance(item, str) and item.strip():
-            name, site = item.strip(), "マガポケ"
+            name, site, url, thumb = item.strip(), "マガポケ", "", ""
         elif isinstance(item, dict) and isinstance(item.get("series"), str) \
                 and item["series"].strip():
             name = item["series"].strip()
             site = item.get("site").strip() if isinstance(item.get("site"), str) else ""
+            url = _safe_http_url(item.get("url")) or ""
+            thumb = _safe_http_url(item.get("thumb")) or ""
         else:
             continue
         if name in seen:
             continue
         seen.add(name)
-        out.append({"series": name, "site": site})
+        out.append({"series": name, "site": site, "url": url, "thumb": thumb})
     return out
 
 
@@ -1165,6 +1205,19 @@ def _kana_fold(text: str) -> str:
         chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)
 
 
+# Common short names the user actually says. Alias -> canonical series
+# name; only applied when the canonical name is a registered favorite.
+_SERIES_ALIASES = {
+    "てんすら": "転生したらスライムだった件",
+    "転スラ": "転生したらスライムだった件",
+    "おお振り": "おおきく振りかぶって",
+    "ブルロ": "ブルーロック",
+    "シャンフロ": "シャングリラ・フロンティア～クソゲーハンター、神ゲーに挑まんとす～",
+    "ウィンブレ": "WIND BREAKER",
+    "薫る花": "薫る花は凛と咲く",
+}
+
+
 def parse_read_declarations(
     config: Config, text: str
 ) -> list[dict[str, str]]:
@@ -1176,29 +1229,54 @@ def parse_read_declarations(
     第30話まで読んだ") needs no model: match registered favorite
     series names (kana-folded) with an episode label in the same
     message. Only fires when the message is purely declarations —
-    other requests (buttons, latest-free lookup, questions) still go
-    to the agent/Muse path."""
-    import re as _re
+    other requests (buttons, questions) still go to the agent/Muse
+    path.
 
-    if any(k in text for k in ("ボタン", "無料話", "最新", "出して",
-                               "？", "?", "なぜ", "どう")):
+    Natural phrasing counts too (2027-01-01, second miss): aliases
+    (てんすら), full-width digits (１４２話), no 第 prefix, and
+    context words like 無料話最新 must not veto the declaration —
+    "てんすらは、142話だった。これが無料話最新で、ここまで読んでる"
+    is a declaration, not a lookup request."""
+    import re as _re
+    import unicodedata as _ud
+
+    # Requests/questions are not declarations. 無料話/最新 are context
+    # in a declaration ("これが無料話最新で"), not a veto.
+    if any(k in text for k in ("ボタン", "出して", "教えて", "なぜ",
+                               "どうして", "？", "?")):
         return []
-    if "読んだ" not in text and "まで" not in text:
+    norm = _kana_fold(_ud.normalize("NFKC", text))
+    if "読ん" not in norm and "まで" not in norm:
         return []
     state = load_read_state(config.manga_read_state_path)
     names = _favorite_names(state)
-    folded = _kana_fold(text)
-    out: list[dict[str, str]] = []
+    # (needle, canonical) pairs: full names plus known aliases.
+    needles: list[tuple[str, str]] = [
+        (_kana_fold(_ud.normalize("NFKC", name)), name) for name in names
+    ]
+    for alias, canonical in _SERIES_ALIASES.items():
+        if canonical in names:
+            needles.append((_kana_fold(alias), canonical))
     ep_pat = _re.compile(
-        r"(第\d+回\(\d+\)|第\d+[話句回幕論皿]|#\d+|Vol\.\d+)")
-    for name in names:
-        idx = folded.find(_kana_fold(name))
+        r"(第?\d+回\(\d+\)|第?\d+[話句回幕論皿]|#\d+|Vol\.\d+)")
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for needle, name in needles:
+        if name in seen:
+            continue
+        idx = norm.find(needle)
         if idx < 0:
             continue
-        window = text[idx:idx + len(name) + 40]
+        window = norm[idx:idx + len(needle) + 60]
         m = ep_pat.search(window)
-        if m:
-            out.append({"series": name, "episode": m.group(1)})
+        if not m:
+            continue
+        episode = m.group(1)
+        # Bare "142話" -> canonical "第142話" label.
+        if episode[0].isdigit() and episode[-1] in "話句回幕論皿":
+            episode = "第" + episode
+        out.append({"series": name, "episode": episode})
+        seen.add(name)
     return out
 
 
@@ -1222,8 +1300,9 @@ def register_favorites(
         by_name = {f["series"]: f for f in state["favorites"]}
         for fav in incoming:
             if fav["series"] in by_name:
-                if fav["site"]:
-                    by_name[fav["series"]]["site"] = fav["site"]
+                for key in ("site", "url", "thumb"):
+                    if fav[key]:
+                        by_name[fav["series"]][key] = fav[key]
             else:
                 state["favorites"].append(fav)
                 by_name[fav["series"]] = fav
@@ -1242,6 +1321,8 @@ def add_favorite(
         raise BadRequestError(400, "series is required")
     site = payload.get("site")
     site = site.strip() if isinstance(site, str) else ""
+    url = _safe_http_url(payload.get("url")) or ""
+    thumb = _safe_http_url(payload.get("thumb")) or ""
     series = series.strip()
     now = iso_now()
     with lock:
@@ -1250,9 +1331,14 @@ def add_favorite(
             if fav["series"] == series:
                 if site:
                     fav["site"] = site
+                if url:
+                    fav["url"] = url
+                if thumb:
+                    fav["thumb"] = thumb
                 break
         else:
-            state["favorites"].append({"series": series, "site": site})
+            state["favorites"].append(
+                {"series": series, "site": site, "url": url, "thumb": thumb})
         state["updated_at"] = now
         _save_read_state(config, state)
     return {"ok": True, "series": series, "site": site, "updated_at": now}
@@ -1285,7 +1371,7 @@ def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
     separately so the user knows what to declare."""
     fav_entries = _normalize_favorites(read_state.get("favorites"))
     names = [f["series"] for f in fav_entries]
-    sites = {f["series"]: f["site"] for f in fav_entries}
+    meta = {f["series"]: f for f in fav_entries}
 
     favorites = []
     unknown = []
@@ -1295,7 +1381,9 @@ def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
         pos = _series_position(entry)
         favorites.append({
             "series": name,
-            "site": sites.get(name, ""),
+            "site": meta.get(name, {}).get("site", ""),
+            "url": meta.get(name, {}).get("url", ""),
+            "thumb": meta.get(name, {}).get("thumb", ""),
             "position_episode": pos.get("episode") if pos else None,
             "position_source": pos.get("source") if pos else None,
             "position_updated_at": pos.get("updated_at") if pos else None,
@@ -3251,6 +3339,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/manga/cards":
                 payload = self._read_json_body()
                 result = add_manga_card(
+                    self.unified_server.config,
+                    self.unified_server.checks_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/manga/cards/remove":
+                payload = self._read_json_body()
+                result = remove_manga_card(
                     self.unified_server.config,
                     self.unified_server.checks_lock,
                     payload,
