@@ -129,6 +129,13 @@ fi
 umask 022
 chmod 600 "$ENV_FILE"
 
+# Callers on the same host (e.g. candidate-f-shadow) discover the endpoint
+# via this file; it contains the tailnet address, so keep it host-local.
+printf "http://%s:%s
+" "" "" > "/url"
+chmod 600 "/url"
+log "接続先URLファイル記録: ok"
+
 log "呼び出し側トークンを準備します"
 python3 "$SCRIPT_DIR/provision-callers.py" \
   --callers-file "$CALLERS_FILE" \
