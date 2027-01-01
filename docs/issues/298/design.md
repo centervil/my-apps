@@ -527,4 +527,20 @@ Web 参照可能だったため以下を参照（2026-12-31）:
 | アアラーム拡張 | 7時に起こして, 7時にアラームセットして | Samsung純正時計アプリ画面遷移（SKIP_UI=false） | 特になし |
 | 懐中電灯 | 懐中電灯, ライトつけて, 画面を白くして | wear: 白画面全画面化+輝度最大, phone: 対象外表示 | phone端末の物理ライトオンは見送り（対象外明示） |
 
+## 16. 三段構成 第1・2段＋遅延判定接続（v0.6.0、Issue #343）
+
+### 16.1 概要
+- **第1段（ウォッチ内ルール拡張）**: `CommandRouter` でストップウォッチ、タイマー、アラーム、時刻、日付、電池、ライトの言い換え揺れを網羅。
+- **第2段（スマホ内小型分類器）**: `SmallClassifier`（純粋 Kotlin、文字 2〜3 gram ＋ ロジスティック回帰級、同梱重み）により信頼度閾値 `0.80` で判定。高信頼・決定的パース成功時は即実行、低信頼・その他は棄権して判定待ちキューへ。
+- **遅延判定接続（phone）**:
+  - 棄権分を永続キュー（`CompanionHubStore` 拡張）に投入。
+  - Tasker 連携 broadcast（`io.github.centervil.watchassistant.action.TAILNET_ON_REQUEST` / `TAILNET_RESTORE_REQUEST`）で tailnet を一時オン。
+  - 判定サービス契約（#342 実契約、`POST {decisionBaseUrl}/v1/decide`, `profile: "voice_action"`, Bearer token）に接続。
+  - 4xx は再試行せず record ＋通知、429/5xx はバックオフ再試行。10分期限超過時は記録＋通知で停止（投げ込みしない）。
+  - 時間敏感操作の発話時刻補正（タイマー・ストップウォッチ・アラーム・クエリ等の遅延超過チェック）。
+- **プロビジョニング拡張**: `CompanionSettings` に `decisionBaseUrl` / `decisionToken` 追加。既存 `PROVISION` broadcast 拡張で decision のみコード検証付き受入。トークン非ログ出力。
+- **前景起動禁止**: コンパニオンからの不要な Activity 起動禁止（manifest 不変条件テスト）。
+- **Actions 使用量**: 新規ワークフロー・定期実行・dispatch 追加なし（追加 0 分/月）。
+
+
 
