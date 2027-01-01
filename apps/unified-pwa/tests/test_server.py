@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1950,6 +1951,385 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(fav["SPY×FAMILY"]["site"], "ジャンプ＋")
         self.assertEqual(fav["SPY×FAMILY"]["position_episode"], "第100話")
         self.assertTrue(state["manga_read"]["home_operation_ready"])
+
+    # --- Issue #342 第2段: Decision 1 判定サービス統合テスト ---
+
+    def _make_decision_config(
+        self,
+        *,
+        mode: str = "enforce",
+        url: str = "http://decision.test:8318",
+        token: str = "test-secret-token-xyz",
+        threshold: float = 0.80,
+        timeout: float = 1.5,
+    ) -> server.Config:
+        cfg = self.make_config()
+        cfg.decision_service_url = url
+        cfg.decision_service_token = token
+        cfg.decision_mode = mode
+        cfg.decision_threshold = threshold
+        cfg.decision_timeout = timeout
+        return cfg
+
+    def _fake_decision_urlopen(
+        self,
+        choice: str,
+        confidence: float = 0.95,
+        elapsed_ms: int = 120,
+        calls: list | None = None,
+    ):
+        def fake_urlopen(req, timeout=None):
+            payload = json.loads(req.data.decode("utf-8")) if req.data else {}
+            headers = {k.lower(): v for k, v in req.header_items()}
+            if calls is not None:
+                calls.append({
+                    "url": req.full_url,
+                    "headers": headers,
+                    "payload": payload,
+                    "timeout": timeout,
+                })
+            return FakeResponse({
+                "profile": "voice_action",
+                "choice": choice,
+                "confidence": confidence,
+                "probabilities": {choice: confidence},
+                "elapsed_ms": elapsed_ms,
+            })
+
+        return fake_urlopen
+
+    def test_decision_config_loading_and_validation(self) -> None:
+        default_cfg = server.load_config({})
+        self.assertEqual("", default_cfg.decision_service_url)
+        self.assertEqual("", default_cfg.decision_service_token)
+        self.assertEqual("off", default_cfg.decision_mode)
+        self.assertAlmostEqual(0.80, default_cfg.decision_threshold)
+        self.assertAlmostEqual(1.5, default_cfg.decision_timeout)
+
+        # URL 未設定時は mode=enforce でも off 扱い
+        no_url_cfg = server.load_config({"DECISION_MODE": "enforce"})
+        self.assertEqual("off", no_url_cfg.decision_mode)
+
+        # 範囲外・不正値は既定値へフォールバック
+        invalid_cfg = server.load_config({
+            "DECISION_SERVICE_URL": "http://decision.test:8318/",
+            "DECISION_SERVICE_TOKEN": "tok",
+            "DECISION_MODE": "unknown_mode",
+            "DECISION_THRESHOLD": "1.5",
+            "DECISION_TIMEOUT": "-2",
+        })
+        self.assertEqual("http://decision.test:8318", invalid_cfg.decision_service_url)
+        self.assertEqual("off", invalid_cfg.decision_mode)
+        self.assertAlmostEqual(0.80, invalid_cfg.decision_threshold)
+        self.assertAlmostEqual(1.5, invalid_cfg.decision_timeout)
+
+        nan_cfg = server.load_config({
+            "DECISION_SERVICE_URL": "http://decision.test:8318",
+            "DECISION_THRESHOLD": "nan",
+            "DECISION_TIMEOUT": "inf",
+        })
+        self.assertAlmostEqual(0.80, nan_cfg.decision_threshold)
+        self.assertAlmostEqual(1.5, nan_cfg.decision_timeout)
+
+        valid_cfg = server.load_config({
+            "DECISION_SERVICE_URL": "http://decision.test:8318",
+            "DECISION_SERVICE_TOKEN": "tok",
+            "DECISION_MODE": "ENFORCE",
+            "DECISION_THRESHOLD": "0.0",
+            "DECISION_TIMEOUT": "1.2",
+        })
+        self.assertEqual("enforce", valid_cfg.decision_mode)
+        self.assertAlmostEqual(0.0, valid_cfg.decision_threshold)
+        self.assertAlmostEqual(1.2, valid_cfg.decision_timeout)
+
+    def test_japanese_time_parser_duration_and_alarm(self) -> None:
+        # 数字・全角・漢数字・半・複合
+        self.assertEqual(180, server.parse_duration_seconds("3分タイマー"))
+        self.assertEqual(180, server.parse_duration_seconds("３分タイマー"))
+        self.assertEqual(180, server.parse_duration_seconds("三分タイマー"))
+        self.assertEqual(23, server.parse_duration_seconds("二十三秒計って"))
+        self.assertEqual(1800, server.parse_duration_seconds("三十分"))
+        self.assertEqual(120, server.parse_duration_seconds("百二十秒"))
+        self.assertEqual(5400, server.parse_duration_seconds("1時間半タイマー"))
+        self.assertEqual(210, server.parse_duration_seconds("3分半タイマー"))
+        self.assertEqual(150, server.parse_duration_seconds("2分30秒タイマー"))
+        self.assertEqual(5400, server.parse_duration_seconds("一時間三十分"))
+        self.assertEqual(86400, server.parse_duration_seconds("24時間タイマー"))
+        # 上限超過・0以下・解析不可
+        self.assertIsNone(server.parse_duration_seconds("24時間1秒タイマー"))
+        self.assertIsNone(server.parse_duration_seconds("25時間タイマー"))
+        self.assertIsNone(server.parse_duration_seconds("0秒タイマー"))
+        self.assertIsNone(server.parse_duration_seconds("0分タイマー"))
+        self.assertIsNone(server.parse_duration_seconds("タイマーかけて"))
+
+        # アラーム時刻
+        self.assertEqual((7, 0), server.parse_alarm_time("7時にアラーム"))
+        self.assertEqual((7, 30), server.parse_alarm_time("７時３０分に起こして"))
+        self.assertEqual((7, 30), server.parse_alarm_time("7時半にアラーム"))
+        self.assertEqual((19, 5), server.parse_alarm_time("十九時五分にアラーム"))
+        self.assertEqual((19, 0), server.parse_alarm_time("午後7時にアラーム"))
+        self.assertEqual((18, 30), server.parse_alarm_time("夕方6時半にアラーム"))
+        self.assertEqual((23, 0), server.parse_alarm_time("夜11時にアラーム"))
+        self.assertEqual((0, 0), server.parse_alarm_time("午前12時にアラーム"))
+        self.assertEqual((12, 0), server.parse_alarm_time("午後12時にアラーム"))
+        self.assertEqual((7, 0), server.parse_alarm_time("朝7時"))
+        self.assertIsNone(server.parse_alarm_time("1時間タイマー"))
+        self.assertIsNone(server.parse_alarm_time("24時にアラーム"))
+        self.assertIsNone(server.parse_alarm_time("7時60分にアラーム"))
+        self.assertIsNone(server.parse_alarm_time("アラームお願い"))
+
+    def test_enforce_set_timer_alarm_stopwatch_and_info_actions(self) -> None:
+        config = self._make_decision_config(mode="enforce")
+        lock = threading.RLock()
+        fixed_now = datetime(2027, 1, 1, 14, 5, 0, tzinfo=server.JST)
+
+        cases = [
+            ("watch", "3分タイマー", "set_timer", "3分タイマーを開始", {"type": "set_timer", "seconds": 180}),
+            ("earbuds", "2分30秒計って", "set_timer", "2分30秒タイマーを開始", {"type": "set_timer", "seconds": 150}),
+            ("watch", "午後7時半にアラーム", "set_alarm", "19時30分にアラームを設定", {"type": "set_alarm", "hour": 19, "minute": 30}),
+            ("watch", "7時にアラーム", "set_alarm", "7時にアラームを設定", {"type": "set_alarm", "hour": 7, "minute": 0}),
+            ("watch", "ストップウォッチ始めて", "stopwatch_start", "ストップウォッチを開始", {"type": "stopwatch", "command": "start"}),
+            ("watch", "ストップウォッチ止めて", "stopwatch_stop", "ストップウォッチを停止", {"type": "stopwatch", "command": "stop"}),
+            ("watch", "ストップウォッチ再開", "stopwatch_resume", "ストップウォッチを再開", {"type": "stopwatch", "command": "resume"}),
+            ("watch", "ストップウォッチリセット", "stopwatch_reset", "ストップウォッチをリセット", {"type": "stopwatch", "command": "reset"}),
+            ("watch", "今何秒？", "stopwatch_status", "ストップウォッチを確認します", {"type": "stopwatch", "command": "status"}),
+            ("earbuds", "今何時？", "query_time", "今は14時5分です", {"type": "query_time"}),
+            ("earbuds", "今日何日？", "query_date", "今日は1月1日、金曜日です", {"type": "query_date"}),
+            ("watch", "電池残量は？", "query_battery", "電池残量を確認します", {"type": "query_battery"}),
+            ("watch", "懐中電灯つけて", "open_flashlight", "懐中電灯をつけます", {"type": "open_flashlight"}),
+        ]
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(
+            server, "_fast_chat_reply", side_effect=AssertionError("LLM must not be called")
+        ), mock.patch.object(server, "_jst_now", return_value=fixed_now):
+            for source, text, choice, expected_reply, expected_action in cases:
+                calls: list[dict] = []
+                with mock.patch.object(
+                    server, "urlopen", side_effect=self._fake_decision_urlopen(choice, 0.94, 85, calls)
+                ):
+                    result = server.handle_chat(config, lock, {"source": source, "text": text})
+                self.assertFalse(result["dispatched"], msg=choice)
+                self.assertEqual(expected_reply, result["reply"], msg=choice)
+                self.assertEqual(expected_action, result["action"], msg=choice)
+                self.assertEqual(1, len(calls))
+                self.assertEqual("http://decision.test:8318/v1/decide", calls[0]["url"])
+                self.assertEqual("Bearer test-secret-token-xyz", calls[0]["headers"].get("authorization"))
+                self.assertEqual({"profile": "voice_action", "text": text}, calls[0]["payload"])
+
+        # トークンが標準出力ログや agent_events に漏れていないこと
+        self.assertNotIn("test-secret-token-xyz", buf.getvalue())
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual(len(cases), len(events))
+        self.assertEqual("action", events[0]["type"])
+        self.assertEqual(
+            {"choice": "set_timer", "confidence": 0.94, "elapsed_ms": 85},
+            events[0]["detail"]["decision"],
+        )
+        self.assertNotIn("test-secret-token-xyz", json.dumps(events, ensure_ascii=False))
+
+    def test_enforce_other_watch_dispatches_without_llm_and_earbuds_uses_chat_prefix(self) -> None:
+        config = self._make_decision_config(mode="enforce")
+        lock = threading.RLock()
+
+        # watch + other -> 生成モデル未呼び出しで即投げ込み
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_decision_urlopen("other", 0.91, 70)
+        ), mock.patch.object(
+            server, "_fast_chat_reply", side_effect=AssertionError("watch other must not call LLM")
+        ):
+            watch_res = server.handle_chat(config, lock, {"source": "watch", "text": "明日の予定を整理して"})
+        self.assertTrue(watch_res["dispatched"])
+        self.assertEqual(server.DISPATCH_INTERIM_BY_SOURCE["watch"], watch_res["reply"])
+
+        # earbuds + other -> 残り予算で即答経路（アクションJSON指示なし prefix）
+        captured: list[dict] = []
+
+        def fake_fast_reply(cfg, prefix, text, **kwargs):
+            captured.append({"prefix": prefix, "text": text, "kwargs": kwargs})
+            return "明日は晴れる予報です。"
+
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_decision_urlopen("other", 0.92, 65)
+        ), mock.patch.object(server, "_fast_chat_reply", side_effect=fake_fast_reply):
+            earbuds_res = server.handle_chat(config, lock, {"source": "earbuds", "text": "明日の天気は？"})
+        self.assertFalse(earbuds_res["dispatched"])
+        self.assertEqual("明日は晴れる予報です。", earbuds_res["reply"])
+        self.assertNotIn("action", earbuds_res)
+        self.assertEqual(1, len(captured))
+        self.assertNotIn("set_timer", captured[0]["prefix"])
+        self.assertNotIn("open_flashlight", captured[0]["prefix"])
+        self.assertIn(server.DISPATCH_MARKER, captured[0]["prefix"])
+        self.assertLessEqual(captured[0]["kwargs"]["total_timeout"], server.EARBUDS_CHAT_TIMEOUT)
+
+        # earbuds + other でモデルが誤ってアクションJSONを返してもアクションとして実行しない（malformed で投げ込み）
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_decision_urlopen("other", 0.90, 60)
+        ), mock.patch.object(
+            server, "_fast_chat_reply", return_value='{"action":"set_timer","seconds":180}'
+        ):
+            bad_json_res = server.handle_chat(config, lock, {"source": "earbuds", "text": "雑談です"})
+        self.assertTrue(bad_json_res["dispatched"])
+        self.assertNotIn("action", bad_json_res)
+        self.assertEqual(server.FALLBACK_INTERIM_BY_SOURCE["earbuds"], bad_json_res["reply"])
+
+    def test_enforce_failures_low_confidence_timeout_and_param_parse_dispatch_to_muse(self) -> None:
+        config = self._make_decision_config(mode="enforce", threshold=0.80)
+        lock = threading.RLock()
+
+        # 1. 低信頼 -> 投げ込み (decision_low_confidence)
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_decision_urlopen("set_timer", 0.65, 90)
+        ), mock.patch.object(
+            server, "_fast_chat_reply", side_effect=AssertionError("must not fallback to LLM")
+        ):
+            r_low = server.handle_chat(config, lock, {"source": "watch", "text": "3分かな"})
+        self.assertTrue(r_low["dispatched"])
+        self.assertEqual(server.FALLBACK_INTERIM_BY_SOURCE["watch"], r_low["reply"])
+
+        # 2. タイムアウト -> 投げ込み (decision_timeout)
+        with mock.patch.object(
+            server, "urlopen", side_effect=TimeoutError("timed out")
+        ), mock.patch.object(
+            server, "_fast_chat_reply", side_effect=AssertionError("must not fallback to LLM")
+        ):
+            r_to = server.handle_chat(config, lock, {"source": "earbuds", "text": "タイマー3分"})
+        self.assertTrue(r_to["dispatched"])
+        self.assertEqual(server.FALLBACK_INTERIM_BY_SOURCE["earbuds"], r_to["reply"])
+
+        # 3. パラメータ解析失敗 -> 投げ込み (decision_param_parse)
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_decision_urlopen("set_timer", 0.95, 80)
+        ), mock.patch.object(
+            server, "_fast_chat_reply", side_effect=AssertionError("must not fallback to LLM")
+        ):
+            r_param = server.handle_chat(config, lock, {"source": "watch", "text": "タイマーお願い"})
+        self.assertTrue(r_param["dispatched"])
+
+        # 4. 判定サービス HTTP 502 エラー -> 投げ込み (decision_error)
+        http_err = error.HTTPError("http://decision.test:8318/v1/decide", 502, "Bad Gateway", {}, None)
+        with mock.patch.object(
+            server, "urlopen", side_effect=http_err
+        ), mock.patch.object(
+            server, "_fast_chat_reply", side_effect=AssertionError("must not fallback to LLM")
+        ):
+            r_err = server.handle_chat(config, lock, {"source": "watch", "text": "今何時？"})
+        self.assertTrue(r_err["dispatched"])
+
+        events = server.agent_events_since(config, since=0)["events"]
+        self.assertEqual(
+            [
+                "decision_low_confidence",
+                "decision_timeout",
+                "decision_param_parse",
+                "decision_error",
+            ],
+            [e["detail"].get("failure") for e in events],
+        )
+
+    def test_enforce_without_decision_url_uses_legacy_path(self) -> None:
+        config = self._make_decision_config(mode="enforce", url="")
+        lock = threading.RLock()
+        calls: list[tuple[str, dict]] = []
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_opencode('{"action":{"type":"query_time"},"reply":"14時"}', calls)
+        ):
+            result = server.handle_chat(config, lock, {"source": "watch", "text": "今何時？"})
+        self.assertFalse(result["dispatched"])
+        self.assertEqual({"type": "query_time"}, result["action"])
+        self.assertIn("opencode.test", calls[0][0])
+
+    def test_unified_pwa_source_unaffected_by_decision_enforce(self) -> None:
+        config = self._make_decision_config(mode="enforce")
+        lock = threading.RLock()
+        calls: list[tuple[str, dict]] = []
+        with mock.patch.object(
+            server, "urlopen", side_effect=self._fake_opencode("PWA返答", calls)
+        ):
+            result = server.handle_chat(config, lock, {"source": "unified-pwa", "text": "3分タイマー"})
+        self.assertEqual("PWA返答", result["reply"])
+        self.assertTrue(all("opencode.test" in url for url, _ in calls))
+
+    def test_shadow_mode_returns_legacy_without_delay_and_records_decision_shadow(self) -> None:
+        config = self._make_decision_config(mode="shadow", token="shadow-secret-tok")
+        lock = threading.RLock()
+        decision_gate = threading.Event()
+
+        def fake_decision(cfg, text, *, timeout=None):
+            decision_gate.wait(timeout=2.0)
+            return {"choice": "set_timer", "confidence": 0.96, "elapsed_ms": 45}
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(
+            server, "_call_decision_service", side_effect=fake_decision
+        ), mock.patch.object(
+            server,
+            "_fast_chat_reply",
+            return_value='{"action":{"type":"set_timer","seconds":180},"reply":"3分タイマーを開始"}',
+        ):
+            t0 = time.monotonic()
+            result = server.handle_chat(config, lock, {"source": "watch", "text": "3分タイマー秘匿発話"})
+            handle_elapsed = time.monotonic() - t0
+            # ack は shadow 判定の完了を待たない
+            self.assertLess(handle_elapsed, 0.5)
+            self.assertFalse(result["dispatched"])
+            self.assertEqual({"type": "set_timer", "seconds": 180}, result["action"])
+            decision_gate.set()
+            server.wait_shadow_tasks(timeout=2.0)
+
+        events = server.agent_events_since(config, since=0)["events"]
+        shadow_events = [e for e in events if e["type"] == "decision_shadow"]
+        self.assertEqual(1, len(shadow_events))
+        ev = shadow_events[0]
+        # 発話本文とトークンは記録しない
+        self.assertEqual("", ev["user_text"])
+        self.assertEqual("", ev["reply"])
+        self.assertEqual("watch", ev["source"])
+        self.assertEqual("set_timer", ev["detail"]["choice"])
+        self.assertAlmostEqual(0.96, ev["detail"]["confidence"])
+        self.assertEqual(45, ev["detail"]["elapsed_ms"])
+        self.assertTrue(ev["detail"]["matched"])
+        self.assertNotIn("秘匿発話", buf.getvalue())
+        self.assertNotIn("shadow-secret-tok", buf.getvalue())
+        self.assertNotIn("shadow-secret-tok", json.dumps(ev, ensure_ascii=False))
+
+    def test_shadow_mode_stopwatch_matching_and_failure_isolation(self) -> None:
+        config = self._make_decision_config(mode="shadow")
+        lock = threading.RLock()
+
+        # stopwatch は command まで比較（従来 start vs shadow stop -> False）
+        with mock.patch.object(
+            server,
+            "_call_decision_service",
+            return_value={"choice": "stopwatch_stop", "confidence": 0.91, "elapsed_ms": 50},
+        ), mock.patch.object(
+            server,
+            "_fast_chat_reply",
+            return_value='{"action":{"type":"stopwatch","command":"start"},"reply":"開始"}',
+        ):
+            res = server.handle_chat(config, lock, {"source": "watch", "text": "ストップウォッチ"})
+        self.assertEqual({"type": "stopwatch", "command": "start"}, res["action"])
+        server.wait_shadow_tasks(timeout=2.0)
+
+        # shadow 失敗が本経路に影響しない
+        with mock.patch.object(
+            server, "_call_decision_service", side_effect=TimeoutError("shadow timeout")
+        ), mock.patch.object(
+            server, "_fast_chat_reply", return_value="通常返答"
+        ):
+            res2 = server.handle_chat(config, lock, {"source": "earbuds", "text": "元気？"})
+        self.assertEqual("通常返答", res2["reply"])
+        self.assertFalse(res2["dispatched"])
+        server.wait_shadow_tasks(timeout=2.0)
+
+        shadows = [
+            e for e in server.agent_events_since(config, since=0)["events"]
+            if e["type"] == "decision_shadow"
+        ]
+        self.assertEqual(2, len(shadows))
+        self.assertFalse(shadows[0]["detail"]["matched"])
+        self.assertEqual("decision_timeout", shadows[1]["detail"]["failure"])
+
 
 
 if __name__ == "__main__":
