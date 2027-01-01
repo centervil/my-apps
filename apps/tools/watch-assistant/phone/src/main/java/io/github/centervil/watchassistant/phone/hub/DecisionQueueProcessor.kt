@@ -21,6 +21,7 @@ import io.github.centervil.watchassistant.core.OutboxPolicy
 import io.github.centervil.watchassistant.core.OutboxRequest
 import io.github.centervil.watchassistant.core.RouteDecision
 import io.github.centervil.watchassistant.core.StopwatchAction
+import io.github.centervil.watchassistant.core.LocalInfoFormatter
 import io.github.centervil.watchassistant.core.StopwatchFormatter
 import io.github.centervil.watchassistant.core.StopwatchState
 import io.github.centervil.watchassistant.core.TailnetControlProtocol
@@ -212,14 +213,14 @@ class DecisionQueueProcessor(
             is RouteDecision.Stopwatch -> executeStopwatch(decision.action, stopwatchElapsedMillis)
             RouteDecision.QueryTime -> {
                 val cal = Calendar.getInstance()
-                StopwatchFormatter.formatTime(
+                LocalInfoFormatter.formatTime(
                     cal.get(Calendar.HOUR_OF_DAY),
                     cal.get(Calendar.MINUTE),
                 )
             }
             RouteDecision.QueryDate -> {
                 val cal = Calendar.getInstance()
-                StopwatchFormatter.formatDate(
+                LocalInfoFormatter.formatDate(
                     cal.get(Calendar.MONTH) + 1,
                     cal.get(Calendar.DAY_OF_MONTH),
                     cal.get(Calendar.DAY_OF_WEEK),
@@ -280,7 +281,7 @@ class DecisionQueueProcessor(
         val manager = appContext.getSystemService(android.os.BatteryManager::class.java)
         val level = manager?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val charging = manager?.isCharging == true
-        return StopwatchFormatter.formatBattery(level, charging)
+        return LocalInfoFormatter.formatBattery(level, charging)
     }
 
     private fun sendWatchAction(
