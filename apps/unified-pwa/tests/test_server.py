@@ -165,6 +165,12 @@ class UnifiedPwaServerTest(unittest.TestCase):
             agent_events_path=self.agent_events_path,
             screen_state_path=self.screen_state_path,
             manga_cards_path=self.root / "manga-cards.json",
+            # Never let tests touch the production read state/log/health
+            # files (2027-01-01: running the suite on the OCI checkout
+            # rewound GIANT KILLING's position to a fixture episode).
+            manga_read_log_path=self.root / "manga-read-log.jsonl",
+            manga_read_state_path=self.root / "manga-read-state.json",
+            health_path=self.root / "health.json",
         )
 
     def start_server(self, config: server.Config | None = None):
@@ -1744,6 +1750,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
         fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
         self.assertEqual(fav["GIANT KILLING"]["position_episode"], "#328")
         self.assertEqual(fav["GIANT KILLING"]["position_source"], "scan")
+        # Latest-read episode URL is derived from the shelf card.
+        self.assertEqual(
+            fav["GIANT KILLING"]["position_url"], "https://example.test/ep/1")
         self.assertEqual(fav["別作品"]["read_count"], 1)
 
     def test_manual_check_logs_manual_read(self) -> None:
@@ -1764,6 +1773,9 @@ class UnifiedPwaServerTest(unittest.TestCase):
         fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
         self.assertEqual(fav["頭文字D"]["position_episode"], "Vol.324")
         self.assertEqual(fav["頭文字D"]["position_source"], "home")
+        # Manual check records the card's episode URL as the position URL.
+        self.assertEqual(
+            fav["頭文字D"]["position_url"], "https://example.test/ep/2")
 
     def test_read_marks_rejects_bad_payload(self) -> None:
         config = self.make_config()
