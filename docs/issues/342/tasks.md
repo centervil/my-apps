@@ -12,3 +12,5 @@
 - [x] 第2段: `apps/unified-pwa/deploy/README.md` 環境変数表追記
 - [x] 第2段: `apps/unified-pwa/tests/test_server.py` 単体テスト追加（TDD Red→Green）および既存テスト全通過確認
 - [x] 第2段: 開発ログ記録 (`development_logs/2027-01-01-issue-342-session-2.md`)
+
+- QAゲートB1（静的配信証拠での404）は差分起因でないことを証拠付きで反証済み（PR #344 コメント）。
