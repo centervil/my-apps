@@ -13,4 +13,5 @@
 - [x] 第2段: `apps/unified-pwa/tests/test_server.py` 単体テスト追加（TDD Red→Green）および既存テスト全通過確認
 - [x] 第2段: 開発ログ記録 (`development_logs/2027-01-01-issue-342-session-2.md`)
 
-- QAゲートB1（静的配信証拠での404）は差分起因でないことを証拠付きで反証済み（PR #344 コメント）。
+- [x] QAブロッカーB2: `deploy/install.sh` の接続先URLを `$CONFIG_DIR/url`（`$bind_ip` と `$PORT`）へ書き出すよう修正し、実行テストを追加 (`tests/test_install_script.py`)
+- [x] QAブロッカーB1: 静的配信証拠での404は本PR差分起因でないことを実測で反証（サーバ起動時 `/api/state` 200、静的配信時 404 を再現。PR #344 コメント）。

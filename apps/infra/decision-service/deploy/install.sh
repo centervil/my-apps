@@ -131,10 +131,10 @@ chmod 600 "$ENV_FILE"
 
 # Callers on the same host (e.g. candidate-f-shadow) discover the endpoint
 # via this file; it contains the tailnet address, so keep it host-local.
-printf "http://%s:%s
-" "" "" > "/url"
-chmod 600 "/url"
-log "接続先URLファイル記録: ok"
+URL_FILE="$CONFIG_DIR/url"
+printf 'http://%s:%s\n' "$bind_ip" "$PORT" > "$URL_FILE"
+chmod 600 "$URL_FILE"
+log "接続先URLファイル記録: ok ($URL_FILE)"
 
 log "呼び出し側トークンを準備します"
 python3 "$SCRIPT_DIR/provision-callers.py" \

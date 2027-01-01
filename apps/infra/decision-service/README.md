@@ -121,6 +121,7 @@ python3 deploy/provision-callers.py --list
 bash apps/infra/decision-service/deploy/install.sh
 ```
 
+- `install.sh` は接続先 URL（`http://<Tailscale IPv4>:<PORT>`）を `~/.config/decision-service/url`（mode `0600`）へ書き出します。
 - 自動更新（`decision-service-update.timer`、15 分周期）は `deploy/update.sh` を実行します。
 - `update.sh` は `git pull` を行わず、`HEAD` と配置済みマーカー（`~/.config/decision-service/deployed_commit`）の差分に `apps/infra/decision-service/` が含まれる場合のみ再ビルド・再起動・`/healthz` 確認を行います。
 - 作業ツリーが汚れている場合はスキップし、更新後の `/healthz` が失敗した場合は直前イメージ（`decision-service:previous`）へロールバックします。
