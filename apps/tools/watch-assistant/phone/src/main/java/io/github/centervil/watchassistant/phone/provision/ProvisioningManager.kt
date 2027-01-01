@@ -17,7 +17,12 @@ class ProvisioningManager(
     private val settings = CompanionSettings(appContext)
 
     fun ensureCode(nowMillis: Long = System.currentTimeMillis()) {
-        if (ProvisioningPolicy.isConfigured(settings.backendUrl)) {
+        if (!ProvisioningPolicy.needsCode(
+                settings.backendUrl,
+                settings.decisionBaseUrl,
+                settings.decisionToken,
+            )
+        ) {
             if (settings.provisioningCode != null || settings.provisioningLocked) {
                 settings.saveProvisioningState(null, 0L, 0, false)
             }
@@ -45,17 +50,35 @@ class ProvisioningManager(
     fun handleIntent(intent: android.content.Intent?) {
         val suppliedCode = intent?.getStringExtra(EXTRA_CODE)
         val suppliedUrl = intent?.getStringExtra(EXTRA_BACKEND_URL)
-        val result = ProvisioningPolicy.evaluate(
-            state = loadState(),
-            configuredBackendUrl = settings.backendUrl,
-            suppliedCode = suppliedCode,
-            suppliedBackendUrl = suppliedUrl,
-            nowMillis = System.currentTimeMillis(),
-        )
+        val suppliedDecisionUrl = intent?.getStringExtra(EXTRA_DECISION_URL)
+        val suppliedDecisionToken = intent?.getStringExtra(EXTRA_DECISION_TOKEN)
+        val result = if (!suppliedDecisionUrl.isNullOrBlank() || !suppliedDecisionToken.isNullOrBlank()) {
+            ProvisioningPolicy.evaluateDecision(
+                state = loadState(),
+                configuredBackendUrl = settings.backendUrl,
+                suppliedCode = suppliedCode,
+                suppliedBackendUrl = suppliedUrl,
+                suppliedDecisionUrl = suppliedDecisionUrl,
+                suppliedDecisionToken = suppliedDecisionToken,
+                nowMillis = System.currentTimeMillis(),
+            )
+        } else {
+            ProvisioningPolicy.evaluate(
+                state = loadState(),
+                configuredBackendUrl = settings.backendUrl,
+                suppliedCode = suppliedCode,
+                suppliedBackendUrl = suppliedUrl,
+                nowMillis = System.currentTimeMillis(),
+            )
+        }
         persist(result.nextState)
-        val acceptedUrl = result.normalizedBackendUrl
-        if (result.decision == ProvisioningDecision.ACCEPTED && acceptedUrl != null) {
-            settings.save(acceptedUrl, settings.apiToken)
+        if (result.decision == ProvisioningDecision.ACCEPTED) {
+            result.normalizedBackendUrl?.let { settings.save(it, settings.apiToken) }
+            val decisionUrl = result.normalizedDecisionUrl
+            val decisionToken = result.decisionToken
+            if (decisionUrl != null && decisionToken != null) {
+                settings.saveDecision(decisionUrl, decisionToken)
+            }
         }
         val status = result.decision.name.lowercase()
         logger.log(AssistantEvents.PROVISIONING_RESULT, meta = mapOf("status" to status))
@@ -83,5 +106,7 @@ class ProvisioningManager(
         const val TAG = "WatchAssistantProvisioning"
         const val EXTRA_CODE = "code"
         const val EXTRA_BACKEND_URL = "backend_url"
+        const val EXTRA_DECISION_URL = "decision_url"
+        const val EXTRA_DECISION_TOKEN = "decision_token"
     }
 }

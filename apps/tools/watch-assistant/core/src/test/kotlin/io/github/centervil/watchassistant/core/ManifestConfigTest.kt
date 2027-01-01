@@ -122,4 +122,17 @@ class ManifestConfigTest {
         assertTrue(provisioningReceiver.contains("rejected_action_mismatch"))
         assertTrue(provisioningReceiver.contains("provisioning_broadcast_received"))
     }
+
+    @Test
+    fun phoneManifestHasNoExtraActivitiesForDecisionFlow() {
+        // #343 acceptance: no foreground launch / screen transition /
+        // settings screen from the decision flow. The only activities are
+        // the launcher entry and the assist entry the user invokes.
+        val content = rootFile("phone/src/main/AndroidManifest.xml").readText()
+        val activityNames = Regex("""<activity\s+android:name="([^"]+)"""")
+            .findAll(content).map { it.groupValues[1] }.toSet()
+        assertEquals(setOf(".MainActivity", ".assist.AssistActivity"), activityNames)
+        assertFalse(content.contains("android.settings"))
+        assertFalse(content.contains("setting_home_key_long_press"))
+    }
 }

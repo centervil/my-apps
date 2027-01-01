@@ -47,7 +47,7 @@ object CommandRouter {
     private const val TIMER_KEYWORD = "タイマ"
     private const val ALARM_KEYWORD = "アラーム"
 
-    private val META_EXCLUSION_KEYWORDS = listOf(
+    internal val META_EXCLUSION_KEYWORDS = listOf(
         "使い方", "つかいかた", "設定方法", "やり方", "方法", "とは", "意味", "おすすめ",
         "選び方", "値段", "価格", "比較", "レビュー", "仕組み", "違い", "なぜ", "どうして",
     )
@@ -57,39 +57,43 @@ object CommandRouter {
 
     private val TIME_QUERY_PATTERNS = listOf(
         Regex("^(?:今|いま|現在)?(?:って)?(?:何時|なんじ)(?:何分|なんぷん)?(?:ですか|ですかね|なの|かな|だよ)?[？?！!。]*$"),
+        Regex("^(?:今|いま)(?:って)?(?:何分|なんぷん)(?:ですか|なの|かな)?[？?！!。]*$"),
         Regex("^(?:現在時刻|時刻|今の時間|今の時刻|時間)(?:を|は)?(?:教えて|おしえて|確認|知りたい|何時)?(?:ください|ですか)?[？?！!。]*$"),
     )
 
     private val DATE_QUERY_PATTERNS = listOf(
         Regex("^(?:今日|きょう)(?:は|って|の)?(?:何日|なんにち|何月何日|日付|何曜日|なんようび|曜日)(?:ですか|ですかね|なの|かな)?[？?！!。]*$"),
-        Regex("^(?:何日|なんにち|何曜日|なんようび)(?:ですか|ですかね|なの|かな)?[？?！!。]*$"),
+        Regex("^(?:何日|なんにち|何曜日|なんようび|何月何日)(?:ですか|ですかね|なの|かな)?[？?！!。]*$"),
         Regex("^(?:今日の日付|日付|今日の曜日|曜日)(?:を|は)?(?:教えて|おしえて|確認|知りたい)?(?:ください|ですか)?[？?！!。]*$"),
     )
 
     private val BATTERY_TARGETS = listOf("電池", "バッテリー", "バッテリ", "充電")
     private val BATTERY_ASK_WORDS = listOf(
-        "残量", "何パーセント", "何%", "どれくらい", "どのくらい", "どれぐらい", "いくつ", "教えて", "確認",
+        "残量", "残り", "あと", "何パーセント", "何%", "どれくらい", "どのくらい", "どれぐらい", "いくつ", "教えて", "確認",
     )
-    private val BATTERY_EXCLUSIONS = listOf(
+    internal val BATTERY_EXCLUSIONS = listOf(
         "スマホ", "携帯", "イヤホン", "寿命", "減る", "理由", "交換", "充電器", "買い", "膨張", "壊れ",
     )
 
     private val FLASHLIGHT_PHRASES = setOf(
         "懐中電灯", "懐中電灯つけて", "懐中電灯をつけて", "懐中電灯を点けて", "懐中電灯オン",
-        "ライトつけて", "ライトをつけて", "ライトを点けて", "ライトオン",
+        "ライトつけて", "ライトをつけて", "ライトを点けて", "ライト点けて", "ライトオン",
+        "明かりつけて", "明かりをつけて", "明かりを点けて", "明かり点けて",
+        "画面明るくして", "画面を明るくして",
         "画面を白くして", "画面白くして", "白画面にして",
     )
-    private val FLASHLIGHT_EXCLUSIONS = listOf(
+    internal val FLASHLIGHT_EXCLUSIONS = listOf(
         "部屋", "家", "リビング", "寝室", "玄関", "電気", "照明", "カメラ", "フラッシュ",
     )
 
     private val RELATIVE_TIMER_REGEX = Regex(
-        "(?:時間|分|秒)(?:半)?\\s*(?:後|ご|たったら|経ったら|したら|で)\\s*(?:に)?\\s*(?:教えて|おしえて|鳴らして|ならして|知らせて|しらせて|アラーム|タイマー|呼んで)",
+        "(?:時間|分|秒)(?:半)?\\s*(?:後|ご|たったら|経ったら|したら|で)\\s*(?:に)?\\s*(?:教えて|おしえて|鳴らして|ならして|知らせて|しらせて|アラーム|タイマー|呼んで|起こして|おこして)",
     )
     private val MEASURE_TIMER_REGEX = Regex("(?:計|測|はか)(?:って|る|ろう)")
     private val ALARM_WAKE_REGEX = Regex("(?:目覚まし|めざまし|起こして|おこして)")
-    private val NON_COMMAND_CONTEXT_WORDS = listOf(
-        "終わる", "かかる", "会議", "予定", "出発", "到着", "電車", "バス", "天気", "映画", "ゲーム", "動画",
+    private val ALARM_RING_REGEX = Regex("[0-9]+時(?:[0-9]+分)?(?:に)?(?:鳴らして|ならして|セットして|かけて)")
+    internal val NON_COMMAND_CONTEXT_WORDS = listOf(
+        "終わる", "かかる", "会議", "予定", "出発", "到着", "着く", "電車", "バス", "天気", "映画", "ゲーム", "動画",
     )
 
     fun route(rawText: String, stopwatchActive: Boolean = false): RouteDecision {
@@ -141,7 +145,9 @@ object CommandRouter {
             return RouteDecision.LocalError("タイマーの時間を認識できませんでした")
         }
 
-        if (normalized.contains(ALARM_KEYWORD) || ALARM_WAKE_REGEX.containsMatchIn(normalized)) {
+        if (normalized.contains(ALARM_KEYWORD) || ALARM_WAKE_REGEX.containsMatchIn(normalized) ||
+            ALARM_RING_REGEX.containsMatchIn(normalized)
+        ) {
             val time = JapaneseTimeParser.parseAlarmTime(text)
                 ?: return RouteDecision.LocalError("アラームの時刻を認識できませんでした")
             return RouteDecision.SetAlarm(time.hour, time.minute, ReplyTextFormatter.alarmSet(time.hour, time.minute))
@@ -171,11 +177,14 @@ object CommandRouter {
                     RouteDecision.Stopwatch(StopwatchAction.STATUS)
                 tail.contains("起動") || tail.contains("開始") || tail.contains("始めて") ||
                     tail.contains("はじめて") || tail.contains("スタート") || tail.contains("つけて") ||
-                    tail.contains("動かして") || STOPWATCH_FILLER_REGEX.matches(tail) ->
+                    tail.contains("動かして") || tail.contains("計って") || tail.contains("測って") ||
+                    STOPWATCH_FILLER_REGEX.matches(tail) ->
                     RouteDecision.Stopwatch(StopwatchAction.START)
                 else -> null
             }
         }
+
+        routeMeasureStopwatch(compact)?.let { return it }
 
         if (!stopwatchActive) return null
 
@@ -193,6 +202,28 @@ object CommandRouter {
                 RouteDecision.Stopwatch(StopwatchAction.RESET)
             "何秒", "今何秒", "何秒経った", "何秒たった", "経過", "経過時間", "経過を教えて" ->
                 RouteDecision.Stopwatch(StopwatchAction.STATUS)
+            else -> null
+        }
+    }
+
+    private fun routeMeasureStopwatch(compact: String): RouteDecision.Stopwatch? {
+        val hasMeasureWord = compact.contains("計測") || compact.startsWith("タイム")
+        if (!hasMeasureWord) return null
+        if (JapaneseTimeParser.parseDurationSeconds(compact) != null) return null
+        return when {
+            compact.contains("リセット") || compact.contains("ゼロに戻") || compact.contains("クリア") ->
+                RouteDecision.Stopwatch(StopwatchAction.RESET)
+            compact.contains("再開") || compact.contains("続き") ->
+                RouteDecision.Stopwatch(StopwatchAction.RESUME)
+            compact.contains("止めて") || compact.contains("とめて") || compact.contains("停止") ||
+                compact.contains("ストップ") ->
+                RouteDecision.Stopwatch(StopwatchAction.STOP)
+            compact.contains("経過") || compact.contains("何秒") || compact.contains("何分") ||
+                compact.contains("ラップ") ->
+                RouteDecision.Stopwatch(StopwatchAction.STATUS)
+            compact.contains("開始") || compact.contains("スタート") || compact.contains("計って") ||
+                compact.contains("測って") || compact.contains("始めて") ->
+                RouteDecision.Stopwatch(StopwatchAction.START)
             else -> null
         }
     }

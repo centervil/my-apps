@@ -34,6 +34,7 @@ class CompanionHubService : Service() {
     private lateinit var store: CompanionHubStore
     private lateinit var settings: CompanionSettings
     private lateinit var deliveryManager: ReplyDeliveryManager
+    private lateinit var decisionProcessor: DecisionQueueProcessor
     private lateinit var executor: ScheduledExecutorService
 
     @Volatile
@@ -50,6 +51,12 @@ class CompanionHubService : Service() {
         store = CompanionHubStore(applicationContext)
         settings = CompanionSettings(applicationContext)
         deliveryManager = ReplyDeliveryManager(applicationContext, logger)
+        decisionProcessor = DecisionQueueProcessor(
+            applicationContext,
+            logger,
+            store,
+            settings,
+        ) { item, reply -> deliverDecisionReply(item, reply) }
         executor = Executors.newSingleThreadScheduledExecutor()
         createOngoingChannel()
         ProvisioningManager(applicationContext, logger).ensureCode()
@@ -126,8 +133,10 @@ class CompanionHubService : Service() {
     private fun tick() {
         if (destroyed) return
         var now = System.currentTimeMillis()
+        var decisionWake: Long? = null
         try {
             expireWork(now)
+            decisionWake = decisionProcessor.process()
             processOutbox()
             processPolls()
             startDeliveryIfNeeded()
@@ -149,6 +158,10 @@ class CompanionHubService : Service() {
         val nextWake = listOfNotNull(
             MuseQueue.nextWakeupAt(effectiveQueue),
             outbox.minOfOrNull { it.nextAttemptAtMillis },
+            decisionWake,
+            store.loadDecisionQueue().minOfOrNull {
+                minOf(it.nextAttemptAtEpochMs, it.deadlineEpochMs + 1)
+            },
         ).minOrNull()
         if (nextWake != null) {
             scheduleTick((nextWake - now).coerceAtLeast(0L))
@@ -159,6 +172,7 @@ class CompanionHubService : Service() {
             meta = mapOf(
                 "queueCount" to queue.size.toString(),
                 "outboxCount" to outbox.size.toString(),
+                "decisionQueueCount" to store.loadDecisionQueue().size.toString(),
             ),
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -373,6 +387,40 @@ class CompanionHubService : Service() {
                     "source" to synthetic.source,
                     "result" to result,
                     "direct" to "true",
+                ),
+            )
+            synchronized(activeLock) {
+                if (activeDeliveryId == synthetic.id) activeDeliveryId = null
+            }
+            scheduleTick(0L)
+        }
+    }
+
+    private fun deliverDecisionReply(
+        item: io.github.centervil.watchassistant.core.DecisionQueueItem,
+        reply: String,
+    ) {
+        val now = System.currentTimeMillis()
+        val synthetic = QueuedReply(
+            id = "decision-${item.requestId}",
+            source = item.source,
+            status = io.github.centervil.watchassistant.core.QueueStatus.DELIVERED,
+            reply = reply,
+            dispatchedAtMillis = item.utteredAtEpochMs,
+            deliveredAtMillis = now,
+        )
+        synchronized(activeLock) { activeDeliveryId = synthetic.id }
+        deliveryManager.deliver(
+            synthetic,
+            forceHeadset = DebugHooks.consumeForcedHeadset(),
+        ) { result ->
+            logger.log(
+                CompanionEvents.REPLY_DELIVERY_DONE,
+                meta = mapOf(
+                    "queueId" to synthetic.id,
+                    "source" to synthetic.source,
+                    "result" to result,
+                    "decision" to "true",
                 ),
             )
             synchronized(activeLock) {

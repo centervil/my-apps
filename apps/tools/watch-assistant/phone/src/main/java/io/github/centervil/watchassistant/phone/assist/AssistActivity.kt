@@ -47,6 +47,8 @@ import io.github.centervil.watchassistant.core.StopwatchFormatter
 import io.github.centervil.watchassistant.phone.backend.HttpBackendClient
 import io.github.centervil.watchassistant.phone.hub.CompanionHubService
 import io.github.centervil.watchassistant.phone.hub.CompanionHubStore
+import io.github.centervil.watchassistant.phone.hub.ThreeStageGate
+import io.github.centervil.watchassistant.phone.hub.ThreeStageOutcome
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
 import java.util.Calendar
@@ -561,6 +563,21 @@ class AssistActivity : Activity() {
             )
             reply("スマホ側のバックエンドURLが未設定です", isError = true, logMode = null)
             return
+        }
+        when (val stage = ThreeStageGate.enter(
+            applicationContext, logger, store, settings, requestId,
+            CompanionProtocol.SOURCE_EARBUDS, text,
+        )) {
+            is ThreeStageOutcome.Executed -> {
+                busy = false
+                executeDecision(stage.decision)
+                return
+            }
+            ThreeStageOutcome.Queued -> {
+                reply("判定しています。結果はあとでお知らせします", isError = false, logMode = null)
+                return
+            }
+            ThreeStageOutcome.Legacy -> Unit
         }
         val baseUrl = settings.backendUrl
         val apiToken = settings.apiToken
