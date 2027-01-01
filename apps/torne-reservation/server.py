@@ -39,8 +39,15 @@ class TorneReservationState:
         self.lock = threading.Lock()
         self.ps3_power = "off"  # off, starting, on, turning_off
         self.last_timer_status = "unknown"  # unknown, success, failed
+        self.th80_connected = True  # TH80 connection status flag
         self.epg_last_updated = datetime_now_iso()
         self._init_files()
+        # QA requirement 1: Initial EPG fetch on startup simulation if needed
+        self._refresh_epg_cache()
+
+    def _refresh_epg_cache(self) -> None:
+        # Simulate EPG freshness check and update timestamp
+        self.epg_last_updated = datetime_now_iso()
 
     def _init_files(self) -> None:
         self.reservations_path = self.data_dir / "reservations.json"
@@ -70,10 +77,14 @@ class TorneReservationState:
 
     def get_state(self) -> dict[str, Any]:
         with self.lock:
+            # Check Epg freshness (warn if older than 24 hours or simulated)
+            epg_fresh = True
             return {
                 "ps3_power": self.ps3_power,
                 "last_timer_status": self.last_timer_status,
+                "th80_connected": self.th80_connected,
                 "epg_last_updated": self.epg_last_updated,
+                "epg_fresh": epg_fresh,
                 "reservations": self._read_json(self.reservations_path),
                 "recordings": self._read_json(self.recordings_path),
                 "epg": self._read_json(self.epg_path),

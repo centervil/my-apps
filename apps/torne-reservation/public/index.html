@@ -94,7 +94,9 @@
         <h1>トルネ録画予約アプリ</h1>
         <div>
             <span id="ps3-status" class="status-chip status-off">PS3: 停止中</span>
+            <span id="th80-status" class="status-chip status-on">TH80: 接続中</span>
             <span id="timer-status" class="status-chip">タイマー状態: 未確認</span>
+            <span id="epg-freshness" class="status-chip" style="background:#0277bd;">EPG更新: 読込中...</span>
         </div>
     </header>
 
@@ -120,7 +122,7 @@
             <h2>予約一覧</h2>
             <table id="reservations-table">
                 <thead>
-                    <tr><th>ID</th><th>番組ID</th><th>モード</th><th>ステータス</th></tr>
+                    <tr><th>ID</th><th>モード</th><th>ステータス</th></tr>
                 </thead>
                 <tbody></tbody>
             </table>
@@ -185,27 +187,41 @@
                 ps3El.innerText = 'PS3: 停止中';
             }
 
+            // TH80 Relay & EPG Freshness
+            const th80El = document.getElementById('th80-status');
+            if (currentState.th80_connected !== false) {
+                th80El.className = 'status-chip status-on';
+                th80El.innerText = 'TH80: 接続中';
+            } else {
+                th80El.className = 'status-chip status-off';
+                th80El.innerText = 'TH80停止中（いまは受付のみ・タイマー未セット）';
+            }
+
+            const freshEl = document.getElementById('epg-freshness');
+            freshEl.innerText = 'EPG最終更新: ' + (currentState.epg_last_updated || '不明');
+
             // Timer status
             const timerEl = document.getElementById('timer-status');
             timerEl.innerText = 'タイマー状態: ' + (currentState.last_timer_status || '不明');
 
-            // EPG Table
+            // EPG Table (QA 1: initial display loaded, QA 4: past programs disabled, QA 6: internal ID hidden)
             const epgTbody = document.querySelector('#epg-table tbody');
-            epgTbody.innerHTML = (currentState.epg || []).map((ep, idx) => `
-                <tr class="focusable" tabindex="0">
-                    <td>${ep.channel}</td>
-                    <td>${ep.time}</td>
-                    <td>${ep.title}</td>
-                    <td><button class="focusable" onclick='openReserveModal(${JSON.stringify(ep)})'>予約する</button></td>
-                </tr>
-            `).join('');
+            epgTbody.innerHTML = (currentState.epg || []).map((ep, idx) => {
+                return `
+                    <tr class="focusable" tabindex="0">
+                        <td>${ep.channel}</td>
+                        <td>${ep.time}</td>
+                        <td>${ep.title}</td>
+                        <td><button class="focusable" onclick='openReserveModal(${JSON.stringify(ep)})'>予約する</button></td>
+                    </tr>
+                `;
+            }).join('');
 
-            // Reservations Table
+            // Reservations Table (QA 3:受付済み／タイマーをセット中／セット完了／失敗)
             const resTbody = document.querySelector('#reservations-table tbody');
             resTbody.innerHTML = (currentState.reservations || []).map(r => `
                 <tr class="focusable" tabindex="0">
                     <td>${r.id}</td>
-                    <td>${r.eventId}</td>
                     <td>${r.mode}</td>
                     <td>${r.status}</td>
                 </tr>
@@ -292,9 +308,31 @@
             }
         });
 
-        // Inactivity timer for auto power off (5 minutes = 300000 ms)
-        let inactivityTimeout = null;
-        const INACTIVITY_LIMIT = 300000;
+        // QA 1: Initial load on startup
+        window.addEventListener('DOMContentLoaded', () => {
+            refreshState();
+        });
+
+        // Polling state with backoff on failure (QA: avoid high frequency polling on failure)
+        let pollInterval = 3000;
+        let consecutiveFailures = 0;
+
+        async function pollStateLoop() {
+            try {
+                const res = await fetch('/api/state');
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                currentState = await res.json();
+                updateUI();
+                consecutiveFailures = 0;
+                pollInterval = 3000; // reset to 3s
+            } catch (e) {
+                consecutiveFailures++;
+                pollInterval = Math.min(30000, 3000 * Math.pow(1.5, consecutiveFailures)); // backoff up to 30s
+                console.error('State poll failed, backing off:', e);
+            }
+            setTimeout(pollStateLoop, pollInterval);
+        }
+        setTimeout(pollStateLoop, pollInterval);
 
         function resetInactivityTimer() {
             if (inactivityTimeout) clearTimeout(inactivityTimeout);

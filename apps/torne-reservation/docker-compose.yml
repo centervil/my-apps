@@ -1,0 +1,42 @@
+version: '3.8'
+
+services:
+  torne-reservation:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: torne-reservation:latest
+    container_name: torne-reservation
+    restart: unless-stopped
+    environment:
+      - PORT=8318
+      - GOOGLE_WHITELIST=${GOOGLE_WHITELIST:-}
+      - FIRETV_TOKENS=${FIRETV_TOKENS:-}
+      - MOCK_AUTH_BYPASS=${MOCK_AUTH_BYPASS:-0}
+    volumes:
+      - torne_data:/app/data
+    ports:
+      - "127.0.0.1:8318:8318"
+
+  tailscale-sidecar:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-sidecar
+    restart: unless-stopped
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_EXTRA_ARGS=--funnel
+      - TS_SERVICE=torne-reservation
+    volumes:
+      - tailscale_data:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    depends_on:
+      - torne-reservation
+    network_mode: "service:torne-reservation"
+
+volumes:
+  torne_data:
+  tailscale_data:
