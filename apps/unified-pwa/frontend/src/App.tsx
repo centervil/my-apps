@@ -221,13 +221,11 @@ export default function App() {
       role="status"
       aria-label="状態ストリップ"
     >
-      {data ? (
+      {data && (
         <>
           <Chip label={`承諾待ち ${approval} 件`} size="small" sx={pillSx} />
           <Chip label={`要対応 ${waitingPending} 件`} size="small" sx={pillSx} />
         </>
-      ) : (
-        <Chip label={loadError ? "状態取得失敗" : "状態取得中…"} size="small" sx={pillSx} />
       )}
       {data && data.overnight.failed.length > 0 && (
         <Chip
