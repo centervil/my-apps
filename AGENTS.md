@@ -162,3 +162,6 @@ This workspace adheres to a pnpm workspaces monorepo structure. **The physical l
 
 ## GitHub Actions 使用ポリシー
 新規ワークフロー追加・定期実行追加時は、my-environment `docs/agent-ops/github-actions-policy.md` を正本として参照すること（無料枠2,000分/月・1実行最低1分切り上げ、高頻度ポーリング/dispatch多発禁止、月間見積りをPR/Issueに明記）。
+
+## QAゲート（マージ規則）
+PRは commit status `qa/review` が success でない限りマージしない（中央QAゲートが自動で付ける。憲章は my-environment `docs/agent-ops/qa-agent.md` 10章、mainのbranch protection必須チェック）。例外は本人の明示的上書き `qa-override` ラベルのみ。ブロッカー指摘には修正か証拠付き反証で応答する。Tier2撮影対象は `.qa/apps.yaml` で宣言する。
