@@ -1,26 +1,37 @@
-# TH80中継エージェント 設計・アダプタ仕様
+# TH80中継エージェント
 
-## 概要
-TH80中継層は、公開層（OCI / Tailscale Funnel）と宅内PS3・トルネ環境を安全に仲介するアダプタ構成の常駐エージェントである。
-Python標準ライブラリのみで動作し、tailnet側インターフェースでのみ待ち受ける。
+`relay.py` がTH80上で動き、PS3と話す唯一の部品。公開層からの入力は
+信用せず、番組識別子＋録画モードだけを受けて、自分のEPGスナップショット
+から全項目を引いて検証する（実在・未来時刻・6時間以内・50件上限・競合）。
 
-## 機能要件とアダプタ境界
-1. **PS3電源管理**:
-   - 起動: Bluetooth偽装起動スクリプトを環境変数 `PS3_BLUETOOTH_START_SCRIPT` から実行。
-   - 状態確認: webMAN HTTP (`http://<ps3_ip>/cpursx.ps3` 等、timeout 20秒以上、連打禁止、トルネ終了後60〜90秒は待機)。
-   - 電源オフ: `/shutdown.ps3?vsh`。無操作タイムアウトでも電源オフ。
-   - 応答なし時: 「本体の電源ボタンで再起動が必要」と状態に明示。
-2. **EPG・録画・予約取得**:
-   - FTPクライアントを用い、PS3内（または外付けHDD上）の `PvrContent.db` と `pvr_reserve_list.reg` を読み取り専用で取得。
-3. **予約書き込み**:
-   - DB更新＋ `pvr_reserve_list.reg` 生成を行いアップロード。再ダウンロードによりSHA-256ハッシュの一致を検証。
-   - 書き込みはトルネ終了後・XMB状態でのみ許可。鍵付き録画には一切触らない。
-4. **トルネ通常起動・終了**:
-   - 仮想パッド操作 ＋ `/xmb.ps3$exit` による通常起動・終了。直接起動でタイマーセットを代用しない。
+## 起動
 
-## Windows自動起動（タスクスケジューラ想定） & 自動更新（Pull型）
-- Windowsタスクスケジューラ登録スクリプト例 (`scripts/install-th80-relay.ps1` 相当):
-  ```powershell
-  Register-ScheduledTask -TaskName "TorneTH80Relay" -Action (New-ScheduledTaskAction -Execute "python.exe" -Argument "C:\torne-relay\relay_agent.py") -Trigger (New-ScheduledTaskTrigger -AtStartup) -RunLevel Highest
-  ```
-- 自動更新: GitHub Actions等を使わず、エージェント側が定期的にGitHub / 内部レポジトリから pull し再起動する Pull 型メカニズムを採用。
+```sh
+RELAY_SHARED_SECRET=... \
+RELAY_BIND_HOST=<TH80のtailnetアドレス> \
+RELAY_PORT=8319 \
+PS3_HOST=<PS3のLANアドレス> \
+PS3_FTP_USER=... PS3_FTP_PASSWORD=... \
+PS3_WAKE_COMMAND='["<Bluetooth偽装起動ヘルパー>"]' \
+python3 relay.py
+```
+
+TH80がPS3のLANへ届くことが前提（Wi-Fi同時接続。既定経路は有線のまま、
+PS3のセグメントのみWi-Fi、フォワーディングなし）。
+
+## 実機手順（実証済み経路）
+
+1. アプリ起動（認証済みセッション開始）でPS3起動を開始し、EPGを更新する
+2. 予約確定時: DB予約行と `pvr_reserve_list.reg` を直接書き込み
+   （トルネ未起動・XMB状態でのみ、アップロード後に再ダウンロードして
+   SHA-256一致を確認）
+3. トルネを通常起動して終了する。これでスタンバイタイマーがセットされる
+   （直接起動では代用しない）。終了後は60〜90秒リクエストを控える
+4. タイマー登録を確認できた場合だけ「セット完了」と表示する。
+   確認できなければ失敗として表示し、成功に見せない
+5. 無操作が続いたら電源オフに戻す。録画完了の判定は、トルネ起動を挟んだ
+   DB読み取りか録画ファイルの存在で行う
+6. webMANへのリクエストは連打しない（timeout 20秒以上）
+
+鍵付き録画には触れない。削除経路は存在しない。
+DRモード（RecordingOption 0x00100000）は見込みで実機未検証。

@@ -1,0 +1,9 @@
+// Minimal Fire TV WebView wrapper. The web UI is the product; this shell only
+// provides a launcher icon, remote-friendly WebView, and the device token.
+// Token and URL are injected at build time and never committed:
+//   ./gradlew assembleRelease -PtorneUrl=https://example.ts.net -PtorneToken=...
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath "com.android.tools.build:gradle:8.5.2" }
+}
+allprojects { repositories { google(); mavenCentral() } }

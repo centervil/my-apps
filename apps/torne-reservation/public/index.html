@@ -1,354 +1,67 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>トルネ録画予約アプリ</title>
-    <style>
-        body {
-            font-family: sans-serif;
-            background: #111;
-            color: #eee;
-            margin: 0;
-            padding: 20px;
-        }
-        header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid #333;
-            padding-bottom: 10px;
-            margin-bottom: 20px;
-        }
-        .status-chip {
-            padding: 4px 10px;
-            border-radius: 4px;
-            background: #333;
-            font-size: 0.9rem;
-        }
-        .status-on { background: #2e7d32; color: #fff; }
-        .status-off { background: #c62828; color: #fff; }
-        .status-starting { background: #f57c00; color: #fff; }
-        
-        nav button, .focusable {
-            background: #222;
-            color: #fff;
-            border: 2px solid #555;
-            padding: 10px 16px;
-            margin-right: 10px;
-            cursor: pointer;
-            border-radius: 6px;
-            font-size: 1rem;
-        }
-        nav button:focus, .focusable:focus, nav button.focused, .focusable.focused {
-            border-color: #2196f3;
-            background: #0d47a1;
-            outline: none;
-        }
-        .container {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-        }
-        section {
-            background: #1e1e1e;
-            padding: 15px;
-            border-radius: 8px;
-            border: 1px solid #333;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 10px;
-        }
-        th, td {
-            border: 1px solid #333;
-            padding: 8px;
-            text-align: left;
-            font-size: 0.9rem;
-        }
-        th { background: #252525; }
-        tr.focusable:focus, tr.focusable.focused {
-            background: #0d47a1;
-            outline: none;
-        }
-        .modal {
-            display: none;
-            position: fixed;
-            top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0,0,0,0.8);
-            justify-content: center;
-            align-items: center;
-        }
-        .modal-content {
-            background: #222;
-            padding: 20px;
-            border-radius: 8px;
-            width: 400px;
-            border: 2px solid #555;
-        }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>トルネ録画予約</title>
+<meta name="theme-color" content="#111111">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-    <header>
-        <h1>トルネ録画予約アプリ</h1>
-        <div>
-            <span id="ps3-status" class="status-chip status-off">PS3: 停止中</span>
-            <span id="th80-status" class="status-chip status-on">TH80: 接続中</span>
-            <span id="timer-status" class="status-chip">タイマー状態: 未確認</span>
-            <span id="epg-freshness" class="status-chip" style="background:#0277bd;">EPG更新: 読込中...</span>
-        </div>
-    </header>
-
-    <nav>
-        <button class="focusable" onclick="switchTab('epg')">番組表</button>
-        <button class="focusable" onclick="switchTab('reservations')">予約一覧</button>
-        <button class="focusable" onclick="switchTab('recordings')">録画一覧</button>
-        <button class="focusable" onclick="refreshState()">状態更新</button>
-    </nav>
-
-    <main style="margin-top: 20px;">
-        <div id="tab-epg" class="tab-content">
-            <h2>番組表 (EPG)</h2>
-            <table id="epg-table">
-                <thead>
-                    <tr><th>局</th><th>時刻</th><th>番組名</th><th>操作</th></tr>
-                </thead>
-                <tbody></tbody>
-            </table>
-        </div>
-
-        <div id="tab-reservations" class="tab-content" style="display:none;">
-            <h2>予約一覧</h2>
-            <table id="reservations-table">
-                <thead>
-                    <tr><th>ID</th><th>モード</th><th>ステータス</th></tr>
-                </thead>
-                <tbody></tbody>
-            </table>
-        </div>
-
-        <div id="tab-recordings" class="tab-content" style="display:none;">
-            <h2>録画一覧 (外付けHDD)</h2>
-            <table id="recordings-table">
-                <thead>
-                    <tr><th>ID</th><th>局</th><th>タイトル</th><th>録画モード</th></tr>
-                </thead>
-                <tbody></tbody>
-            </table>
-        </div>
-    </main>
-
-    <!-- 予約確認モーダル -->
-    <div id="reserve-modal" class="modal">
-        <div class="modal-content">
-            <h3>録画予約確認</h3>
-            <p id="modal-title"></p>
-            <p>保存先: 外付けHDD (固定)</p>
-            <label>
-                録画モード:
-                <select id="modal-mode" class="focusable">
-                    <option value="3倍" selected>3倍 (既定)</option>
-                    <option value="DR">DR (未検証・実験)</option>
-                </select>
-            </label>
-            <div style="margin-top: 20px; display: flex; justify-content: flex-end; gap: 10px;">
-                <button class="focusable" onclick="closeModal()">戻る</button>
-                <button class="focusable" id="confirm-reserve-btn" onclick="submitReservation()">予約実行</button>
-            </div>
-        </div>
+<header>
+  <h1>トルネ録画予約</h1>
+  <div id="status-line">
+    <span id="relay-status" class="chip">接続確認中…</span>
+    <span id="epg-freshness" class="chip">番組表: 読込中…</span>
+  </div>
+</header>
+<div id="banner" role="alert" hidden></div>
+<nav>
+  <button class="focusable tab-btn" data-tab="epg">番組表</button>
+  <button class="focusable tab-btn" data-tab="reservations">予約一覧</button>
+  <button class="focusable tab-btn" data-tab="recordings">録画一覧</button>
+  <button class="focusable" id="refresh-btn">状態更新</button>
+</nav>
+<main>
+  <section id="tab-epg" class="tab-content">
+    <h2>番組表</h2>
+    <table><thead><tr><th>局</th><th>時刻</th><th>番組名</th><th>操作</th></tr></thead>
+    <tbody id="epg-body"></tbody></table>
+    <p id="epg-empty" hidden>表示できる番組がありません。</p>
+  </section>
+  <section id="tab-reservations" class="tab-content" hidden>
+    <h2>予約一覧</h2>
+    <table><thead><tr><th>番組</th><th>時刻</th><th>モード</th><th>状態</th></tr></thead>
+    <tbody id="reservations-body"></tbody></table>
+    <p id="reservations-empty" hidden>予約はまだありません。</p>
+  </section>
+  <section id="tab-recordings" class="tab-content" hidden>
+    <h2>録画一覧（外付けHDD）</h2>
+    <table><thead><tr><th>番組</th><th>局</th><th>録画日時</th><th>モード</th></tr></thead>
+    <tbody id="recordings-body"></tbody></table>
+    <p id="recordings-empty" hidden>録画はまだありません。</p>
+  </section>
+</main>
+<div id="reserve-modal" class="modal" hidden>
+  <div class="modal-content">
+    <h3>録画予約の確認</h3>
+    <p id="modal-title"></p>
+    <p>保存先: 外付けHDD（固定）</p>
+    <label>録画モード:
+      <select id="modal-mode" class="focusable">
+        <option value="3倍" selected>3倍（既定）</option>
+        <option value="DR">DR（未検証）</option>
+      </select>
+    </label>
+    <p id="modal-error" class="error" hidden></p>
+    <div class="modal-actions">
+      <button class="focusable" id="modal-cancel">戻る</button>
+      <button class="focusable" id="modal-confirm">予約する</button>
     </div>
-
-    <script>
-        let currentState = {};
-        let selectedEp = null;
-
-        async function refreshState() {
-            try {
-                const res = await fetch('/api/state');
-                currentState = await res.json();
-                updateUI();
-            } catch (e) {
-                console.error(e);
-            }
-        }
-
-        function updateUI() {
-            // PS3 Power
-            const ps3El = document.getElementById('ps3-status');
-            if (currentState.ps3_power === 'on') {
-                ps3El.className = 'status-chip status-on';
-                ps3El.innerText = 'PS3: 起動中';
-            } else if (currentState.ps3_power === 'starting') {
-                ps3El.className = 'status-chip status-starting';
-                ps3El.innerText = 'PS3: 起動処理中...';
-            } else {
-                ps3El.className = 'status-chip status-off';
-                ps3El.innerText = 'PS3: 停止中';
-            }
-
-            // TH80 Relay & EPG Freshness
-            const th80El = document.getElementById('th80-status');
-            if (currentState.th80_connected !== false) {
-                th80El.className = 'status-chip status-on';
-                th80El.innerText = 'TH80: 接続中';
-            } else {
-                th80El.className = 'status-chip status-off';
-                th80El.innerText = 'TH80停止中（いまは受付のみ・タイマー未セット）';
-            }
-
-            const freshEl = document.getElementById('epg-freshness');
-            freshEl.innerText = 'EPG最終更新: ' + (currentState.epg_last_updated || '不明');
-
-            // Timer status
-            const timerEl = document.getElementById('timer-status');
-            timerEl.innerText = 'タイマー状態: ' + (currentState.last_timer_status || '不明');
-
-            // EPG Table (QA 1: initial display loaded, QA 4: past programs disabled, QA 6: internal ID hidden)
-            const epgTbody = document.querySelector('#epg-table tbody');
-            epgTbody.innerHTML = (currentState.epg || []).map((ep, idx) => {
-                return `
-                    <tr class="focusable" tabindex="0">
-                        <td>${ep.channel}</td>
-                        <td>${ep.time}</td>
-                        <td>${ep.title}</td>
-                        <td><button class="focusable" onclick='openReserveModal(${JSON.stringify(ep)})'>予約する</button></td>
-                    </tr>
-                `;
-            }).join('');
-
-            // Reservations Table (QA 3:受付済み／タイマーをセット中／セット完了／失敗)
-            const resTbody = document.querySelector('#reservations-table tbody');
-            resTbody.innerHTML = (currentState.reservations || []).map(r => `
-                <tr class="focusable" tabindex="0">
-                    <td>${r.id}</td>
-                    <td>${r.mode}</td>
-                    <td>${r.status}</td>
-                </tr>
-            `).join('');
-
-            // Recordings Table
-            const recTbody = document.querySelector('#recordings-table tbody');
-            recTbody.innerHTML = (currentState.recordings || []).map(rec => `
-                <tr class="focusable" tabindex="0">
-                    <td>${rec.id}</td>
-                    <td>${rec.channel}</td>
-                    <td>${rec.title}</td>
-                    <td>${rec.mode}</td>
-                </tr>
-            `).join('');
-        }
-
-        function switchTab(tabName) {
-            document.querySelectorAll('.tab-content').forEach(el => el.style.display = 'none');
-            document.getElementById('tab-' + tabName).style.display = 'block';
-        }
-
-        function openReserveModal(ep) {
-            selectedEp = ep;
-            document.getElementById('modal-title').innerText = ep.channel + ' ' + ep.time + ' ' + ep.title;
-            document.getElementById('reserve-modal').style.display = 'flex';
-            // Start PS3 on interaction
-            fetch('/api/ps3/start', {method: 'POST'}).then(() => refreshState());
-        }
-
-        function closeModal() {
-            document.getElementById('reserve-modal').style.display = 'none';
-            selectedEp = null;
-        }
-
-        async function submitReservation() {
-            if (!selectedEp) return;
-            const mode = document.getElementById('modal-mode').value;
-            const payload = {
-                eventId: selectedEp.eventId,
-                serviceId: selectedEp.serviceId,
-                serialNumber: 12345,
-                storageId: 254403752, // 外付けHDD固定
-                mode: mode,
-                startTime: Math.floor(Date.now()/1000) + 3600,
-                endTime: Math.floor(Date.now()/1000) + 7200
-            };
-
-            await fetch('/api/reservations', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(payload)
-            });
-
-            closeModal();
-            switchTab('reservations');
-            refreshState();
-        }
-
-        // Fire TV remote control focus navigation support (Arrow keys, Enter, Escape)
-        let focusableElements = [];
-        let currentFocusIdx = 0;
-
-        function updateFocusables() {
-            focusableElements = Array.from(document.querySelectorAll('button, select, [tabindex="0"]'))
-                .filter(el => el.offsetParent !== null);
-        }
-
-        document.addEventListener('keydown', (e) => {
-            updateFocusables();
-            if (focusableElements.length === 0) return;
-
-            if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-                currentFocusIdx = (currentFocusIdx + 1) % focusableElements.length;
-                focusableElements[currentFocusIdx].focus();
-                e.preventDefault();
-            } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-                currentFocusIdx = (currentFocusIdx - 1 + focusableElements.length) % focusableElements.length;
-                focusableElements[currentFocusIdx].focus();
-                e.preventDefault();
-            } else if (e.key === 'Escape' || e.key === 'Backspace') {
-                closeModal();
-                e.preventDefault();
-            }
-        });
-
-        // QA 1: Initial load on startup
-        window.addEventListener('DOMContentLoaded', () => {
-            refreshState();
-        });
-
-        // Polling state with backoff on failure (QA: avoid high frequency polling on failure)
-        let pollInterval = 3000;
-        let consecutiveFailures = 0;
-
-        async function pollStateLoop() {
-            try {
-                const res = await fetch('/api/state');
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                currentState = await res.json();
-                updateUI();
-                consecutiveFailures = 0;
-                pollInterval = 3000; // reset to 3s
-            } catch (e) {
-                consecutiveFailures++;
-                pollInterval = Math.min(30000, 3000 * Math.pow(1.5, consecutiveFailures)); // backoff up to 30s
-                console.error('State poll failed, backing off:', e);
-            }
-            setTimeout(pollStateLoop, pollInterval);
-        }
-        setTimeout(pollStateLoop, pollInterval);
-
-        function resetInactivityTimer() {
-            if (inactivityTimeout) clearTimeout(inactivityTimeout);
-            inactivityTimeout = setTimeout(() => {
-                // If user is inactive for 5 minutes, shutdown PS3 / return to power off state
-                if (currentState.ps3_power === 'on' || currentState.ps3_power === 'starting') {
-                    fetch('/api/ps3/shutdown', {method: 'POST'}).then(() => refreshState());
-                }
-            }, INACTIVITY_LIMIT);
-        }
-
-        // Reset timer on user interactions
-        ['click', 'keydown', 'touchstart'].forEach(eventType => {
-            window.addEventListener(eventType, resetInactivityTimer, true);
-        });
-        resetInactivityTimer();
-    </script>
+  </div>
+</div>
+<script src="/app.js"></script>
 </body>
 </html>

@@ -1,38 +1,41 @@
-# 設計仕様書 (Design): トルネ録画予約アプリ (#333) - 第2段階
+# 設計 (#333): トルネ録画予約アプリ
 
-## 1. アーキテクチャ構成
-`apps/torne-reservation/` 配下に以下を配置する：
-- `server.py`: Python標準ライブラリ（ThreadingHTTPServer）による単一バックエンドサーバー（公開層・中継層の役割分離をコード構造で表現）。
-- `public/index.html`: Vanilla JS + HTML5によるWeb UI（スマホ / Fire TV両対応のフォーカス・タッチ設計、初回EPG即時取得、鮮度表示、予約状態トレース、ID非表示）。
-- `Dockerfile`, `docker-compose.yml`: OCI用コンテナ＋Tailscale Funnel サイドカー構成。
-- `DEPLOY.md`: 初回デプロイ、Google OAuth、Funnel ACL、環境変数、Fire TVサイドロード、障害時復旧・キルスイッチの手順。
-- `TH80_RELAY.md`, `FIRETV_APK.md`: 中継アダプタ仕様とAndroidラッパーAPK仕様。
-- `tests/test_server.py`: 状態遷移と予約データ（`pvr_reserve_list.reg`）生成・パースの単体テスト。
+要件の正本は my-environment #233 と my-apps #333。セキュリティ設計は
+同ディレクトリの `security.md`。
 
-## 2. サーバー & アダプタ設計
-- `PublicLayer`: 外部からの公開リクエストを受け付け、安全側の認証（Googleホワイトリスト／Fire TV端末トークン：既定拒否、未設定時は401）を行う。
-- `RelayAdapter (TorneReservationState)`: TH80中継層を模したアダプタ。PS3の電源状態管理、`pvr_reserve_list.reg` のバイナリ生成・書き込みモック（50スロット固定出力）、トルネ起動・終了（タイマーセット）のシミュレーション（成否可変モック）、TH80接続状態（停止中対応）の表示を行う。
+## 構成
 
-## 3. 認証設計
-- 環境変数 `GOOGLE_WHITELIST` または `FIRETV_TOKENS` からホワイトリスト・トークンを読み込む。
-- 環境変数が未設定の場合は誰も通らない（401 Unauthorized）。テスト環境では `MOCK_AUTH_BYPASS=1` が明示されたときのみ認証を素通りさせる。
+- 公開層 `apps/torne-reservation/server.py`（OCIコンテナ、標準ライブラリのみ）
+  - Google OIDC認可コードフロー（サーバー側検証、`sub`照合、既定拒否）
+  - Fire TV端末トークン（端末別、SHA-256ハッシュ保管、定数時間比較、失効可能）
+  - セッション（サーバー側失効可能、HttpOnly/Secure/SameSite=Lax、CSRF対策）
+  - 予約キュー永続化と状態遷移（受付／タイマーをセット中／セット完了／失敗／
+    中継不達時は「タイマー未セット（受付のみ）」を明示。失敗を成功表示しない）
+  - EPG・録画・予約キャッシュと鮮度表示（最終更新時刻、古い場合の警告、
+    終了済み番組は予約不可、初回表示で番組表が出る、内部IDは画面に出さない、
+    描画はtextContentでエスケープ）
+  - レート制限、ボディ上限64KB、タイムアウト、監査ログ（30日保持）
+  - 電源単独APIは公開しない。PS3起動は認証済みセッション開始に内包
+- 中継 `apps/torne-reservation/relay.py`（TH80、tailnetのみ待ち受け）
+  - HMAC署名＋時刻＋ノンスでリプレイ防止。停止フラグで独立遮断
+  - 番組識別子＋モードだけ受け、自分のEPGから全項目を引いて検証
+    （実在・未来時刻・6時間以内・50件上限・競合）。保存先は外付けHDD固定
+  - PS3アダプタ差し替え可能（実機用／モック）。処理は直列化、無操作で電源オフ
+  - 実証済み手順: 書き込み→トルネ通常起動・終了でタイマーをセット→確認
+- Web UI `public/`（PWA: manifest、Service Worker、アイコン。
+  スマホはブラウザ、Fire TVは `firetv/` のWebViewラッパーAPK）
+- `docker-compose.yml`（Tailscaleサイドカー、Funnelは明示有効化まで無効）、
+  `DEPLOY.md`（デプロイ・ACL実効検証・停止スイッチ・復旧・モニタリング）
 
-## 4. 予約データバイナリ仕様 (`pvr_reserve_list.reg`)
-- 全体: ヘッダ8バイト + 50スロット×56バイト = 2808バイト固定。空きスロットはゼロ埋め。
-- ヘッダ: 第1ワードはバージョン（バイト列 `00 00 00 01`）、第2ワードは件数をリトルエンディアン (`<I`) で書く。
-- スロット（各フィールドはビッグエンディアン `>`）:
-  - `SerialNumber` u32 (オフセット0, 4)
-  - `EventId` u16 (オフセット8)
-  - `ServiceId` u16 (オフセット10)
-  - `AbsoluteChannel` u32 (オフセット12)
-  - `StorageId` u32 (オフセット16。0=本体HDD, 254403752=外付けHDD)
-  - `RecordingOption` u32 (オフセット20。3倍: `0x00110000` -> `00 11 00 00`, DR: `0x00100000` -> `00 10 00 00` [見込み・実機未検証])
-  - `StartTime` u64 (オフセット24)
-  - `EndTime` u64 (オフセット32)
-  - `ActualStartTime` u64 (オフセット40)
-  - `ActualEndTime` u64 (オフセット48)
+## 予約データバイナリ（実証済みフォーマット）
 
-## 5. テスト戦略
-- 状態遷移・予約バイナリ生成パースの単体テスト、既定拒否テスト。
-- CI（GitHub Actions）による自動検証。
-- **実機・デプロイ・DR符号化は未検証** であることをPR本文に明記。
+ヘッダ8バイト（`00 00 00 01`＋件数リトルエンディアン）＋50スロット×56バイト
+＝2808バイト。スロット内はビッグエンディアン。RecordingOptionは
+`0x00110000`（3倍、実証済み）／`0x00100000`（DR、見込み・実機未検証）。
+時刻はJST壁時計をUTC扱いしたepochのu64×4。
+
+## 未検証・前提
+
+実機接続の有効化と本番デプロイは未実施。本人操作前提（Google OAuth
+クライアント作成、tailnet funnelポリシー、TH80 Wi-Fi接続、DR実験、
+Fire TV配置）が揃ってから `DEPLOY.md` の手順で公開する。

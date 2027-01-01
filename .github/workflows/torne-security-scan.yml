@@ -1,0 +1,32 @@
+name: Torne Reservation Security Scan
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "apps/torne-reservation/**"
+      - ".github/workflows/torne-security-scan.yml"
+  schedule:
+    # Weekly, a few minutes at most (Actions budget aware).
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+jobs:
+  scan:
+    name: Vulnerability scan (torne-reservation)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t torne-reservation:scan apps/torne-reservation
+      - name: Scan filesystem and image (fail on HIGH/CRITICAL fixable)
+        run: |
+          docker run --rm -v "$PWD:/repo" aquasec/trivy:latest fs \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            /repo/apps/torne-reservation
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            torne-reservation:scan

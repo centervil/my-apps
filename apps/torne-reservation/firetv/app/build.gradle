@@ -1,0 +1,22 @@
+apply plugin: "com.android.application"
+
+def torneUrl = project.findProperty("torneUrl") ?: "https://example.invalid"
+def torneToken = project.findProperty("torneToken") ?: ""
+
+android {
+    namespace "app.torne.reservation"
+    compileSdk 34
+    defaultConfig {
+        applicationId "app.torne.reservation"
+        minSdk 28
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+        buildConfigField "String", "TORNE_URL", "\"${torneUrl}\""
+        buildConfigField "String", "TORNE_TOKEN", "\"${torneToken}\""
+    }
+    buildFeatures { buildConfig true }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+}
