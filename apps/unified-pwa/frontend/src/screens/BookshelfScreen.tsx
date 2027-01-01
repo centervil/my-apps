@@ -32,8 +32,12 @@ interface SeriesGroup {
   unread: MangaItem[];
   read: MangaItem[];
   thumb: string;
-  // 続き・最新話を開く先。未読があればその先頭話、無ければ作品ページ。
+  // 「読む」の遷移先。未読があればその先頭話、無ければ読んだ最新話、
+  // それも分からなければ作品ページ（2027-01-01 本人要望: 作品ページは
+  // 第1話から始まるので、読んだ最新話へ直接飛ぶ）。
   readUrl: string;
+  seriesUrl: string;
+  positionUrl: string;
   readLabel: string;
 }
 
@@ -62,7 +66,8 @@ export default function BookshelfScreen({
       let group = bySeries.get(series);
       if (!group) {
         group = { series, site: "", favorite: null, unread: [], read: [],
-                  thumb: "", readUrl: "", readLabel: "読む" };
+                  thumb: "", readUrl: "", readLabel: "読む",
+                  seriesUrl: "", positionUrl: "" };
         bySeries.set(series, group);
       }
       return group;
@@ -72,7 +77,8 @@ export default function BookshelfScreen({
       group.favorite = fav;
       group.site = fav.site ?? "";
       if (fav.thumb) group.thumb = fav.thumb;
-      if (fav.url) group.readUrl = fav.url;
+      if (fav.url) group.seriesUrl = fav.url;
+      if (fav.position_url) group.positionUrl = fav.position_url;
     }
     for (const item of data.manga) {
       const group = ensure(item.series || item.title);
@@ -85,9 +91,13 @@ export default function BookshelfScreen({
       if (first?.url) {
         group.readUrl = first.url;
         group.readLabel = first.episode ? `読む（${first.episode}）` : "読む";
-      } else if (!group.readUrl) {
+      } else {
         const latest = group.read[group.read.length - 1];
-        if (latest?.url) group.readUrl = latest.url;
+        group.readUrl = group.positionUrl || latest?.url || group.seriesUrl;
+        const posEpisode = group.favorite?.position_episode;
+        if (posEpisode && group.readUrl && group.readUrl !== group.seriesUrl) {
+          group.readLabel = `読む（${posEpisode}）`;
+        }
       }
     }
     const all = [...bySeries.values()];
@@ -137,13 +147,9 @@ export default function BookshelfScreen({
     const fav = group.favorite;
     if (!fav) return "既読位置なし";
     if (!fav.identified) return "未特定（サイドバーで何話まで読んだか教えてください）";
-    const source =
-      fav.position_source === "declared"
-        ? "申告"
-        : fav.position_source === "home"
-          ? "ホームで読んだ"
-          : "走査で特定";
-    return `${fav.position_episode}まで（${source}）`;
+    // 出典（走査/ホーム/申告）は内部の区別なので画面には出さない
+    // （2027-01-01 本人要望）。
+    return `${fav.position_episode}まで`;
   };
 
   return (
@@ -306,7 +312,7 @@ export default function BookshelfScreen({
                     読んだ最新：{positionLabel(group)}
                   </Typography>
                 </Box>
-                {/* 「読む」は作品に1つ。未読が無くても作品ページを開ける。 */}
+                {/* 「読む」は作品に1つ。未読→読んだ最新話→作品ページの順。 */}
                 <Button size="small" variant="contained"
                         disabled={!group.readUrl}
                         href={group.readUrl || undefined}

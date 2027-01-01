@@ -970,14 +970,21 @@ def _series_position(entry: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _set_position(entry: dict[str, Any], episode: str, source: str,
-                  now: str) -> bool:
+                  now: str, url: str = "") -> bool:
     """Apply a position update under the home-wins rule. Returns True if
-    the stored position changed."""
+    the stored position changed. url is the episode page of the latest
+    read episode, so the shelf's read button opens it directly instead
+    of the series page (which starts at episode 1; 2027-01-01 user
+    request). A known url for the current episode is filled in even
+    when the position itself does not move."""
     num = _episode_number(episode)
     current = entry.get("position")
     cur = current if isinstance(current, dict) else None
     cur_num = cur.get("number") if cur else None
     cur_source = cur.get("source") if cur else None
+    if url and cur is not None and cur.get("episode") == episode \
+            and not cur.get("url"):
+        cur["url"] = url
     if source == "scan":
         # Scan complements only: fill in when unknown, advance a
         # provisional scan position, never touch home/declared truth.
@@ -991,8 +998,13 @@ def _set_position(entry: dict[str, Any], episode: str, source: str,
         if cur_num is not None and num is not None and num < cur_num:
             return False
     # declared: the user's word is the truth, set as-is.
-    entry["position"] = {"episode": episode, "number": num,
-                         "source": source, "updated_at": now}
+    position = {"episode": episode, "number": num,
+                "source": source, "updated_at": now}
+    if url:
+        position["url"] = url
+    elif cur is not None and cur.get("episode") == episode and cur.get("url"):
+        position["url"] = cur["url"]
+    entry["position"] = position
     return True
 
 
@@ -1026,6 +1038,7 @@ def record_read_marks(
                 "card_id": mark.get("card_id").strip()
                 if isinstance(mark.get("card_id"), str)
                 else "",
+                "url": _safe_http_url(mark.get("url")),
             }
         )
     now = iso_now()
@@ -1076,9 +1089,11 @@ def record_read_marks(
                 entry["last_episode"] = mark["episode"]
             if source == "app-read-mark":
                 entry["scan_updated_at"] = now
-                _set_position(entry, mark["episode"], "scan", now)
+                _set_position(entry, mark["episode"], "scan", now,
+                              url=mark.get("url") or "")
             else:  # manual = read on Museホーム; home latest is truth
-                _set_position(entry, mark["episode"], "home", now)
+                _set_position(entry, mark["episode"], "home", now,
+                              url=mark.get("url") or "")
             card_id = mark["card_id"]
             if card_id and not checks["manga"].get(card_id):
                 # Scan evidence must not mark a card read beyond the
@@ -1151,6 +1166,7 @@ def declare_read_position(
     if not isinstance(episode, str) or not episode.strip():
         raise BadRequestError(400, "episode is required")
     series, episode = series.strip(), episode.strip()
+    url = _safe_http_url(payload.get("url"))
     now = iso_now()
     with lock:
         state = _load_read_state_strict(config)
@@ -1159,7 +1175,7 @@ def declare_read_position(
         )
         if not isinstance(entry.get("episodes"), dict):
             entry["episodes"] = {}
-        _set_position(entry, episode, "declared", now)
+        _set_position(entry, episode, "declared", now, url=url)
         if series not in _favorite_names(state):
             state["favorites"].append({"series": series, "site": ""})
         state["updated_at"] = now
@@ -1385,6 +1401,7 @@ def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
             "url": meta.get(name, {}).get("url", ""),
             "thumb": meta.get(name, {}).get("thumb", ""),
             "position_episode": pos.get("episode") if pos else None,
+            "position_url": (pos.get("url") or None) if pos else None,
             "position_source": pos.get("source") if pos else None,
             "position_updated_at": pos.get("updated_at") if pos else None,
             "identified": pos is not None,
@@ -1447,6 +1464,17 @@ def build_state(config: Config) -> dict[str, Any]:
     manga_stamp = max(
         (c["added_at"] for c in manga if c.get("added_at")), default=None
     )
+    manga_read = manga_read_summary(read_state)
+    # Fill in the latest-read episode URL from a shelf card of the same
+    # episode when the position itself has none recorded yet.
+    card_urls = {
+        (c.get("series"), c.get("episode")): c["url"]
+        for c in manga if c.get("url")
+    }
+    for fav in manga_read["favorites"]:
+        if not fav.get("position_url") and fav.get("position_episode"):
+            fav["position_url"] = card_urls.get(
+                (fav["series"], fav["position_episode"]))
     health = _load_health(config.health_path)
     warnings.extend(health["anomalies"].values())
     return {
@@ -1464,7 +1492,7 @@ def build_state(config: Config) -> dict[str, Any]:
         "overnight": overnight,
         "ops": ops,
         "manga": manga,
-        "manga_read": manga_read_summary(read_state),
+        "manga_read": manga_read,
         "counts": {
             "waiting": sum(1 for item in waiting if not item["checked"]),
             "approval": len(overnight["approval"]),
@@ -1573,6 +1601,7 @@ def apply_check(config: Config, lock: threading.Lock, payload: dict[str, Any]) -
                                     "series": card["series"],
                                     "episode": card["episode"],
                                     "card_id": key,
+                                    "url": card.get("url") or "",
                                 }
                             ],
                         },

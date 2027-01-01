@@ -40,6 +40,7 @@ const data: ApiState = {
         url: "https://pocket.shonenmagazine.com/title/01310",
         thumb: "https://example.com/wb.png",
         position_episode: "第二百四十話", position_source: "scan",
+        position_url: "https://pocket.shonenmagazine.com/title/01310/episode/449000",
         position_updated_at: null, identified: true, read_count: 1,
       },
     ],
@@ -76,10 +77,13 @@ describe("BookshelfScreen", () => {
     fireEvent.click(screen.getByText(/^購読中/));
     expect(screen.getByText("WIND BREAKER")).toBeTruthy();
     expect(screen.getByText("GIANT KILLING")).toBeTruthy();
-    // 未読が無い作品にも「読む」がある（作品ページへ）
+    // 未読が無い作品の「読む」は読んだ最新話へ（作品ページは第1話から
+    // 始まるため）。出典ラベルは出さない（2027-01-01 本人要望）。
     const wb = screen.getByText("WIND BREAKER").closest("li");
     expect(wb?.querySelector("a")?.getAttribute("href"))
-      .toContain("/title/01310");
+      .toBe("https://pocket.shonenmagazine.com/title/01310/episode/449000");
+    expect(screen.getByText(/読んだ最新：第二百四十話まで/)).toBeTruthy();
+    expect(screen.queryByText(/走査で特定|ホームで読んだ/)).toBeNull();
     // 外す・追加もこのビューにある
     expect(screen.getAllByText("外す").length).toBe(2);
     expect(screen.getByText("お気に入りに追加")).toBeTruthy();
