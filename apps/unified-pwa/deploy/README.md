@@ -49,6 +49,11 @@ apps/unified-pwa/
 | `CHAT_LOG_PATH` | `apps/unified-pwa/data/chat-log.json` | サイドバー会話履歴の保存先 |
 | `REPO_DIR` | アプリの2つ上のディレクトリ | 本番未反映変更（live_edit）の検出対象リポジトリ |
 | `PUBLIC_DIR` | `apps/unified-pwa/public` | 静的配信ディレクトリ。旧版へ戻す場合は `legacy/` を指定して再起動 |
+| `DECISION_SERVICE_URL` | 未指定 | Decision 1 判定サービスのベース URL（未設定時は従来経路のみ） |
+| `DECISION_SERVICE_TOKEN` | 未指定 | Decision 1 判定サービスの Bearer トークン（ログ・応答へは出力しない） |
+| `DECISION_MODE` | `off` | アクション判定モード (`off` / `shadow` / `enforce`、URL未設定時は `off`) |
+| `DECISION_THRESHOLD` | `0.80` | Decision 1 アクション判定の確信度閾値（0.0〜1.0） |
+| `DECISION_TIMEOUT` | `1.5` | Decision 1 呼び出しのタイムアウト秒 |
 
 ## OCI ホストへの初回配置
 

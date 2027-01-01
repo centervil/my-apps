@@ -1,0 +1,18 @@
+{
+  "callers": {
+    "unified-pwa": {
+      "token_sha256": "<sha256-hex-of-caller-token>",
+      "profiles": [
+        "voice_action"
+      ],
+      "rate_per_minute": 60
+    },
+    "candidate-f-shadow": {
+      "token_sha256": "<sha256-hex-of-caller-token>",
+      "profiles": [
+        "news_axes"
+      ],
+      "rate_per_minute": 10
+    }
+  }
+}

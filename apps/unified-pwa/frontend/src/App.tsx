@@ -71,10 +71,8 @@ export default function App() {
       }
       setData(next);
       setLoadError("");
-    } catch (err) {
-      setLoadError(
-        "状態を取得できませんでした（" + (err as Error).message + "）。次の更新で再試行します。",
-      );
+    } catch {
+      setLoadError("状態を取得できませんでした。次の更新で再試行します。");
     }
   }, []);
 
@@ -223,8 +221,12 @@ export default function App() {
       role="status"
       aria-label="状態ストリップ"
     >
-      <Chip label={`承諾待ち ${data ? approval : "-"} 件`} size="small" sx={pillSx} />
-      <Chip label={`要対応 ${data ? waitingPending : "-"} 件`} size="small" sx={pillSx} />
+      {data && (
+        <>
+          <Chip label={`承諾待ち ${approval} 件`} size="small" sx={pillSx} />
+          <Chip label={`要対応 ${waitingPending} 件`} size="small" sx={pillSx} />
+        </>
+      )}
       {data && data.overnight.failed.length > 0 && (
         <Chip
           label={`止まっているもの ${data.overnight.failed.length} 件`}
@@ -298,7 +300,15 @@ export default function App() {
         </Stack>
 
         {loadError && (
-          <Alert severity="error" sx={{ mb: 1.5 }}>
+          <Alert
+            severity="error"
+            sx={{ mb: 1.5 }}
+            action={
+              <Button color="inherit" size="small" onClick={() => void refresh()}>
+                再試行
+              </Button>
+            }
+          >
             {loadError}
           </Alert>
         )}

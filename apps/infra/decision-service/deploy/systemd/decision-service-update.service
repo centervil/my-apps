@@ -1,0 +1,7 @@
+[Unit]
+Description=Update decision-service container when its files change
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/workspace/my-apps
+ExecStart=%h/workspace/my-apps/apps/infra/decision-service/deploy/update.sh
