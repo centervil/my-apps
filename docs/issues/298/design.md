@@ -531,7 +531,7 @@ Web 参照可能だったため以下を参照（2026-12-31）:
 
 ### 16.1 概要
 - **第1段（ウォッチ内ルール拡張）**: `CommandRouter` でストップウォッチ、タイマー、アラーム、時刻、日付、電池、ライトの言い換え揺れを網羅。
-- **第2段（スマホ内小型分類器）**: `SmallClassifier`（純粋 Kotlin、文字 2〜3 gram ＋ ロジスティック回帰級、同梱重み）により信頼度閾値 `0.80` で判定。高信頼・決定的パース成功時は即実行、低信頼・その他は棄権して判定待ちキューへ。
+- **第2段（スマホ内小型分類器）**: `SmallClassifier`（純粋 Kotlin、文字 2〜3 gram ＋ ロジスティック回帰級、同梱重み）により信頼度閾値 `0.90`（検証28件で測定、誤実行0）で判定。高信頼・決定的パース成功時は即実行、低信頼・その他は棄権して判定待ちキューへ。
 - **遅延判定接続（phone）**:
   - 棄権分を永続キュー（`CompanionHubStore` 拡張）に投入。
   - Tasker 連携 broadcast（`io.github.centervil.watchassistant.action.TAILNET_ON_REQUEST` / `TAILNET_RESTORE_REQUEST`）で tailnet を一時オン。

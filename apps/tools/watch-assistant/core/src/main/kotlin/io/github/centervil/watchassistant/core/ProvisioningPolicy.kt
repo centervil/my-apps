@@ -24,6 +24,8 @@ data class ProvisioningResult(
     val decision: ProvisioningDecision,
     val nextState: ProvisioningState,
     val normalizedBackendUrl: String? = null,
+    val normalizedDecisionUrl: String? = null,
+    val decisionToken: String? = null,
 )
 
 object ProvisioningPolicy {
@@ -36,6 +38,16 @@ object ProvisioningPolicy {
 
     fun isConfigured(backendUrl: String): Boolean =
         BackendEndpoint.normalizeBaseUrl(backendUrl) != null
+
+    fun isDecisionConfigured(decisionUrl: String, decisionToken: String): Boolean =
+        BackendEndpoint.normalizeBaseUrl(decisionUrl) != null && decisionToken.isNotBlank()
+
+    /** A provisioning code is issued while either endpoint is unconfigured. */
+    fun needsCode(
+        backendUrl: String,
+        decisionUrl: String,
+        decisionToken: String,
+    ): Boolean = !isConfigured(backendUrl) || !isDecisionConfigured(decisionUrl, decisionToken)
 
     fun generateCode(): String {
         val builder = StringBuilder(CODE_LENGTH)
@@ -132,6 +144,100 @@ object ProvisioningPolicy {
                 locked = false,
             ),
             normalizedBackendUrl = normalizedUrl,
+        )
+    }
+
+    /**
+     * Accepts decision-service settings (URL + per-caller token) under the
+     * same one-time code rules, including on devices whose backend URL is
+     * already configured. A supplied backend URL that differs from the
+     * configured one is rejected so this path cannot retarget the backend.
+     */
+    fun evaluateDecision(
+        state: ProvisioningState,
+        configuredBackendUrl: String,
+        suppliedCode: String?,
+        suppliedBackendUrl: String?,
+        suppliedDecisionUrl: String?,
+        suppliedDecisionToken: String?,
+        nowMillis: Long,
+    ): ProvisioningResult {
+        if (isConfigured(configuredBackendUrl) && !suppliedBackendUrl.isNullOrBlank()) {
+            val supplied = BackendEndpoint.normalizeBaseUrl(suppliedBackendUrl)
+            val configured = BackendEndpoint.normalizeBaseUrl(configuredBackendUrl)
+            if (supplied != configured) {
+                return ProvisioningResult(
+                    decision = ProvisioningDecision.REJECTED_ALREADY_CONFIGURED,
+                    nextState = state,
+                )
+            }
+        }
+        if (state.locked) {
+            return ProvisioningResult(
+                decision = ProvisioningDecision.REJECTED_LOCKED,
+                nextState = state,
+            )
+        }
+        if (!isCodeValid(state, nowMillis)) {
+            return ProvisioningResult(
+                decision = ProvisioningDecision.REJECTED_EXPIRED,
+                nextState = state.copy(code = null, issuedAtMillis = 0L, failedAttempts = 0),
+            )
+        }
+        val supplied = suppliedCode.orEmpty().trim()
+        if (supplied.isEmpty()) {
+            return ProvisioningResult(
+                decision = ProvisioningDecision.REJECTED_MISSING_CODE,
+                nextState = state,
+            )
+        }
+        val codeMatches = MessageDigest.isEqual(
+            state.code.orEmpty().toByteArray(Charsets.UTF_8),
+            supplied.toByteArray(Charsets.UTF_8),
+        )
+        if (!codeMatches) {
+            val attempts = state.failedAttempts + 1
+            if (attempts >= MAX_FAILED_ATTEMPTS) {
+                return ProvisioningResult(
+                    decision = ProvisioningDecision.REJECTED_LOCKED,
+                    nextState = ProvisioningState(
+                        code = null,
+                        issuedAtMillis = 0L,
+                        failedAttempts = 0,
+                        locked = true,
+                    ),
+                )
+            }
+            return ProvisioningResult(
+                decision = ProvisioningDecision.REJECTED_INVALID_CODE,
+                nextState = state.copy(failedAttempts = attempts),
+            )
+        }
+        val normalizedDecisionUrl = BackendEndpoint.normalizeBaseUrl(suppliedDecisionUrl.orEmpty())
+        val token = suppliedDecisionToken.orEmpty().trim()
+        if (normalizedDecisionUrl == null || token.isEmpty()) {
+            return ProvisioningResult(
+                decision = ProvisioningDecision.REJECTED_INVALID_URL,
+                nextState = state,
+            )
+        }
+        val normalizedBackendUrl = if (isConfigured(configuredBackendUrl)) {
+            null
+        } else {
+            suppliedBackendUrl?.takeIf { it.isNotBlank() }
+                ?.let { BackendEndpoint.normalizeBaseUrl(it) }
+        }
+        return ProvisioningResult(
+            decision = ProvisioningDecision.ACCEPTED,
+            nextState = ProvisioningState(
+                code = null,
+                issuedAtMillis = 0L,
+                failedAttempts = 0,
+                locked = false,
+            ),
+            normalizedBackendUrl = normalizedBackendUrl,
+            normalizedDecisionUrl = normalizedDecisionUrl,
+            decisionToken = token,
         )
     }
 }
