@@ -31,14 +31,17 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import mimetypes
 import os
+import re
+import socket
 import time
 import subprocess
 import sys
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -224,6 +227,36 @@ SOURCE_PREFIXES = {
 # resolution maps watch-assistant -> watch before lookup.
 SOURCE_PREFIXES["watch-assistant"] = SOURCE_PREFIXES["watch"]
 
+# Used in Decision 1 enforce mode when earbuds utterance is classified as "other":
+# omits all action JSON instructions so the fast model only answers directly or
+# dispatches via [[MUSE]].
+EARBUDS_CHAT_ONLY_PREFIX = (
+    "【イヤホン音声アシスタント】耳で聞く前提の音声メッセージです。"
+    "即答できる通常の会話は読み上げやすく簡潔な文で返し、"
+    "文脈・判断・実データ・操作が必要なものは 1行目に "
+    + DISPATCH_MARKER + " とだけ書いて2行目以降にMuseへの短い引き継ぎメモを書く。"
+    "現在時刻は【現在時刻】を正とする。\n---\n"
+)
+
+DEFAULT_DECISION_MODE = "off"
+VALID_DECISION_MODES = ("off", "shadow", "enforce")
+DEFAULT_DECISION_THRESHOLD = 0.80
+DEFAULT_DECISION_TIMEOUT = 1.5
+DECISION_VOICE_CHOICES = frozenset({
+    "set_timer",
+    "set_alarm",
+    "stopwatch_start",
+    "stopwatch_stop",
+    "stopwatch_resume",
+    "stopwatch_reset",
+    "stopwatch_status",
+    "query_time",
+    "query_date",
+    "query_battery",
+    "open_flashlight",
+    "other",
+})
+
 
 VALID_ACTION_TYPES = {
     "set_timer",
@@ -352,6 +385,346 @@ def _log_chat_event(
     print(" ".join(parts), flush=True)
 
 
+# --- Deterministic time / duration parsing (standard library only) ---------
+# Matches apps/tools/watch-assistant/core/.../JapaneseTimeParser.kt
+_FULL_WIDTH_DIGITS = {
+    "０": "0", "１": "1", "２": "2", "３": "3", "４": "4",
+    "５": "5", "６": "6", "７": "7", "８": "8", "９": "9",
+}
+_KANJI_DIGIT_MAP = {
+    "〇": 0, "零": 0,
+    "一": 1, "二": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_MAX_TIMER_SECONDS = 24 * 60 * 60
+_MAX_KANJI_NUMBER = 999
+_NUMBER_PATTERN_STR = r"(?:[0-9]+|[〇零一二三四五六七八九十百]+)"
+_DURATION_REGEX = re.compile(
+    rf"({_NUMBER_PATTERN_STR})\s*(時間|分|秒)(半)?"
+)
+_ALARM_REGEX = re.compile(
+    rf"(午前|午後|朝|昼|夕方|夜)?\s*({_NUMBER_PATTERN_STR})\s*時(?!間)(?:\s*(半|({_NUMBER_PATTERN_STR})\s*分))?"
+)
+
+
+def normalize_japanese_time_text(input_str: str) -> str:
+    chars = []
+    for ch in input_str:
+        if ch in _FULL_WIDTH_DIGITS:
+            chars.append(_FULL_WIDTH_DIGITS[ch])
+        elif ch == "　":
+            chars.append(" ")
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+def _parse_japanese_number_token(token: str) -> int | None:
+    if not token:
+        return None
+    if token.isdigit():
+        try:
+            val = int(token)
+            return val if 0 <= val <= _MAX_TIMER_SECONDS else None
+        except ValueError:
+            return None
+
+    total = 0
+    section = 0
+    current: int | None = None
+    for ch in token:
+        if ch in _KANJI_DIGIT_MAP:
+            if current is not None:
+                return None
+            current = _KANJI_DIGIT_MAP[ch]
+        elif ch == "十":
+            val = current if current is not None else 1
+            if val <= 0:
+                return None
+            section += val * 10
+            current = None
+        elif ch == "百":
+            val = current if current is not None else 1
+            if val <= 0:
+                return None
+            total += val * 100
+            current = None
+        else:
+            return None
+    res = total + section + (current if current is not None else 0)
+    return res if 0 <= res <= _MAX_KANJI_NUMBER else None
+
+
+def parse_duration_seconds(raw: str) -> int | None:
+    normalized = normalize_japanese_time_text(raw)
+    total = 0
+    matched = False
+    for m in _DURATION_REGEX.finditer(normalized):
+        num = _parse_japanese_number_token(m.group(1))
+        if num is None or num <= 0:
+            return None
+        unit = m.group(2)
+        if unit == "時間":
+            unit_sec = 3600
+        elif unit == "分":
+            unit_sec = 60
+        elif unit == "秒":
+            unit_sec = 1
+        else:
+            return None
+        half_sec = (unit_sec // 2) if m.group(3) == "半" and unit in ("時間", "分") else 0
+        added = num * unit_sec + half_sec
+        if added > _MAX_TIMER_SECONDS:
+            return None
+        total += added
+        if total > _MAX_TIMER_SECONDS:
+            return None
+        matched = True
+    return total if matched and total > 0 else None
+
+
+def parse_alarm_time(raw: str) -> tuple[int, int] | None:
+    normalized = normalize_japanese_time_text(raw)
+    for m in _ALARM_REGEX.finditer(normalized):
+        period = m.group(1)
+        raw_hour = _parse_japanese_number_token(m.group(2))
+        if raw_hour is None:
+            continue
+        min_or_half = m.group(3)
+        min_number_text = m.group(4)
+        if not min_or_half:
+            minute = 0
+        elif min_or_half == "半":
+            minute = 30
+        else:
+            parsed_min = _parse_japanese_number_token(min_number_text or "")
+            if parsed_min is None:
+                continue
+            minute = parsed_min
+
+        if period in ("午後", "夕方", "夜"):
+            hour = raw_hour + 12 if 1 <= raw_hour <= 11 else raw_hour
+        elif period == "午前":
+            hour = 0 if raw_hour == 12 else raw_hour
+        else:
+            hour = raw_hour
+
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    return None
+
+
+def format_duration_text(total_seconds: int) -> str:
+    hours = total_seconds // 3600
+    minutes = (total_seconds % 3600) // 60
+    seconds = total_seconds % 60
+    parts = []
+    if hours > 0:
+        parts.append(f"{hours}時間")
+    if minutes > 0:
+        parts.append(f"{minutes}分")
+    if seconds > 0:
+        parts.append(f"{seconds}秒")
+    return "".join(parts) if parts else "0秒"
+
+
+_WEEKDAY_NAMES_JA = ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"]
+
+
+def _jst_now() -> datetime:
+    return datetime.now(JST)
+
+
+def build_deterministic_reply(choice: str, action: dict[str, Any]) -> str:
+    if choice == "set_timer":
+        return f"{format_duration_text(action['seconds'])}タイマーを開始"
+    if choice == "set_alarm":
+        h = action["hour"]
+        m = action["minute"]
+        return f"{h}時にアラームを設定" if m == 0 else f"{h}時{m}分にアラームを設定"
+    if choice == "stopwatch_start":
+        return "ストップウォッチを開始"
+    if choice == "stopwatch_stop":
+        return "ストップウォッチを停止"
+    if choice == "stopwatch_resume":
+        return "ストップウォッチを再開"
+    if choice == "stopwatch_reset":
+        return "ストップウォッチをリセット"
+    if choice == "stopwatch_status":
+        return "ストップウォッチを確認します"
+    if choice == "query_time":
+        now = _jst_now()
+        return f"今は{now.hour}時{now.minute}分です"
+    if choice == "query_date":
+        now = _jst_now()
+        wname = _WEEKDAY_NAMES_JA[now.weekday()]
+        return f"今日は{now.month}月{now.day}日、{wname}です"
+    if choice == "query_battery":
+        return "電池残量を確認します"
+    if choice == "open_flashlight":
+        return "懐中電灯をつけます"
+    return ""
+
+
+# --- Decision 1 client & shadow task tracking ----------------------------
+
+_shadow_threads: list[threading.Thread] = []
+_shadow_threads_lock = threading.Lock()
+
+
+def _call_decision_service(
+    config: Config,
+    text: str,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Call Decision 1 gateway (apps/infra/decision-service).
+
+    Returns:
+        dict with keys: choice, confidence, probabilities, elapsed_ms
+    """
+    if not config.decision_service_url:
+        raise ValueError("decision service URL not configured")
+    endpoint = f"{config.decision_service_url}/v1/decide"
+    req_body = json.dumps({"profile": "voice_action", "text": text}, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if config.decision_service_token:
+        headers["Authorization"] = f"Bearer {config.decision_service_token}"
+
+    call_timeout = timeout if timeout is not None else config.decision_timeout
+    req = Request(endpoint, data=req_body, method="POST", headers=headers)
+    with urlopen(req, timeout=call_timeout) as resp:  # noqa: S310
+        raw = resp.read()
+
+    data = json.loads(raw.decode("utf-8")) if raw else {}
+    if not isinstance(data, dict):
+        raise ValueError("invalid decision service response")
+    choice = data.get("choice")
+    confidence = data.get("confidence")
+    if (
+        not isinstance(choice, str)
+        or choice not in DECISION_VOICE_CHOICES
+        or not isinstance(confidence, (int, float))
+        or isinstance(confidence, bool)
+        or not math.isfinite(confidence)
+        or not (0.0 <= float(confidence) <= 1.0)
+    ):
+        raise ValueError("invalid choice or confidence in decision response")
+    return {
+        "choice": choice,
+        "confidence": float(confidence),
+        "probabilities": data.get("probabilities") if isinstance(data.get("probabilities"), dict) else {},
+        "elapsed_ms": int(data.get("elapsed_ms") or 0),
+    }
+
+
+def _classify_decision_failure(exc: BaseException) -> str:
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "decision_timeout"
+    if isinstance(exc, URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout)):
+        return "decision_timeout"
+    return "decision_error"
+
+
+def _is_action_matching_choice(
+    legacy_action: dict[str, Any] | None, choice: str
+) -> bool:
+    if legacy_action is None:
+        return choice == "other"
+    act_type = str(legacy_action.get("type") or "").strip().lower()
+    if choice == "set_timer":
+        return act_type == "set_timer"
+    if choice == "set_alarm":
+        return act_type == "set_alarm"
+    if choice.startswith("stopwatch_"):
+        if act_type != "stopwatch":
+            return False
+        cmd = str(legacy_action.get("command") or "").strip().lower()
+        sub = choice.removeprefix("stopwatch_")
+        return cmd == sub
+    if choice in ("query_time", "query_date", "query_battery", "open_flashlight"):
+        return act_type == choice
+    if choice == "other":
+        return act_type not in VALID_ACTION_TYPES
+    return False
+
+
+def _run_decision_shadow_job(
+    config: Config,
+    lock: threading.Lock,
+    source: str,
+    text: str,
+    legacy_action: dict[str, Any] | None,
+) -> None:
+    try:
+        t0 = time.monotonic()
+        decision = _call_decision_service(config, text, timeout=config.decision_timeout)
+        elapsed_ms = decision.get("elapsed_ms") or int((time.monotonic() - t0) * 1000)
+        choice = decision["choice"]
+        confidence = decision["confidence"]
+        matched = _is_action_matching_choice(legacy_action, choice)
+        detail = {
+            "choice": choice,
+            "confidence": confidence,
+            "elapsed_ms": elapsed_ms,
+            "matched": matched,
+        }
+        record_agent_event(
+            config,
+            lock,
+            "decision_shadow",
+            source=source,
+            user_text="",
+            reply="",
+            detail=detail,
+        )
+        parts = [
+            f"chat source={source} result=decision_shadow elapsed_ms={elapsed_ms}",
+            f"choice={choice} confidence={confidence:.2f} matched={matched}",
+        ]
+        print(" ".join(parts), flush=True)
+    except Exception as exc:  # noqa: BLE001 - shadow must never affect anything
+        failure = _classify_decision_failure(exc)
+        record_agent_event(
+            config,
+            lock,
+            "decision_shadow",
+            source=source,
+            user_text="",
+            reply="",
+            detail={"failure": failure, "matched": False},
+        )
+        print(f"chat source={source} result=decision_shadow failure={failure}", flush=True)
+
+
+def _spawn_shadow_task(
+    config: Config,
+    lock: threading.Lock,
+    source: str,
+    text: str,
+    legacy_action: dict[str, Any] | None,
+) -> None:
+    t = threading.Thread(
+        target=_run_decision_shadow_job,
+        args=(config, lock, source, text, legacy_action),
+        daemon=True,
+    )
+    with _shadow_threads_lock:
+        _shadow_threads.append(t)
+    t.start()
+
+
+def wait_shadow_tasks(timeout: float = 2.0) -> None:
+    with _shadow_threads_lock:
+        threads = list(_shadow_threads)
+        _shadow_threads.clear()
+    for t in threads:
+        t.join(timeout=timeout)
+
+
 STATIC_CACHE_IMMUTABLE = "public, max-age=300"
 # Vite emits content-hashed files under assets/; they never change in place.
 STATIC_CACHE_ASSETS = "public, max-age=31536000, immutable"
@@ -432,6 +805,11 @@ class Config:
     manga_read_state_path: Path = APP_DIR / "data" / "manga-read-state.json"
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
     health_path: Path = APP_DIR / "data" / "health.json"
+    decision_service_url: str = ""
+    decision_service_token: str = field(default="", repr=False)
+    decision_mode: str = DEFAULT_DECISION_MODE
+    decision_threshold: float = DEFAULT_DECISION_THRESHOLD
+    decision_timeout: float = DEFAULT_DECISION_TIMEOUT
 
 
 def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) -> Config:
@@ -450,7 +828,16 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
             value = float(raw) if raw else default
         except ValueError:
             return default
-        return value if value > 0 else default
+        return value if math.isfinite(value) and value > 0 else default
+
+    def _unit_float_value(raw: str | None, default: float) -> float:
+        if raw is None or not raw.strip():
+            return default
+        try:
+            value = float(raw.strip())
+        except ValueError:
+            return default
+        return value if math.isfinite(value) and 0.0 <= value <= 1.0 else default
 
     timeout_raw = values.get("OPENCODE_TIMEOUT", "")
     try:
@@ -467,6 +854,15 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
             port = DEFAULT_PORT
     except ValueError:
         port = DEFAULT_PORT
+
+    decision_service_url = (values.get("DECISION_SERVICE_URL") or "").strip().rstrip("/")
+    decision_service_token = (values.get("DECISION_SERVICE_TOKEN") or "").strip()
+    decision_mode_raw = (values.get("DECISION_MODE") or DEFAULT_DECISION_MODE).strip().lower()
+    decision_mode = (
+        decision_mode_raw
+        if decision_service_url and decision_mode_raw in VALID_DECISION_MODES
+        else DEFAULT_DECISION_MODE
+    )
 
     base_url = values.get("OPENCODE_BASE_URL") or DEFAULT_OPENCODE_BASE_URL
     return Config(
@@ -500,6 +896,15 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
             "MANGA_READ_STATE_PATH", evidence_dir / "manga-read-state.json"
         ),
         health_path=path_value("HEALTH_PATH", evidence_dir / "health.json"),
+        decision_service_url=decision_service_url,
+        decision_service_token=decision_service_token,
+        decision_mode=decision_mode,
+        decision_threshold=_unit_float_value(
+            values.get("DECISION_THRESHOLD"), DEFAULT_DECISION_THRESHOLD
+        ),
+        decision_timeout=_float_value(
+            values.get("DECISION_TIMEOUT"), DEFAULT_DECISION_TIMEOUT
+        ),
     )
 
 
@@ -2161,6 +2566,8 @@ AGENT_EVENT_LABELS = {
     "edit_started": "UI編集開始",
     "edit_completed": "UI編集完了",
     "edit_failed": "UI編集失敗（Museへ）",
+    "action": "端末アクション",
+    "decision_shadow": "Decision判定影試行",
 }
 
 
@@ -2439,6 +2846,7 @@ def _dispatch_to_muse(
     handoff_note: str = "",
     source: str = "unified-pwa",
     elapsed_ms: int | None = None,
+    extra_detail: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     canonical = _canonical_source(source) or "unified-pwa"
     try:
@@ -2467,6 +2875,8 @@ def _dispatch_to_muse(
         detail: dict[str, Any] = {"failure": failure_name}
         if elapsed_ms is not None:
             detail["elapsed_ms"] = elapsed_ms
+        if extra_detail:
+            detail.update(extra_detail)
         record_agent_event(
             config, lock, "dispatch_failed",
             source=canonical, user_text=text, reply=message, detail=detail,
@@ -2493,11 +2903,290 @@ def _dispatch_to_muse(
         detail["failure"] = failure
     if elapsed_ms is not None:
         detail["elapsed_ms"] = elapsed_ms
+    if extra_detail:
+        detail.update(extra_detail)
     record_agent_event(
         config, lock, event_type,
         source=canonical, user_text=text, reply=interim, detail=detail,
     )
     return {"reply": interim, "dispatched": True, "queue_id": item["id"]}
+
+
+def _effective_decision_mode(config: Config) -> str:
+    if not (config.decision_service_url or "").strip():
+        return "off"
+    mode = (config.decision_mode or "off").strip().lower()
+    return mode if mode in VALID_DECISION_MODES else "off"
+
+
+def _build_action_from_decision_choice(
+    choice: str, text: str
+) -> dict[str, Any] | None:
+    if choice == "set_timer":
+        seconds = parse_duration_seconds(text)
+        if seconds is None:
+            return None
+        return {"type": "set_timer", "seconds": seconds}
+    if choice == "set_alarm":
+        alarm = parse_alarm_time(text)
+        if alarm is None:
+            return None
+        return {"type": "set_alarm", "hour": alarm[0], "minute": alarm[1]}
+    if choice.startswith("stopwatch_"):
+        cmd = choice.removeprefix("stopwatch_")
+        if cmd in ("start", "stop", "resume", "reset", "status"):
+            return {"type": "stopwatch", "command": cmd}
+        return None
+    if choice in ("query_time", "query_date", "query_battery", "open_flashlight"):
+        return {"type": choice}
+    return None
+
+
+def _voice_fallback_to_muse(
+    config: Config,
+    lock: threading.Lock,
+    source: str,
+    text: str,
+    started: float,
+    failure: str,
+    *,
+    interim: str | None = None,
+    event_type: str = "fallback",
+    extra_detail: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    ack = interim if interim is not None else FALLBACK_INTERIM_BY_SOURCE[source]
+    result = _dispatch_to_muse(
+        config,
+        lock,
+        text,
+        ack,
+        screen_state=None,
+        event_type=event_type,
+        failure=failure,
+        source=source,
+        elapsed_ms=elapsed_ms,
+        extra_detail=extra_detail,
+    )
+    if result.get("dispatched"):
+        _log_chat_event(
+            source, event_type, elapsed_ms,
+            queue_id=result.get("queue_id"),
+            failure=failure or None,
+            text_len=len(text),
+        )
+    else:
+        _log_chat_event(
+            source, "dispatch_failed", elapsed_ms,
+            failure=result.get("failure") or failure,
+            text_len=len(text),
+        )
+    return result
+
+
+def _handle_voice_decision_enforce(
+    config: Config,
+    lock: threading.Lock,
+    source: str,
+    text: str,
+    context_text: str,
+    started: float,
+) -> dict[str, Any]:
+    budget = _source_chat_budget(source) or WATCH_CHAT_TIMEOUT
+    remaining_for_decision = budget - (time.monotonic() - started)
+    if remaining_for_decision <= 0:
+        return _voice_fallback_to_muse(
+            config, lock, source, text, started, "decision_timeout"
+        )
+    decision_timeout = min(config.decision_timeout, remaining_for_decision)
+    try:
+        decision = _call_decision_service(config, text, timeout=decision_timeout)
+    except Exception as exc:  # noqa: BLE001 - never fallback to LLM silently
+        return _voice_fallback_to_muse(
+            config, lock, source, text, started, _classify_decision_failure(exc)
+        )
+
+    choice = decision["choice"]
+    confidence = decision["confidence"]
+    decision_meta = {
+        "choice": choice,
+        "confidence": confidence,
+        "elapsed_ms": decision.get("elapsed_ms", 0),
+    }
+    threshold = config.decision_threshold
+    if not (math.isfinite(threshold) and 0.0 <= threshold <= 1.0):
+        threshold = DEFAULT_DECISION_THRESHOLD
+    if confidence < threshold:
+        return _voice_fallback_to_muse(
+            config,
+            lock,
+            source,
+            text,
+            started,
+            "decision_low_confidence",
+            extra_detail={"decision": decision_meta},
+        )
+
+    if choice == "other":
+        if source == "watch":
+            return _voice_fallback_to_muse(
+                config,
+                lock,
+                source,
+                text,
+                started,
+                "",
+                interim=DISPATCH_INTERIM_BY_SOURCE["watch"],
+                event_type="dispatch",
+                extra_detail={"decision": decision_meta},
+            )
+        # earbuds: call fast chat model with remaining budget using chat-only prefix
+        remaining = budget - (time.monotonic() - started)
+        if remaining <= 0:
+            return _voice_fallback_to_muse(
+                config,
+                lock,
+                source,
+                text,
+                started,
+                "TimeoutError",
+                extra_detail={"decision": decision_meta},
+            )
+        try:
+            reply = _fast_chat_reply(
+                config,
+                EARBUDS_CHAT_ONLY_PREFIX + context_text,
+                text,
+                timeout=remaining,
+                total_timeout=remaining,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _voice_fallback_to_muse(
+                config,
+                lock,
+                source,
+                text,
+                started,
+                type(exc).__name__,
+                extra_detail={"decision": decision_meta},
+            )
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        stripped = reply.lstrip()
+        if stripped.startswith(DISPATCH_MARKER):
+            handoff_note = stripped[len(DISPATCH_MARKER):].strip()
+            result = _dispatch_to_muse(
+                config,
+                lock,
+                text,
+                DISPATCH_INTERIM_BY_SOURCE[source],
+                screen_state=None,
+                handoff_note=handoff_note,
+                event_type="dispatch",
+                source=source,
+                elapsed_ms=elapsed_ms,
+                extra_detail={"decision": decision_meta},
+            )
+            if result.get("dispatched"):
+                _log_chat_event(
+                    source, "dispatch", elapsed_ms,
+                    queue_id=result.get("queue_id"), text_len=len(text),
+                )
+            else:
+                _log_chat_event(
+                    source, "dispatch_failed", elapsed_ms,
+                    failure=result.get("failure"), text_len=len(text),
+                )
+            return result
+        if stripped.startswith(EDIT_MARKER):
+            handoff_note = stripped[len(EDIT_MARKER):].strip() or text
+            result = _dispatch_to_muse(
+                config,
+                lock,
+                text,
+                DISPATCH_INTERIM_BY_SOURCE[source],
+                screen_state=None,
+                handoff_note=handoff_note,
+                event_type="dispatch",
+                source=source,
+                elapsed_ms=elapsed_ms,
+                extra_detail={"decision": decision_meta},
+            )
+            if result.get("dispatched"):
+                _log_chat_event(
+                    source, "dispatch", elapsed_ms,
+                    queue_id=result.get("queue_id"), text_len=len(text),
+                )
+            else:
+                _log_chat_event(
+                    source, "dispatch_failed", elapsed_ms,
+                    failure=result.get("failure"), text_len=len(text),
+                )
+            return result
+        # Never execute action JSON returned unexpectedly under earbuds chat-only route
+        action_dict, _, is_malformed = _extract_action(reply)
+        if action_dict is not None or is_malformed:
+            return _voice_fallback_to_muse(
+                config,
+                lock,
+                source,
+                text,
+                started,
+                "malformed_action",
+                extra_detail={"decision": decision_meta},
+            )
+        _append_chat_log(
+            config, lock, "assistant", reply, extra={"source": source}
+        )
+        record_agent_event(
+            config,
+            lock,
+            "self_answer",
+            source=source,
+            user_text=text,
+            reply=reply,
+            detail={"elapsed_ms": elapsed_ms, "decision": decision_meta},
+        )
+        _log_chat_event(
+            source, "self_answer", elapsed_ms, text_len=len(text)
+        )
+        return {"reply": reply, "dispatched": False}
+
+    # Action choice: deterministic parameter extraction & confirmation text
+    action_dict = _build_action_from_decision_choice(choice, text)
+    if action_dict is None:
+        return _voice_fallback_to_muse(
+            config,
+            lock,
+            source,
+            text,
+            started,
+            "decision_param_parse",
+            extra_detail={"decision": decision_meta},
+        )
+    reply_text = build_deterministic_reply(choice, action_dict)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    _append_chat_log(
+        config,
+        lock,
+        "assistant",
+        reply_text,
+        extra={"source": source, "action": action_dict},
+    )
+    record_agent_event(
+        config,
+        lock,
+        "action",
+        source=source,
+        user_text=text,
+        reply=reply_text,
+        detail={
+            "action": action_dict,
+            "elapsed_ms": elapsed_ms,
+            "decision": decision_meta,
+        },
+    )
+    _log_chat_event(source, "action", elapsed_ms, text_len=len(text))
+    return {"reply": reply_text, "dispatched": False, "action": action_dict}
 
 
 def handle_chat(
@@ -2617,6 +3306,15 @@ def handle_chat(
         recent = activity_summary(fresh_events)
         if recent:
             context_text += "\n【直近の操作】\n" + recent + "\n---\n"
+
+    # Voice action path under Decision 1 enforce mode:
+    # Classify action via Decision 1 service and apply deterministic parameters.
+    # Failures, low confidence, and timeouts dispatch directly to Muse without silent LLM fallback.
+    if source in ("watch", "earbuds") and _effective_decision_mode(config) == "enforce":
+        return _handle_voice_decision_enforce(
+            config, lock, source, text, context_text, started
+        )
+
     budget = _source_chat_budget(source)
     try:
         if budget is None:
@@ -2661,6 +3359,8 @@ def handle_chat(
     stripped = reply.lstrip()
     if source in ("watch", "earbuds"):
         action_dict, clean_reply, is_malformed = _extract_action(reply)
+        if _effective_decision_mode(config) == "shadow":
+            _spawn_shadow_task(config, lock, source, text, action_dict)
         if action_dict:
             _append_chat_log(
                 config, lock, "assistant", clean_reply, extra={"source": source, "action": action_dict}

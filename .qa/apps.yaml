@@ -1,0 +1,10 @@
+# 中央QAゲート Tier2撮影対象（設計: my-environment docs/agent-ops/qa-agent.md 10章）
+# base側の宣言だけが使われる。PR側で書き換えても撮影条件は変わらない。
+apps:
+  - name: unified-pwa
+    path: apps/unified-pwa/
+    build: "cd frontend && npm ci --ignore-scripts && npm run build"
+    serve_dir: public
+  - name: torne-reservation
+    path: apps/torne-reservation/
+    serve_dir: public

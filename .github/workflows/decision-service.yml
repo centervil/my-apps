@@ -1,0 +1,48 @@
+name: Decision Service
+
+on:
+  pull_request:
+    paths:
+      - "apps/infra/decision-service/**"
+      - ".github/workflows/decision-service.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/infra/decision-service/**"
+      - ".github/workflows/decision-service.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decision-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test decision-service
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unittest
+        working-directory: apps/infra/decision-service
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Validate shell scripts and compose config
+        working-directory: apps/infra/decision-service
+        env:
+          DECISION_BIND_IP: 127.0.0.1
+          DECISION_CALLERS_FILE: ./callers.example.json
+          DECISION_ENV_FILE: ./.env.example
+        run: |
+          bash -n deploy/install.sh deploy/update.sh
+          docker compose config -q

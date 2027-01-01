@@ -23,6 +23,28 @@ class CompanionSettings(context: Context) {
             prefs.edit().putString(KEY_API_TOKEN, value).apply()
         }
 
+    var decisionBaseUrl: String
+        get() = prefs.getString(KEY_DECISION_URL, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_DECISION_URL, value).apply()
+        }
+
+    var decisionToken: String
+        get() = prefs.getString(KEY_DECISION_TOKEN, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_DECISION_TOKEN, value).apply()
+        }
+
+    fun saveDecision(decisionBaseUrl: String, decisionToken: String) {
+        prefs.edit()
+            .putString(KEY_DECISION_URL, decisionBaseUrl)
+            .putString(KEY_DECISION_TOKEN, decisionToken)
+            .apply()
+    }
+
+    fun isDecisionConfigured(): Boolean =
+        ProvisioningPolicy.isDecisionConfigured(decisionBaseUrl, decisionToken)
+
     var lastUpdateSuccessMillis: Long
         get() = prefs.getLong(KEY_LAST_UPDATE_SUCCESS, 0L)
         set(value) {
@@ -139,6 +161,8 @@ class CompanionSettings(context: Context) {
         private const val PREFS_NAME = "companion_settings"
         private const val KEY_BACKEND_URL = "backend_url"
         private const val KEY_API_TOKEN = "api_token"
+        private const val KEY_DECISION_URL = "decision_url"
+        private const val KEY_DECISION_TOKEN = "decision_token"
         private const val KEY_LAST_UPDATE_SUCCESS = "last_update_success_ms"
         private const val KEY_LAST_UPDATE_FAILURE = "last_update_failure_ms"
         private const val KEY_UPDATE_PERMISSION_PROMPTED = "update_permission_prompted"

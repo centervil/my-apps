@@ -1,6 +1,8 @@
 package io.github.centervil.watchassistant.phone.hub
 
 import android.content.Context
+import io.github.centervil.watchassistant.core.DecisionQueueCodec
+import io.github.centervil.watchassistant.core.DecisionQueueItem
 import io.github.centervil.watchassistant.core.MuseQueueCodec
 import io.github.centervil.watchassistant.core.OutboxCodec
 import io.github.centervil.watchassistant.core.OutboxRequest
@@ -39,6 +41,21 @@ class CompanionHubStore(context: Context) {
             after
         }
 
+    fun loadDecisionQueue(): List<DecisionQueueItem> = synchronized(LOCK) {
+        DecisionQueueCodec.decode(prefs.getString(KEY_DECISION_QUEUE, "").orEmpty())
+    }
+
+    fun updateDecisionQueue(
+        transform: (List<DecisionQueueItem>) -> List<DecisionQueueItem>,
+    ): List<DecisionQueueItem> = synchronized(LOCK) {
+        val before = DecisionQueueCodec.decode(prefs.getString(KEY_DECISION_QUEUE, "").orEmpty())
+        val after = transform(before)
+        if (after != before) {
+            prefs.edit().putString(KEY_DECISION_QUEUE, DecisionQueueCodec.encode(after)).commit()
+        }
+        after
+    }
+
     fun recentRequestIds(): List<String> = synchronized(LOCK) {
         prefs.getString(KEY_RECENT_IDS, "").orEmpty().lines().filter { it.isNotBlank() }
     }
@@ -52,12 +69,14 @@ class CompanionHubStore(context: Context) {
         after
     }
 
-    fun hasPendingWork(): Boolean = loadQueue().isNotEmpty() || loadOutbox().isNotEmpty()
+    fun hasPendingWork(): Boolean =
+        loadQueue().isNotEmpty() || loadOutbox().isNotEmpty() || loadDecisionQueue().isNotEmpty()
 
     companion object {
         private const val PREFS_NAME = "companion_hub"
         private const val KEY_QUEUE = "queue"
         private const val KEY_OUTBOX = "outbox"
+        private const val KEY_DECISION_QUEUE = "decision_queue"
         private const val KEY_RECENT_IDS = "recent_request_ids"
         private val LOCK = Any()
     }

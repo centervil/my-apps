@@ -1,0 +1,32 @@
+services:
+  decision-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: decision-service:latest
+    container_name: decision-service
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "${DECISION_BIND_IP:?DECISION_BIND_IP required}:8318:8318"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8318"
+      CALLERS_PATH: "/run/secrets/callers.json"
+    env_file:
+      - ${DECISION_ENV_FILE:-./.env}
+    volumes:
+      - "${DECISION_CALLERS_FILE:?DECISION_CALLERS_FILE required}:/run/secrets/callers.json:ro"

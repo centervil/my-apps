@@ -16,6 +16,8 @@ import io.github.centervil.watchassistant.core.OutboxRequest
 import io.github.centervil.watchassistant.phone.backend.HttpBackendClient
 import io.github.centervil.watchassistant.phone.hub.CompanionHubService
 import io.github.centervil.watchassistant.phone.hub.CompanionHubStore
+import io.github.centervil.watchassistant.phone.hub.ThreeStageGate
+import io.github.centervil.watchassistant.phone.hub.ThreeStageOutcome
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
@@ -161,6 +163,34 @@ class PhoneAssistantListenerService : WearableListenerService() {
                 errorCode = ErrorCodes.NOT_CONFIGURED,
                 latencyMillis = 0L,
             )
+        }
+        when (val stage = ThreeStageGate.enter(
+            applicationContext, logger, store, settings, id,
+            CompanionProtocol.SOURCE_WATCH, text,
+        )) {
+            is ThreeStageOutcome.Executed -> {
+                store.recordRequestId(id)
+                val payload = ActionIntentParser.toPayload(stage.decision)
+                return ResponseData(
+                    ok = true,
+                    text = null,
+                    error = null,
+                    errorCode = null,
+                    latencyMillis = 0L,
+                    action = payload,
+                )
+            }
+            ThreeStageOutcome.Queued -> {
+                store.recordRequestId(id)
+                return ResponseData(
+                    ok = true,
+                    text = "判定しています",
+                    error = null,
+                    errorCode = null,
+                    latencyMillis = 0L,
+                )
+            }
+            ThreeStageOutcome.Legacy -> Unit
         }
         logger.log(
             CompanionEvents.CHAT_SEND,

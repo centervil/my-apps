@@ -90,4 +90,26 @@ describe("App", () => {
     });
     vi.unstubAllGlobals();
   });
+
+  it("handles fetchState failure gracefully without exposing internal error code and provides retry", async () => {
+    const failFetch = vi.fn(async (url: string) => {
+      if (url === "/api/state") {
+        return { ok: false, status: 404, json: async () => ({ error: "Not Found" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ messages: [] }) };
+    });
+    vi.stubGlobal("fetch", failFetch);
+    render(
+      <ThemeProvider theme={theme}>
+        <App />
+      </ThemeProvider>,
+    );
+
+    expect(await screen.findByText("状態を取得できませんでした。次の更新で再試行します。")).toBeTruthy();
+    expect(screen.queryByText(/HTTP 404/)).toBeNull();
+    expect(screen.getByRole("button", { name: "再試行" })).toBeTruthy();
+    expect(screen.getByLabelText("状態ストリップ")).toBeTruthy();
+    expect(screen.queryByText(/- 件/)).toBeNull();
+    vi.unstubAllGlobals();
+  });
 });

@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically check and update decision-service
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=60
+Unit=decision-service-update.service
+
+[Install]
+WantedBy=timers.target
