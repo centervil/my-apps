@@ -1,29 +1,49 @@
 #!/usr/bin/env python3
-"""Torne Reservation App backend (Python standard library only).
+"""Torne reservation app: public layer (Python standard library only).
 
-Implements public layer, relay layer (TH80 mock), authentication (Google whitelist & Fire TV token),
-reservation binary generation (pvr_reserve_list.reg), and reservation state machine.
+Security model (docs/issues/333/security.md):
+- The public layer is assumed to be compromisable. It holds no home-LAN
+  credentials; it only talks to the TH80 relay over an HMAC-signed channel.
+- Phone auth is Google OIDC verified server-side, matched by `sub`.
+  Client-supplied identity headers are never trusted.
+- Fire TV devices authenticate with per-device tokens; only SHA-256 hashes
+  are configured here, compared in constant time, revocable by config change.
+- Clients send only a program identifier and a recording mode. All other
+  reservation values are resolved by the relay from its own EPG snapshot.
+- No standalone power API is exposed. PS3 wake happens as part of an
+  authenticated session open; power-off is the relay's idle handling.
+- Default deny: with no auth configuration, every API request is rejected.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import struct
-import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from urllib.parse import parse_qs, urlparse
+import uuid
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Callable
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_PUBLIC_DIR = APP_DIR / "public"
 DEFAULT_DATA_DIR = APP_DIR / "data"
 DEFAULT_PORT = 8318
+JST = timezone(timedelta(hours=9))
 
-# Reservation binary format constants
 SLOT_SIZE = 56
 MAX_SLOTS = 50
 STORAGE_ID_EXTERNAL = 254403752  # 外付けHDD
@@ -31,407 +51,903 @@ STORAGE_ID_INTERNAL = 0          # 本体HDD
 RECORDING_OPTION_3X = 0x00110000       # 3倍 (実証済み)
 RECORDING_OPTION_DR = 0x00100000       # DR (見込み・実機未検証)
 
+MAX_BODY_BYTES = 64 * 1024
+SESSION_TTL_SECONDS = 7 * 24 * 3600
+EPG_STALE_SECONDS = 24 * 3600
+AUDIT_RETENTION_DAYS = 30
+VALID_MODES = ("3倍", "DR")
 
-class TorneReservationState:
-    def __init__(self, data_dir: Path) -> None:
-        self.data_dir = data_dir
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.lock = threading.Lock()
-        self.ps3_power = "off"  # off, starting, on, turning_off
-        self.last_timer_status = "unknown"  # unknown, success, failed
-        self.epg_last_updated = datetime_now_iso()
-        self._init_files()
-
-    def _init_files(self) -> None:
-        self.reservations_path = self.data_dir / "reservations.json"
-        if not self.reservations_path.exists():
-            self._write_json(self.reservations_path, [])
-        self.recordings_path = self.data_dir / "recordings.json"
-        if not self.recordings_path.exists():
-            self._write_json(self.recordings_path, [
-                {"id": 1, "title": "モック番組1", "channel": "BS1", "duration": "60分", "storage": "外付けHDD", "mode": "3倍"}
-            ])
-        self.epg_path = self.data_dir / "epg.json"
-        if not self.epg_path.exists():
-            self._write_json(self.epg_path, [
-                {"channel": "BS1", "time": "20:00", "title": "モックアニメ1", "eventId": 101, "serviceId": 10},
-                {"channel": "BS1", "time": "21:00", "title": "モックドラマ1", "eventId": 102, "serviceId": 10},
-                {"channel": "総合", "time": "19:30", "title": "モックニュース1", "eventId": 201, "serviceId": 20},
-            ])
-
-    def _read_json(self, path: Path) -> Any:
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-
-    def _write_json(self, path: Path, data: Any) -> None:
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    def get_state(self) -> dict[str, Any]:
-        with self.lock:
-            return {
-                "ps3_power": self.ps3_power,
-                "last_timer_status": self.last_timer_status,
-                "epg_last_updated": self.epg_last_updated,
-                "reservations": self._read_json(self.reservations_path),
-                "recordings": self._read_json(self.recordings_path),
-                "epg": self._read_json(self.epg_path),
-            }
-
-    def start_ps3(self) -> None:
-        with self.lock:
-            self.ps3_power = "starting"
-        # Simulate background PS3 boot
-        def _boot():
-            time.sleep(1.0)
-            with self.lock:
-                self.ps3_power = "on"
-        threading.Thread(target=_boot, daemon=True).start()
-
-    def shutdown_ps3(self) -> None:
-        with self.lock:
-            self.ps3_power = "turning_off"
-        def _shutdown():
-            time.sleep(1.0)
-            with self.lock:
-                self.ps3_power = "off"
-        threading.Thread(target=_shutdown, daemon=True).start()
-
-    def add_reservation(self, item: dict[str, Any]) -> dict[str, Any]:
-        with self.lock:
-            reservations = self._read_json(self.reservations_path)
-            item["id"] = len(reservations) + 1
-            item["status"] = "受付しました（録画の準備中）"
-            reservations.append(item)
-            self._write_json(self.reservations_path, reservations)
-
-        # Trigger background reservation workflow: write reg -> start torna -> set timer -> update status
-        threading.Thread(target=self._process_reservation_workflow, args=(item,), daemon=True).start()
-        return item
-
-    def _process_reservation_workflow(self, item: dict[str, Any]) -> None:
-        # 1. Ensure PS3 is on
-        with self.lock:
-            self.ps3_power = "on"
-        time.sleep(0.5)
-
-        # 2. Write to pvr_reserve_list.reg
-        try:
-            reservations = self._read_json(self.reservations_path)
-            generate_reservation_binary(reservations, self.data_dir / "pvr_reserve_list.reg")
-        except Exception:
-            with self.lock:
-                self.last_timer_status = "failed"
-                self._update_reservation_status(item["id"], "予約失敗（バイナリ書き込みエラー）")
-            return
-
-        # 3. Simulate Torne start & exit to set timer
-        time.sleep(1.0)
-        success = getattr(self, "_mock_timer_success", True)  # Mock success condition or swappable
-
-        with self.lock:
-            if success:
-                self.last_timer_status = "success"
-                self._update_reservation_status(item["id"], "タイマーセット完了（録画予約確定）")
-            else:
-                self.last_timer_status = "failed"
-                self._update_reservation_status(item["id"], "タイマーセット失敗（PS3無応答）")
-
-        # 4. Turn off PS3 if no other active tasks
-        self.shutdown_ps3()
-
-    def _update_reservation_status(self, res_id: int, status_text: str) -> None:
-        reservations = self._read_json(self.reservations_path)
-        for r in reservations:
-            if r.get("id") == res_id:
-                r["status"] = status_text
-        self._write_json(self.reservations_path, reservations)
+STATUS_TEXT = {
+    "accepted": "受付しました",
+    "arming": "タイマーをセット中です",
+    "armed": "タイマーセット完了（録画予約確定）",
+    "failed": "タイマーセット失敗",
+    "accepted_unarmed": "受付のみ（タイマー未セット：中継に届いていません）",
+}
 
 
-def datetime_now_iso() -> str:
-    from datetime import datetime, timezone, timedelta
-    jst = timezone(timedelta(hours=9))
-    return datetime.now(jst).isoformat()
+def now_jst() -> datetime:
+    return datetime.now(JST)
 
+
+def now_iso() -> str:
+    return now_jst().isoformat(timespec="seconds")
+
+
+def parse_iso(value: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=JST)
+    return dt
+
+
+def atomic_write_json(path: Path, data: Any) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+# --------------------------------------------------------------------------
+# Reservation binary (proven format; shared with the relay)
+# --------------------------------------------------------------------------
 
 def generate_reservation_binary(reservations: list[dict[str, Any]], out_path: Path) -> bytes:
-    """Generate pvr_reserve_list.reg binary format.
+    """Generate pvr_reserve_list.reg (proven format).
 
-    Header: 8 bytes total.
-    - Word 1: Version (byte sequence 00 00 00 01)
-    - Word 2: Count (little-endian u32)
-    Format: Header (8 bytes) + 50 slots * 56 bytes = 2808 bytes total (empty slots are zero-filled).
-    Slots:
-      - offset 0: SerialNumber u32
-      - offset 4: SerialNumber u32 (same value again)
-      - offset 8: EventId u16
-      - offset 10: ServiceId u16
-      - offset 12: AbsoluteChannel u32
-      - offset 16: StorageId u32 (0=本体HDD, 254403752=外付けHDD)
-      - offset 20: RecordingOption u32 (3倍: 0x00110000 -> byte sequence 00 11 00 00, DR: 0x00100000 -> 00 10 00 00 [見込み・実機未検証])
-      - offset 24: StartTime u64 (JST wall clock treated as UTC epoch)
-      - offset 32: EndTime u64
-      - offset 40: ActualStartTime u64 (same as start time)
-      - offset 48: ActualEndTime u64 (same as end time)
+    Header 8 bytes: version bytes 00 00 00 01 + count as little-endian u32
+    (count is the only little-endian field; getting it wrong makes torne
+    ignore the reservations). Then 50 slots x 56 bytes, zero-filled.
+    Slot fields are big-endian: SerialNumber x2, EventId u16, ServiceId u16,
+    AbsoluteChannel u32, StorageId u32, RecordingOption u32
+    (0x00110000 = 3倍 proven, 0x00100000 = DR 見込み・実機未検証),
+    start/end/actual-start/actual-end as u64 epoch of the JST wall clock
+    treated as UTC.
     """
     count = min(len(reservations), MAX_SLOTS)
-    # Header: version 0x00000001 (big-endian or little-endian? "バイト列 00 00 00 01" -> b"\x00\x00\x00\x01" or struct.pack(">I", 1)) and count (little-endian u32)
-    version_bytes = b"\x00\x00\x00\x01"
-    count_bytes = struct.pack("<I", count)
-    header = version_bytes + count_bytes  # exactly 8 bytes
-    
-    slots_data = bytearray(header)
-
-    # Write actual reservations up to MAX_SLOTS
+    slots_data = bytearray(b"\x00\x00\x00\x01" + struct.pack("<I", count))
     for r in reservations[:MAX_SLOTS]:
-        serial = int(r.get("serialNumber", 12345))
-        event_id = int(r.get("eventId", 100))
-        service_id = int(r.get("serviceId", 10))
-        absolute_channel = int(r.get("absoluteChannel", 0))
-        storage_id = int(r.get("storageId", STORAGE_ID_EXTERNAL))
-        
-        mode_str = r.get("mode", "3倍")
-        rec_opt_val = 0x00100000 if mode_str == "DR" else 0x00110000
-        
-        start_time = int(r.get("startTime", 1700000000))
-        end_time = int(r.get("endTime", 1700003600))
-        actual_start_time = int(r.get("actualStartTime", start_time))
-        actual_end_time = int(r.get("actualEndTime", end_time))
-
-        # Slot layout (all fields big-endian unless specified otherwise, or struct pack format):
-        # Wait, the prompt says:
-        # "スロット（各フィールドはビッグエンディアン）:"
-        # Let's check struct pack for big endian ">" or explicit big endian formats.
-        # SerialNumber u32, SerialNumber u32, EventId u16, ServiceId u16, AbsoluteChannel u32, StorageId u32, RecordingOption u32, StartTime u64, EndTime u64, ActualStartTime u64, ActualEndTime u64.
-        # Let's verify sizes:
-        # serial (4) + serial (4) + event_id (2) + service_id (2) + absolute_channel (4) + storage_id (4) + recording_option (4) + start_time (8) + end_time (8) + actual_start_time (8) + actual_end_time (8) = 4+4+2+2+4+4+4+8+8+8+8 = 56 bytes.
-        # Format: >IIHHIIQ QQQQ (4+4+2+2+4+4+8 + 8+8+8+8 = 56)
-        # Wait, let's check field types and sizes:
-        # offset 0: SerialNumber u32 (>I)
-        # offset 4: SerialNumber u32 (>I)
-        # offset 8: EventId u16 (>H)
-        # offset 10: ServiceId u16 (>H)
-        # offset 12: AbsoluteChannel u32 (>I)
-        # offset 16: StorageId u32 (>I)
-        # offset 20: RecordingOption u32 (>I)
-        # offset 24: StartTime u64 (>Q)
-        # offset 32: EndTime u64 (>Q)
-        # offset 40: ActualStartTime u64 (>Q)
-        # offset 48: ActualEndTime u64 (>Q)
-        # Total: 4+4+2+2+4+4+4 + 8+8+8+8 = 28 + 32 = 60 bytes? Wait! 28 + 32 = 60, but SLOT_SIZE is 56!
-        # Let's re-add offset check:
-        # offset 0: SerialNumber u32 (4)
-        # offset 4: SerialNumber u32 (4)
-        # offset 8: EventId u16 (2)
-        # offset 10: ServiceId u16 (2)
-        # offset 12: AbsoluteChannel u32 (4)
-        # offset 16: StorageId u32 (4)
-        # offset 20: RecordingOption u32 (4) -> wait, total up to here: 4+4+2+2+4+4+4 = 24 bytes!
-        # offset 24: StartTime u64 (8) -> 24 + 8 = 32
-        # offset 32: EndTime u64 (8) -> 32 + 8 = 40
-        # offset 40: ActualStartTime u64 (8) -> 40 + 8 = 48
-        # offset 48: ActualEndTime u64 (8) -> 48 + 8 = 56!
-        # Ah, 24 + 32 = 56 bytes!
-        # So format characters: I I H H I I I Q Q Q Q (7 ints/shorts + 4 quads: >IIHHIIIQQQQ)
+        serial = int(r["serialNumber"])
+        rec_opt = RECORDING_OPTION_DR if r.get("mode") == "DR" else RECORDING_OPTION_3X
+        start = int(r["startTime"])
+        end = int(r["endTime"])
         slot = struct.pack(
             ">IIHHIIIQQQQ",
-            serial,
-            serial,
-            event_id,
-            service_id,
-            absolute_channel,
-            storage_id,
-            rec_opt_val,
-            start_time,
-            end_time,
-            actual_start_time,
-            actual_end_time
+            serial, serial,
+            int(r["eventId"]), int(r["serviceId"]), int(r["absoluteChannel"]),
+            int(r.get("storageId", STORAGE_ID_EXTERNAL)), rec_opt,
+            start, end, int(r.get("actualStartTime", start)),
+            int(r.get("actualEndTime", end)),
         )
         assert len(slot) == SLOT_SIZE
         slots_data.extend(slot)
-
-    # Pad remaining slots up to exactly MAX_SLOTS (50 slots total)
-    current_slots_count = len(reservations[:MAX_SLOTS])
-    for _ in range(current_slots_count, MAX_SLOTS):
+    for _ in range(count, MAX_SLOTS):
         slots_data.extend(b"\x00" * SLOT_SIZE)
-
-    out_path.write_bytes(slots_data)
+    out_path.write_bytes(bytes(slots_data))
     return bytes(slots_data)
 
 
 def parse_reservation_binary(data: bytes) -> list[dict[str, Any]]:
     if len(data) < 8:
         return []
-    version_bytes = data[0:4]
     count = struct.unpack("<I", data[4:8])[0]
     reservations = []
-    offset = 8
-    for i in range(MAX_SLOTS):
-        if offset + SLOT_SIZE > len(data):
+    for i in range(min(count, MAX_SLOTS)):
+        chunk = data[8 + i * SLOT_SIZE: 8 + (i + 1) * SLOT_SIZE]
+        if len(chunk) < SLOT_SIZE:
             break
-        chunk = data[offset:offset + SLOT_SIZE]
-        
-        # If slot is completely zero-filled and beyond count, we can skip
-        if i >= count and chunk == b"\x00" * SLOT_SIZE:
-            offset += SLOT_SIZE
-            continue
-
-        (
-            serial,
-            serial2,
-            event_id,
-            service_id,
-            absolute_channel,
-            storage_id,
-            rec_opt_val,
-            start_t,
-            end_t,
-            actual_start_t,
-            actual_end_t,
-        ) = struct.unpack(">IIHHIIIQQQQ", chunk)
-
-        mode = "DR" if rec_opt_val == 0x00100000 else "3倍"
+        (serial, _serial2, event_id, service_id, abs_ch, storage_id,
+         rec_opt, start_t, end_t, actual_start, actual_end) = struct.unpack(
+            ">IIHHIIIQQQQ", chunk)
         reservations.append({
-            "serialNumber": serial,
-            "eventId": event_id,
-            "serviceId": service_id,
-            "absoluteChannel": absolute_channel,
-            "storageId": storage_id,
-            "recordingOption": rec_opt_val,
-            "mode": mode,
-            "startTime": start_t,
-            "endTime": end_t,
-            "actualStartTime": actual_start_t,
-            "actualEndTime": actual_end_t,
+            "serialNumber": serial, "eventId": event_id, "serviceId": service_id,
+            "absoluteChannel": abs_ch, "storageId": storage_id,
+            "recordingOption": rec_opt,
+            "mode": "DR" if rec_opt == RECORDING_OPTION_DR else "3倍",
+            "startTime": start_t, "endTime": end_t,
+            "actualStartTime": actual_start, "actualEndTime": actual_end,
         })
-        offset += SLOT_SIZE
     return reservations
 
 
-class TorneHandler(BaseHTTPRequestHandler):
-    state_manager: TorneReservationState = None  # type: ignore
-    public_dir: Path = DEFAULT_PUBLIC_DIR
+# --------------------------------------------------------------------------
+# Rate limiting / audit
+# --------------------------------------------------------------------------
 
-    def do_GET(self) -> int | None:
-        parsed = urlparse(self.path)
-        path = parsed.path
+class RateLimiter:
+    def __init__(self) -> None:
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
 
-        if path == "/healthz":
-            self._send_json({"status": "ok"})
+    def allow(self, key: str, limit: int, window_seconds: float = 60.0) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits[key]
+            while q and q[0] <= now - window_seconds:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(now)
+            return True
+
+
+class AuditLog:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+
+    def write(self, event: str, actor: str, detail: dict[str, Any] | None = None) -> None:
+        record = {"at": now_iso(), "event": event, "actor": actor,
+                  "detail": detail or {}}
+        line = json.dumps(record, ensure_ascii=False)
+        with self._lock:
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+    def prune(self, retention_days: int = AUDIT_RETENTION_DAYS) -> None:
+        cutoff = now_jst() - timedelta(days=retention_days)
+        with self._lock:
+            if not self.path.exists():
+                return
+            kept = []
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                try:
+                    at = parse_iso(json.loads(line).get("at", ""))
+                except Exception:
+                    continue
+                if at is not None and at >= cutoff:
+                    kept.append(line)
+            tmp = self.path.with_suffix(".log.tmp")
+            tmp.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+            os.replace(tmp, self.path)
+
+
+# --------------------------------------------------------------------------
+# Google OIDC (authorization code flow, server-side verification)
+# --------------------------------------------------------------------------
+
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
+GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+def verify_rs256_id_token(id_token: str, jwks: dict[str, Any], *,
+                          audience: str, nonce: str,
+                          now: float | None = None) -> dict[str, Any]:
+    """Verify a Google id_token (RS256) with the standard library only."""
+    parts = id_token.split(".")
+    if len(parts) != 3:
+        raise ValueError("malformed id_token")
+    header = json.loads(_b64url_decode(parts[0]))
+    claims = json.loads(_b64url_decode(parts[1]))
+    if header.get("alg") != "RS256":
+        raise ValueError("unexpected alg")
+    key = next((k for k in jwks.get("keys", []) if k.get("kid") == header.get("kid")), None)
+    if key is None:
+        raise ValueError("unknown kid")
+    n = int.from_bytes(_b64url_decode(key["n"]), "big")
+    e = int.from_bytes(_b64url_decode(key["e"]), "big")
+    signature = int.from_bytes(_b64url_decode(parts[2]), "big")
+    if signature >= n:
+        raise ValueError("bad signature")
+    # RSASSA-PKCS1-v1_5 verification: m = s^e mod n, compare DigestInfo.
+    k = (n.bit_length() + 7) // 8
+    encoded = pow(signature, e, n).to_bytes(k, "big")
+    digest = hashlib.sha256(f"{parts[0]}.{parts[1]}".encode("ascii")).digest()
+    digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + digest
+    expected = b"\x00\x01" + b"\xff" * (k - len(digest_info) - 3) + b"\x00" + digest_info
+    if not hmac.compare_digest(encoded, expected):
+        raise ValueError("signature mismatch")
+    now = time.time() if now is None else now
+    if claims.get("iss") not in GOOGLE_ISSUERS:
+        raise ValueError("bad issuer")
+    if claims.get("aud") != audience:
+        raise ValueError("bad audience")
+    if float(claims.get("exp", 0)) <= now:
+        raise ValueError("token expired")
+    if nonce and claims.get("nonce") != nonce:
+        raise ValueError("nonce mismatch")
+    if not claims.get("sub"):
+        raise ValueError("missing sub")
+    return claims
+
+
+class OidcClient:
+    """Thin Google OIDC client; network functions are injectable for tests."""
+
+    def __init__(self, *, client_id: str, client_secret: str, redirect_uri: str,
+                 fetch_json: Callable[..., dict[str, Any]] | None = None) -> None:
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.redirect_uri = redirect_uri
+        self._fetch_json = fetch_json or self._default_fetch_json
+        self._jwks: dict[str, Any] | None = None
+        self._jwks_fetched_at = 0.0
+
+    @staticmethod
+    def _default_fetch_json(url: str, data: dict[str, str] | None = None) -> dict[str, Any]:
+        body = urllib.parse.urlencode(data).encode() if data else None
+        req = urllib.request.Request(url, data=body, method="POST" if data else "GET")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def authorization_url(self, state: str, nonce: str) -> str:
+        params = {
+            "client_id": self.client_id, "redirect_uri": self.redirect_uri,
+            "response_type": "code", "scope": "openid email",
+            "state": state, "nonce": nonce, "prompt": "select_account",
+        }
+        return GOOGLE_AUTH_URL + "?" + urllib.parse.urlencode(params)
+
+    def exchange_code(self, code: str, nonce: str) -> dict[str, Any]:
+        token = self._fetch_json(GOOGLE_TOKEN_URL, {
+            "code": code, "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "redirect_uri": self.redirect_uri,
+            "grant_type": "authorization_code",
+        })
+        id_token = token.get("id_token")
+        if not id_token:
+            raise ValueError("no id_token in token response")
+        if self._jwks is None or time.time() - self._jwks_fetched_at > 3600:
+            self._jwks = self._fetch_json(GOOGLE_JWKS_URL)
+            self._jwks_fetched_at = time.time()
+        return verify_rs256_id_token(id_token, self._jwks,
+                                     audience=self.client_id, nonce=nonce)
+
+
+# --------------------------------------------------------------------------
+# Relay client (HMAC-signed; the relay does not trust this layer)
+# --------------------------------------------------------------------------
+
+def relay_signature(secret: str, timestamp: str, nonce: str, method: str,
+                    path: str, body: bytes) -> str:
+    body_hash = hashlib.sha256(body).hexdigest()
+    message = f"{timestamp}.{nonce}.{method}.{path}.{body_hash}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+class RelayClient:
+    def __init__(self, base_url: str, secret: str, timeout: float = 5.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.secret = secret
+        self.timeout = timeout
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.secret)
+
+    def call(self, method: str, path: str,
+             payload: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+        timestamp = str(int(time.time()))
+        nonce = secrets.token_hex(16)
+        req = urllib.request.Request(self.base_url + path, data=body, method=method)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("X-Relay-Timestamp", timestamp)
+        req.add_header("X-Relay-Nonce", nonce)
+        req.add_header("X-Relay-Signature",
+                       relay_signature(self.secret, timestamp, nonce, method, path, body))
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+            except Exception:
+                return exc.code, {}
+
+
+# --------------------------------------------------------------------------
+# Public-layer state: cache, reservation queue, sessions
+# --------------------------------------------------------------------------
+
+class Config:
+    def __init__(self, env: dict[str, str] | None = None) -> None:
+        env = os.environ if env is None else env
+        self.google_client_id = env.get("GOOGLE_CLIENT_ID", "")
+        self.google_client_secret = env.get("GOOGLE_CLIENT_SECRET", "")
+        self.public_base_url = env.get("PUBLIC_BASE_URL", "").rstrip("/")
+        self.allowed_subs = {s.strip() for s in env.get("GOOGLE_ALLOWED_SUBS", "").split(",") if s.strip()}
+        # FIRETV_TOKEN_HASHES="livingroom:<sha256hex>,kids:<sha256hex>"
+        self.firetv_token_hashes: dict[str, str] = {}
+        for entry in env.get("FIRETV_TOKEN_HASHES", "").split(","):
+            if ":" in entry:
+                name, digest = entry.split(":", 1)
+                if name.strip() and digest.strip():
+                    self.firetv_token_hashes[name.strip()] = digest.strip().lower()
+        self.session_secret = env.get("SESSION_SECRET", "")
+        self.relay_url = env.get("RELAY_URL", "")
+        self.relay_secret = env.get("RELAY_SHARED_SECRET", "")
+        # Explicit opt-in for local development only; never set in production.
+        self.mock_auth_bypass = env.get("MOCK_AUTH_BYPASS") == "1"
+        self.bind_host = env.get("BIND_HOST", "127.0.0.1")
+        self.port = int(env.get("PORT", str(DEFAULT_PORT)))
+
+    @property
+    def oidc_configured(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret
+                    and self.public_base_url and self.allowed_subs)
+
+
+class PublicState:
+    def __init__(self, data_dir: Path, config: Config,
+                 relay: RelayClient | None = None) -> None:
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config = config
+        self.relay = relay or RelayClient(config.relay_url, config.relay_secret)
+        self.lock = threading.Lock()
+        self.audit = AuditLog(data_dir / "audit.log")
+        self.cache_path = data_dir / "cache.json"
+        self.queue_path = data_dir / "reservation_queue.json"
+        self.sessions_path = data_dir / "sessions.json"
+        self._last_sync_attempt = 0.0
+        self._last_dispatch_attempt: dict[str, float] = {}
+        if not self.cache_path.exists():
+            atomic_write_json(self.cache_path, {
+                "updated_at": None, "epg": [], "recordings": [],
+                "relay_connected": False, "ps3_power": "unknown",
+            })
+        if not self.queue_path.exists():
+            atomic_write_json(self.queue_path, [])
+
+    # -- sessions ----------------------------------------------------------
+    def create_session(self, actor: str) -> tuple[str, str]:
+        session_id = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(24)
+        with self.lock:
+            sessions = read_json(self.sessions_path, {})
+            sessions[hashlib.sha256(session_id.encode()).hexdigest()] = {
+                "actor": actor, "csrf": csrf,
+                "expires_at": time.time() + SESSION_TTL_SECONDS,
+            }
+            atomic_write_json(self.sessions_path, sessions)
+        return session_id, csrf
+
+    def lookup_session(self, session_id: str) -> dict[str, Any] | None:
+        if not session_id:
             return None
-
-        if path.startswith("/api/"):
-            # Authentication check
-            if not self._check_auth():
-                self._send_json({"error": "Unauthorized"}, status=401)
+        with self.lock:
+            sessions = read_json(self.sessions_path, {})
+            record = sessions.get(hashlib.sha256(session_id.encode()).hexdigest())
+            if record is None or record.get("expires_at", 0) <= time.time():
                 return None
+            return record
 
-            if path == "/api/state":
-                self._send_json(self.state_manager.get_state())
-                return None
+    def revoke_all_sessions(self) -> None:
+        with self.lock:
+            atomic_write_json(self.sessions_path, {})
 
-        # Serve static frontend files
-        self._serve_static(path)
+    # -- cache / relay sync --------------------------------------------------
+    def cache(self) -> dict[str, Any]:
+        return read_json(self.cache_path, {"updated_at": None, "epg": [],
+                                           "recordings": [], "relay_connected": False,
+                                           "ps3_power": "unknown"})
+
+    def sync_from_relay(self, force: bool = False) -> None:
+        """Pull EPG/recordings/reservation states from the relay if reachable.
+
+        Failure keeps the previous cache and marks the relay disconnected;
+        reservations stay visibly unarmed instead of pretending success.
+        """
+        if not self.relay.configured:
+            return
+        now = time.monotonic()
+        pending = any(q["status"] in ("accepted", "arming")
+                      for q in self.queue())
+        if not force and now - self._last_sync_attempt < (1 if pending else 15):
+            return
+        self._last_sync_attempt = now
+        try:
+            status, payload = self.relay.call("GET", "/relay/state")
+        except Exception:
+            status, payload = 0, {}
+        with self.lock:
+            cache = self.cache()
+            if status == 200:
+                cache = {
+                    "updated_at": payload.get("epg_updated_at") or now_iso(),
+                    "epg": payload.get("epg", []),
+                    "recordings": payload.get("recordings", []),
+                    "relay_connected": True,
+                    "ps3_power": payload.get("ps3_power", "unknown"),
+                }
+                self._apply_relay_reservation_states(payload.get("reservations", []))
+            else:
+                cache["relay_connected"] = False
+            atomic_write_json(self.cache_path, cache)
+
+    def _apply_relay_reservation_states(self, relay_items: list[dict[str, Any]]) -> None:
+        by_id = {item.get("request_id"): item for item in relay_items}
+        queue = read_json(self.queue_path, [])
+        changed = False
+        for item in queue:
+            remote = by_id.get(item["id"])
+            if remote and remote.get("status") in STATUS_TEXT \
+                    and item["status"] not in ("armed", "failed"):
+                item["status"] = remote["status"]
+                item["error"] = remote.get("error")
+                changed = True
+        if changed:
+            atomic_write_json(self.queue_path, queue)
+
+    # -- reservations --------------------------------------------------------
+    def queue(self) -> list[dict[str, Any]]:
+        return read_json(self.queue_path, [])
+
+    def find_program(self, program_id: str) -> dict[str, Any] | None:
+        for program in self.cache().get("epg", []):
+            if program.get("program_id") == program_id:
+                return program
         return None
 
-    def do_POST(self) -> None:
-        parsed = urlparse(self.path)
-        path = parsed.path
+    def create_reservation(self, actor: str, program_id: str, mode: str) -> dict[str, Any]:
+        if mode not in VALID_MODES:
+            raise ValueError("録画モードが不正です")
+        program = self.find_program(program_id)
+        if program is None:
+            raise ValueError("番組が見つかりません（番組表を更新してください）")
+        end_at = parse_iso(program.get("end_at", ""))
+        if end_at is not None and end_at <= now_jst():
+            raise ValueError("終了済みの番組は予約できません")
+        item = {
+            "id": uuid.uuid4().hex,
+            "program_id": program_id,
+            "title": program.get("title", ""),
+            "channel": program.get("channel", ""),
+            "start_at": program.get("start_at"),
+            "end_at": program.get("end_at"),
+            "mode": mode,
+            "status": "accepted",
+            "error": None,
+            "actor": actor,
+            "created_at": now_iso(),
+        }
+        with self.lock:
+            queue = self.queue()
+            if any(q["program_id"] == program_id and q["status"] in
+                   ("accepted", "arming", "armed", "accepted_unarmed") for q in queue):
+                raise ValueError("この番組はすでに予約されています")
+            queue.append(item)
+            atomic_write_json(self.queue_path, queue)
+        self.audit.write("reservation_accepted", actor,
+                         {"program_id": program_id, "mode": mode, "id": item["id"]})
+        self.dispatch(item)
+        return self._get(item["id"]) or item
 
-        if path.startswith("/api/"):
-            if not self._check_auth():
-                self._send_json({"error": "Unauthorized"}, status=401)
-                return
+    def _get(self, reservation_id: str) -> dict[str, Any] | None:
+        return next((q for q in self.queue() if q["id"] == reservation_id), None)
 
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length) if content_length > 0 else b"{}"
-            try:
-                payload = json.loads(body.decode("utf-8"))
-            except Exception:
-                payload = {}
+    def _set_status(self, reservation_id: str, status: str,
+                    error: str | None = None) -> None:
+        with self.lock:
+            queue = self.queue()
+            for item in queue:
+                if item["id"] == reservation_id:
+                    item["status"] = status
+                    item["error"] = error
+            atomic_write_json(self.queue_path, queue)
 
-            if path == "/api/ps3/start":
-                self.state_manager.start_ps3()
-                self._send_json({"status": "started", "ps3_power": self.state_manager.ps3_power})
-                return
+    def dispatch(self, item: dict[str, Any]) -> None:
+        """Hand an accepted reservation to the relay; never fake success."""
+        if not self.relay.configured:
+            self._set_status(item["id"], "accepted_unarmed",
+                             "中継が未設定のためタイマーは未セットです")
+            return
+        self._last_dispatch_attempt[item["id"]] = time.monotonic()
+        try:
+            status, payload = self.relay.call("POST", "/relay/reservations", {
+                "request_id": item["id"],
+                "program_id": item["program_id"],
+                "mode": item["mode"],
+                "actor": item["actor"],
+            })
+        except Exception:
+            status, payload = 0, {}
+        if status in (200, 202):
+            self._set_status(item["id"], payload.get("status", "arming"))
+            self.audit.write("reservation_dispatched", item["actor"], {"id": item["id"]})
+        elif status in (400, 409, 422):
+            self._set_status(item["id"], "failed",
+                             payload.get("error", "中継が予約を拒否しました"))
+            self.audit.write("reservation_rejected", item["actor"],
+                             {"id": item["id"], "error": payload.get("error")})
+        else:
+            self._set_status(item["id"], "accepted_unarmed",
+                             "中継に届いていないためタイマーは未セットです")
+            self.audit.write("reservation_unarmed", item["actor"], {"id": item["id"]})
 
-            if path == "/api/ps3/shutdown":
-                self.state_manager.shutdown_ps3()
-                self._send_json({"status": "shutting_down", "ps3_power": self.state_manager.ps3_power})
-                return
+    def retry_unarmed(self) -> None:
+        now = time.monotonic()
+        for item in self.queue():
+            if item["status"] != "accepted_unarmed":
+                continue
+            if now - self._last_dispatch_attempt.get(item["id"], 0) < 60:
+                continue
+            self.dispatch(item)
 
-            if path == "/api/reservations":
-                new_item = self.state_manager.add_reservation(payload)
-                self._send_json({"status": "accepted", "reservation": new_item}, status=201)
-                return
-
-        self._send_json({"error": "Not Found"}, status=404)
-
-    def _check_auth(self) -> bool:
-        # Check Google Whitelist (simulated via header X-Google-Email)
-        google_email = self.headers.get("X-Google-Email", "")
-        whitelist_env = os.environ.get("GOOGLE_WHITELIST", "")
-        whitelist = [e.strip() for e in whitelist_env.split(",") if e.strip()]
-        if google_email and whitelist and google_email in whitelist:
+    def wake_ps3(self, actor: str) -> bool:
+        if not self.relay.configured:
+            return False
+        try:
+            status, _ = self.relay.call("POST", "/relay/wake", {"actor": actor})
+        except Exception:
+            return False
+        if status in (200, 202):
+            self.audit.write("session_open_wake", actor)
             return True
-
-        # Check Fire TV Token (simulated via header X-FireTV-Token)
-        firetv_token = self.headers.get("X-FireTV-Token", "")
-        tokens_env = os.environ.get("FIRETV_TOKENS", "")
-        valid_tokens = [t.strip() for t in tokens_env.split(",") if t.strip()]
-        if firetv_token and valid_tokens and firetv_token in valid_tokens:
-            return True
-
-        # Allow bypass in test environment only if MOCK_AUTH_BYPASS is explicitly "1"
-        if os.environ.get("MOCK_AUTH_BYPASS") == "1":
-            return True
-
         return False
 
-    def _send_json(self, data: Any, status: int = 200) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    # -- presentation ----------------------------------------------------------
+    def public_state(self) -> dict[str, Any]:
+        self.sync_from_relay()
+        self.retry_unarmed()
+        cache = self.cache()
+        updated_at = parse_iso(cache.get("updated_at") or "")
+        stale = updated_at is None or \
+            (now_jst() - updated_at).total_seconds() > EPG_STALE_SECONDS
+        epg = []
+        for program in cache.get("epg", []):
+            end_at = parse_iso(program.get("end_at", ""))
+            epg.append({
+                "program_id": program.get("program_id"),
+                "channel": program.get("channel", ""),
+                "title": program.get("title", ""),
+                "start_at": program.get("start_at"),
+                "end_at": program.get("end_at"),
+                "ended": bool(end_at and end_at <= now_jst()),
+            })
+        reservations = [{
+            "id": q["id"], "title": q["title"], "channel": q["channel"],
+            "start_at": q["start_at"], "end_at": q["end_at"], "mode": q["mode"],
+            "status": q["status"], "status_text": STATUS_TEXT[q["status"]],
+            "error": q.get("error"),
+        } for q in self.queue()]
+        recordings = [{
+            "title": r.get("title", ""), "channel": r.get("channel", ""),
+            "recorded_at": r.get("recorded_at"), "mode": r.get("mode", ""),
+            "storage": "外付けHDD",
+        } for r in cache.get("recordings", [])]
+        return {
+            "ps3_power": cache.get("ps3_power", "unknown"),
+            "relay_connected": bool(cache.get("relay_connected")),
+            "epg_updated_at": cache.get("updated_at"),
+            "epg_stale": stale,
+            "epg": epg, "reservations": reservations, "recordings": recordings,
+        }
+
+
+# --------------------------------------------------------------------------
+# HTTP handler
+# --------------------------------------------------------------------------
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; "
+                               "style-src 'self'; img-src 'self' data:; "
+                               "connect-src 'self'; frame-ancestors 'none'; "
+                               "base-uri 'self'; form-action 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".webmanifest": "application/manifest+json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+
+
+class TorneHandler(BaseHTTPRequestHandler):
+    state: PublicState = None  # type: ignore[assignment]
+    config: Config = None  # type: ignore[assignment]
+    public_dir: Path = DEFAULT_PUBLIC_DIR
+    oidc: OidcClient | None = None
+    rate_limiter = RateLimiter()
+    server_version = "torne-reservation"
+    sys_version = ""
+    timeout = 15  # socket timeout for slow clients
+
+    # -- helpers -------------------------------------------------------------
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass  # audit log carries what matters; avoid leaking query strings
+
+    def _client_ip(self) -> str:
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _send(self, status: int, body: bytes, content_type: str,
+              extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for key, value in SECURITY_HEADERS.items():
+            self.send_header(key, value)
+        for key, value in (extra_headers or {}).items():
+            if isinstance(value, list):
+                for item in value:
+                    self.send_header(key, item)
+            else:
+                self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
+    def _send_json(self, data: Any, status: int = 200,
+                   extra_headers: dict[str, str] | None = None) -> None:
+        self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8", extra_headers)
+
+    def _redirect(self, location: str, extra_headers: dict[str, str] | None = None) -> None:
+        self._send(302, b"", "text/plain", {"Location": location, **(extra_headers or {})})
+
+    def _read_body(self) -> bytes | None:
+        length = self.headers.get("Content-Length")
+        try:
+            size = int(length) if length else 0
+        except ValueError:
+            return None
+        if size < 0 or size > MAX_BODY_BYTES:
+            return None
+        return self.rfile.read(size) if size else b""
+
+    def _cookies(self) -> dict[str, str]:
+        jar = cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except cookies.CookieError:
+            return {}
+        return {key: morsel.value for key, morsel in jar.items()}
+
+    # -- auth ------------------------------------------------------------------
+    def _authenticate(self) -> tuple[str, str] | None:
+        """Return (actor, kind) or None. Kind: session / firetv / mock."""
+        if self.config.mock_auth_bypass:
+            return ("mock", "mock")
+        token = self.headers.get("X-FireTV-Token", "")
+        if token:
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            for name, expected in self.config.firetv_token_hashes.items():
+                if hmac.compare_digest(digest, expected):
+                    return (f"firetv:{name}", "firetv")
+            self.state.audit.write("auth_failure", "firetv",
+                                   {"ip": self._client_ip()})
+            return None
+        session = self.state.lookup_session(self._cookies().get("session", ""))
+        if session:
+            return (session["actor"], "session")
+        return None
+
+    def _require_auth(self) -> tuple[str, str] | None:
+        if not self.rate_limiter.allow(f"general:{self._client_ip()}", 240):
+            self._send_json({"error": "リクエストが多すぎます"}, status=429)
+            return None
+        auth = self._authenticate()
+        if auth is None:
+            if not self.rate_limiter.allow(f"authfail:{self._client_ip()}", 30):
+                self._send_json({"error": "リクエストが多すぎます"}, status=429)
+                return None
+            self._send_json({"error": "ログインが必要です", "login_url": "/auth/login"},
+                            status=401)
+            return None
+        return auth
+
+    def _check_csrf(self, auth: tuple[str, str]) -> bool:
+        actor, kind = auth
+        if kind != "session":
+            return True  # token auth is not cookie-based; custom header required
+        session = self.state.lookup_session(self._cookies().get("session", ""))
+        supplied = self.headers.get("X-CSRF-Token", "")
+        return bool(session and supplied
+                    and hmac.compare_digest(supplied, session["csrf"]))
+
+    # -- routes ------------------------------------------------------------------
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/healthz":
+            self._send_json({"status": "ok"})
+            return
+        if path == "/auth/login":
+            self._auth_login()
+            return
+        if path == "/auth/callback":
+            self._auth_callback(parsed)
+            return
+        if path == "/api/state":
+            auth = self._require_auth()
+            if auth is None:
+                return
+            payload = self.state.public_state()
+            payload["actor"] = auth[0]
+            self._send_json(payload)
+            return
+        if path.startswith("/api/"):
+            self._send_json({"error": "Not Found"}, status=404)
+            return
+        self._serve_static(path)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/auth/logout":
+            auth = self._require_auth()
+            if auth is None:
+                return
+            if not self._check_csrf(auth):
+                self._send_json({"error": "CSRFトークンが不正です"}, status=403)
+                return
+            self.state.audit.write("logout", auth[0])
+            self._send_json({"status": "logged_out"}, extra_headers={
+                "Set-Cookie": "session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"})
+            return
+        if path not in ("/api/reservations", "/api/session/open"):
+            self._send_json({"error": "Not Found"}, status=404)
+            return
+        auth = self._require_auth()
+        if auth is None:
+            return
+        if not self._check_csrf(auth):
+            self._send_json({"error": "CSRFトークンが不正です"}, status=403)
+            return
+        body = self._read_body()
+        if body is None:
+            self._send_json({"error": "リクエストが大きすぎます"}, status=413)
+            return
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError
+        except Exception:
+            self._send_json({"error": "JSONが不正です"}, status=400)
+            return
+        if path == "/api/session/open":
+            woke = self.state.wake_ps3(auth[0])
+            self._send_json({"status": "ok", "wake_requested": woke})
+            return
+        # /api/reservations: identifier + mode only; everything else is
+        # resolved by the relay from its own EPG snapshot.
+        if not self.rate_limiter.allow(f"reserve:{auth[0]}", 10):
+            self._send_json({"error": "予約の受付上限に達しました"}, status=429)
+            return
+        program_id = payload.get("program_id")
+        mode = payload.get("mode", "3倍")
+        if not isinstance(program_id, str) or not program_id or len(program_id) > 200:
+            self._send_json({"error": "番組の指定が不正です"}, status=400)
+            return
+        try:
+            item = self.state.create_reservation(auth[0], program_id, str(mode))
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=422)
+            return
+        self._send_json({"status": "accepted", "reservation": {
+            "id": item["id"], "title": item["title"], "mode": item["mode"],
+            "status": item["status"], "status_text": STATUS_TEXT[item["status"]],
+            "error": item.get("error"),
+        }}, status=201)
+
+    # -- OIDC ----------------------------------------------------------------------
+    def _auth_login(self) -> None:
+        if self.oidc is None or not self.config.oidc_configured:
+            self._send_json({"error": "Googleログインは未設定です"}, status=503)
+            return
+        state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        cookie_value = f"{state}.{nonce}"
+        signature = hmac.new(self.config.session_secret.encode(),
+                             cookie_value.encode(), hashlib.sha256).hexdigest()
+        self._redirect(self.oidc.authorization_url(state, nonce), {
+            "Set-Cookie": f"oidc_state={cookie_value}.{signature}; Path=/auth; "
+                          "HttpOnly; Secure; SameSite=Lax; Max-Age=600"})
+
+    def _auth_callback(self, parsed: Any) -> None:
+        if self.oidc is None or not self.config.oidc_configured:
+            self._send_json({"error": "Googleログインは未設定です"}, status=503)
+            return
+        params = parse_qs(parsed.query)
+        code = params.get("code", [""])[0]
+        state = params.get("state", [""])[0]
+        cookie = self._cookies().get("oidc_state", "")
+        parts = cookie.rsplit(".", 1)
+        valid_cookie = False
+        nonce = ""
+        if len(parts) == 2:
+            expected = hmac.new(self.config.session_secret.encode(),
+                                parts[0].encode(), hashlib.sha256).hexdigest()
+            valid_cookie = hmac.compare_digest(parts[1], expected)
+            if valid_cookie and "." in parts[0]:
+                cookie_state, nonce = parts[0].split(".", 1)
+                valid_cookie = hmac.compare_digest(cookie_state, state)
+        if not code or not valid_cookie:
+            self.state.audit.write("auth_failure", "google",
+                                   {"ip": self._client_ip(), "reason": "state"})
+            self._send_json({"error": "ログインに失敗しました"}, status=400)
+            return
+        try:
+            claims = self.oidc.exchange_code(code, nonce)
+        except Exception:
+            self.state.audit.write("auth_failure", "google",
+                                   {"ip": self._client_ip(), "reason": "token"})
+            self._send_json({"error": "ログインに失敗しました"}, status=401)
+            return
+        sub = str(claims.get("sub", ""))
+        if sub not in self.config.allowed_subs:
+            self.state.audit.write("auth_denied", f"google:{sub}",
+                                   {"ip": self._client_ip()})
+            self._send_json({"error": "このアカウントでは利用できません"}, status=403)
+            return
+        actor = f"google:{sub}"
+        session_id, csrf = self.state.create_session(actor)
+        self.state.audit.write("login", actor, {"ip": self._client_ip()})
+        self._redirect("/", {
+            "Set-Cookie": [
+                f"session={session_id}; Path=/; HttpOnly; Secure; "
+                f"SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}",
+                # Double-submit CSRF cookie (readable by our own JS only
+                # under the CSP; the server compares it to the session record).
+                f"csrf={csrf}; Path=/; Secure; SameSite=Lax; "
+                f"Max-Age={SESSION_TTL_SECONDS}",
+            ],
+        })
+
+    # -- static ----------------------------------------------------------------------
     def _serve_static(self, path: str) -> None:
-        if path == "/" or path == "":
+        if path in ("", "/"):
             path = "/index.html"
-        
-        target_path = (self.public_dir / path.lstrip("/")).resolve()
-        if not str(target_path).startswith(str(self.public_dir.resolve())) or not target_path.exists():
-            # Fallback to index.html for SPA routing
-            target_path = self.public_dir / "index.html"
-
-        if target_path.exists() and target_path.is_file():
-            import mimetypes
-            mime_type, _ = mimetypes.guess_type(str(target_path))
-            content = target_path.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", mime_type or "application/octet-stream")
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-        else:
-            self.send_response(404)
-            self.end_headers()
-            self.wfile.write(b"Not Found")
+        target = (self.public_dir / path.lstrip("/")).resolve()
+        if self.public_dir.resolve() not in target.parents and \
+                target != self.public_dir.resolve():
+            self._send_json({"error": "Not Found"}, status=404)
+            return
+        if target.suffix not in STATIC_TYPES or not target.is_file():
+            self._send_json({"error": "Not Found"}, status=404)
+            return
+        self._send(200, target.read_bytes(), STATIC_TYPES[target.suffix])
 
 
-def run_server(port: int = DEFAULT_PORT, data_dir: Path = DEFAULT_DATA_DIR, public_dir: Path = DEFAULT_PUBLIC_DIR) -> ThreadingHTTPServer:
-    TorneHandler.state_manager = TorneReservationState(data_dir)
+def build_oidc(config: Config) -> OidcClient | None:
+    if not config.oidc_configured:
+        return None
+    return OidcClient(client_id=config.google_client_id,
+                      client_secret=config.google_client_secret,
+                      redirect_uri=config.public_base_url + "/auth/callback")
+
+
+def run_server(config: Config | None = None,
+               data_dir: Path = DEFAULT_DATA_DIR,
+               public_dir: Path = DEFAULT_PUBLIC_DIR) -> ThreadingHTTPServer:
+    config = config or Config()
+    TorneHandler.config = config
+    TorneHandler.state = PublicState(data_dir, config)
     TorneHandler.public_dir = public_dir
-    server = ThreadingHTTPServer(("127.0.0.1", port), TorneHandler)
+    TorneHandler.oidc = build_oidc(config)
+    TorneHandler.rate_limiter = RateLimiter()
+    server = ThreadingHTTPServer((config.bind_host, config.port), TorneHandler)
+    server.daemon_threads = True
     return server
 
 
 if __name__ == "__main__":
-    server = run_server()
-    print(f"Starting Torne Reservation server on port {DEFAULT_PORT}...")
+    _server = run_server()
+    print(f"torne-reservation public layer on {_server.server_address}", flush=True)
     try:
-        server.serve_forever()
+        _server.serve_forever()
     except KeyboardInterrupt:
         pass

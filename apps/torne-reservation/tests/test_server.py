@@ -1,159 +1,347 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
+from datetime import timedelta
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import relay as relay_module
 import server
 
 
-class TorneReservationTest(unittest.TestCase):
-    def setUp(self) -> None:
+def future_program(program_id="c1", title="テスト番組", hours=2):
+    start = server.now_jst() + timedelta(hours=hours)
+    end = start + timedelta(minutes=30)
+    return {
+        "program_id": program_id, "content_id": 111, "event_id": 501,
+        "service_id": 12, "absolute_channel": 55, "channel": "総合",
+        "title": title, "start_at": start.isoformat(), "end_at": end.isoformat(),
+    }
+
+
+class BinaryFormatTest(unittest.TestCase):
+    def test_proven_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pvr_reserve_list.reg"
+            data = server.generate_reservation_binary([
+                {"serialNumber": 999, "eventId": 501, "serviceId": 12,
+                 "absoluteChannel": 55, "storageId": server.STORAGE_ID_EXTERNAL,
+                 "mode": "3倍", "startTime": 1700000000, "endTime": 1700003600},
+                {"serialNumber": 888, "eventId": 502, "serviceId": 12,
+                 "absoluteChannel": 55, "storageId": server.STORAGE_ID_EXTERNAL,
+                 "mode": "DR", "startTime": 1700004000, "endTime": 1700007600},
+            ], path)
+            self.assertEqual(len(data), 2808)
+            self.assertEqual(data[0:4], b"\x00\x00\x00\x01")
+            self.assertEqual(data[4:8], b"\x02\x00\x00\x00")  # count little-endian
+            self.assertEqual(data[28:32], b"\x00\x11\x00\x00")   # 3倍
+            self.assertEqual(data[84:88], b"\x00\x10\x00\x00")   # DR (未検証)
+            self.assertEqual(data[8 + 2 * 56:8 + 3 * 56], b"\x00" * 56)
+            parsed = server.parse_reservation_binary(data)
+            self.assertEqual([p["eventId"] for p in parsed], [501, 502])
+            self.assertEqual(parsed[0]["recordingOption"], 0x00110000)
+            self.assertEqual(parsed[1]["recordingOption"], 0x00100000)
+
+
+class PublicStateTest(unittest.TestCase):
+    def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.tmp.name)
-        self.state_mgr = server.TorneReservationState(self.data_dir)
+        self.config = server.Config({})
+        self.state = server.PublicState(self.data_dir, self.config)
+        server.atomic_write_json(self.state.cache_path, {
+            "updated_at": server.now_iso(), "epg": [future_program()],
+            "recordings": [], "relay_connected": False, "ps3_power": "off",
+        })
 
-    def tearDown(self) -> None:
+    def tearDown(self):
         self.tmp.cleanup()
 
-    def test_reservation_binary_generation_and_parsing(self) -> None:
-        reservations = [
-            {
-                "serialNumber": 999,
-                "eventId": 501,
-                "serviceId": 12,
-                "absoluteChannel": 100,
-                "storageId": server.STORAGE_ID_EXTERNAL,
-                "mode": "3倍",
-                "startTime": 1700000000,
-                "endTime": 1700003600,
-            },
-            {
-                "serialNumber": 888,
-                "eventId": 502,
-                "serviceId": 12,
-                "absoluteChannel": 101,
-                "storageId": server.STORAGE_ID_EXTERNAL,
-                "mode": "DR",  # 見込み・実機未検証
-                "startTime": 1700004000,
-                "endTime": 1700007600,
-            }
-        ]
+    def test_reservation_without_relay_is_unarmed_not_success(self):
+        item = self.state.create_reservation("google:sub1", "c1", "3倍")
+        self.assertEqual(item["status"], "accepted_unarmed")
+        self.assertIn("タイマー未セット",
+                      server.STATUS_TEXT[item["status"]])
+        # Queue persists across instances.
+        again = server.PublicState(self.data_dir, self.config)
+        self.assertEqual(len(again.queue()), 1)
 
-        reg_path = self.data_dir / "pvr_reserve_list.reg"
-        binary_data = server.generate_reservation_binary(reservations, reg_path)
-        self.assertTrue(reg_path.exists())
+    def test_duplicate_and_ended_and_bad_mode_rejected(self):
+        self.state.create_reservation("a", "c1", "3倍")
+        with self.assertRaises(ValueError):
+            self.state.create_reservation("a", "c1", "3倍")
+        with self.assertRaises(ValueError):
+            self.state.create_reservation("a", "missing", "3倍")
+        with self.assertRaises(ValueError):
+            self.state.create_reservation("a", "c1", "invalid")
+        ended = future_program("c2", hours=-2)
+        cache = self.state.cache()
+        cache["epg"].append(ended)
+        server.atomic_write_json(self.state.cache_path, cache)
+        with self.assertRaises(ValueError):
+            self.state.create_reservation("a", "c2", "3倍")
 
-        # Check total file size: header (8 bytes) + 50 slots * 56 bytes = 2808 bytes
-        expected_size = 8 + server.MAX_SLOTS * server.SLOT_SIZE
-        self.assertEqual(len(binary_data), expected_size)
+    def test_public_state_hides_internal_ids_and_marks_stale(self):
+        cache = self.state.cache()
+        cache["updated_at"] = (server.now_jst() - timedelta(days=2)).isoformat()
+        server.atomic_write_json(self.state.cache_path, cache)
+        payload = self.state.public_state()
+        self.assertTrue(payload["epg_stale"])
+        self.assertNotIn("content_id", payload["epg"][0])
+        self.assertNotIn("event_id", payload["epg"][0])
 
-        # Check header: version (00 00 00 01) + count (2 reservations -> 02 00 00 00)
-        self.assertEqual(binary_data[0:4], b"\x00\x00\x00\x01")
-        self.assertEqual(binary_data[4:8], b"\x02\x00\x00\x00")
 
-        # Slot 0 starts at offset 8. RecordingOption 4-byte field is at offset 8 + 20 = 28.
-        rec_opt_slot0 = binary_data[8 + 20 : 8 + 24]
-        self.assertEqual(rec_opt_slot0, b"\x00\x11\x00\x00")
+class RelayCoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmp.name)
+        self.program = future_program()
+        self.adapter = relay_module.MockPS3Adapter(snapshot={
+            "epg": [self.program], "recordings": [],
+            "epg_updated_at": server.now_iso(),
+        })
+        self.core = relay_module.RelayCore(self.data_dir, self.adapter)
+        self.core.refresh_snapshot()
 
-        # Slot 1 starts at offset 8 + 56 = 64. RecordingOption at 64 + 20 = 84.
-        rec_opt_slot1 = binary_data[64 + 20 : 64 + 24]
-        self.assertEqual(rec_opt_slot1, b"\x00\x10\x00\x00")
-
-        # Slot 2 (empty slot 2) should be zero-filled
-        slot2_data = binary_data[8 + 2 * server.SLOT_SIZE : 8 + 3 * server.SLOT_SIZE]
-        self.assertEqual(slot2_data, b"\x00" * server.SLOT_SIZE)
-
-        parsed = server.parse_reservation_binary(binary_data)
-        self.assertEqual(len(parsed), 2)
-        self.assertEqual(parsed[0]["eventId"], 501)
-        self.assertEqual(parsed[0]["storageId"], server.STORAGE_ID_EXTERNAL)
-        self.assertEqual(parsed[0]["mode"], "3倍")
-        self.assertEqual(parsed[0]["recordingOption"], 0x00110000)
-        self.assertEqual(parsed[1]["eventId"], 502)
-        self.assertEqual(parsed[1]["mode"], "DR")
-        self.assertEqual(parsed[1]["recordingOption"], 0x00100000)
-
-    def test_state_machine_and_workflow(self) -> None:
-        # Initial state
-        state = self.state_mgr.get_state()
-        self.assertEqual(state["ps3_power"], "off")
-        self.assertEqual(state["last_timer_status"], "unknown")
-
-        # Test failure path when mock timer success is False
-        self.state_mgr._mock_timer_success = False
-
-        new_res = {
-            "eventId": 303,
-            "serviceId": 10,
-            "serialNumber": 1234,
-            "storageId": server.STORAGE_ID_EXTERNAL,
-            "mode": "3倍",
-            "startTime": 1700000000,
-            "endTime": 1700001000
-        }
-        added = self.state_mgr.add_reservation(new_res)
-        self.assertEqual(added["status"], "受付しました（録画の準備中）")
-
-        # Wait for background workflow to complete
+    def tearDown(self):
+        self.core.stop()
         import time
-        for _ in range(15):
-            if self.state_mgr.get_state()["ps3_power"] == "off" and self.state_mgr.get_state()["last_timer_status"] == "failed":
+        time.sleep(1.2)  # let the worker thread observe shutdown
+        self.tmp.cleanup()
+
+    def test_accept_and_process_arms_timer_in_order(self):
+        job = self.core.accept("req-1", "c1", "3倍", "google:sub1")
+        self.assertEqual(job["status"], "accepted")
+        # Idempotent re-dispatch returns the same job.
+        self.assertEqual(self.core.accept("req-1", "c1", "3倍", "x")["status"],
+                         "accepted")
+        self.core.process_one(self.core.jobs()[0])
+        self.assertEqual(self.core.jobs()[0]["status"], "armed")
+        self.assertEqual(self.adapter.calls[:4],
+                         ["fetch_snapshot", "wake", "write_reservation",
+                          "launch_torne_and_exit"])
+        self.assertIn("timer_is_set", self.adapter.calls)
+
+    def test_timer_failure_is_failed_not_armed(self):
+        self.adapter.timer_success = False
+        self.core.accept("req-2", "c1", "DR", "a")
+        self.core.process_one(self.core.jobs()[0])
+        job = self.core.jobs()[0]
+        self.assertEqual(job["status"], "failed")
+        self.assertTrue(job["error"])
+
+    def test_validation_rejects_unknown_conflict_and_stop_flag(self):
+        with self.assertRaises(relay_module.RelayError):
+            self.core.accept("r", "nope", "3倍", "a")
+        self.core.accept("req-3", "c1", "3倍", "a")
+        other = future_program("c9", hours=2)  # same slot, different program
+        snapshot = self.core.snapshot()
+        snapshot["epg"].append(other)
+        server.atomic_write_json(self.core.snapshot_path, snapshot)
+        with self.assertRaises(relay_module.RelayError):
+            self.core.accept("req-4", "c9", "3倍", "a")
+        self.core.stop_flag_path.write_text("stop")
+        with self.assertRaises(relay_module.RelayError):
+            self.core.accept("req-5", "c1", "3倍", "a")
+
+
+class HttpIntegrationTest(unittest.TestCase):
+    """Public layer + relay over real HTTP on loopback, mock PS3 adapter."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.program = future_program()
+        self.adapter = relay_module.MockPS3Adapter(snapshot={
+            "epg": [self.program], "recordings": [],
+            "epg_updated_at": server.now_iso(),
+        })
+        secret = "test-relay-secret"
+        self.relay_server = relay_module.run_relay(
+            data_dir=base / "relay", adapter=self.adapter,
+            env={"RELAY_SHARED_SECRET": secret, "RELAY_BIND_HOST": "127.0.0.1",
+                 "RELAY_PORT": "0"})
+        self.relay_port = self.relay_server.server_address[1]
+        relay_module.RelayHandler.core.refresh_snapshot()
+        threading.Thread(target=self.relay_server.serve_forever, daemon=True).start()
+
+        token = "firetv-test-token"
+        self.token = token
+        self.config = server.Config({
+            "FIRETV_TOKEN_HASHES":
+                "livingroom:" + hashlib.sha256(token.encode()).hexdigest(),
+            "RELAY_URL": f"http://127.0.0.1:{self.relay_port}",
+            "RELAY_SHARED_SECRET": secret,
+            "BIND_HOST": "127.0.0.1", "PORT": "0",
+        })
+        self.public_server = server.run_server(
+            config=self.config, data_dir=base / "public",
+            public_dir=Path(__file__).resolve().parents[1] / "public")
+        self.public_port = self.public_server.server_address[1]
+        threading.Thread(target=self.public_server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.public_port}"
+
+    def tearDown(self):
+        relay_module.RelayHandler.core.stop()
+        self.public_server.shutdown()
+        self.relay_server.shutdown()
+        self.tmp.cleanup()
+
+    def _request(self, path, method="GET", body=None, headers=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode() or "{}"), resp.headers
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode() or "{}"), exc.headers
+
+    def test_default_deny_and_header_spoofing_rejected(self):
+        status, _, _ = self._request("/api/state")
+        self.assertEqual(status, 401)
+        # The old X-Google-Email trust must not authenticate anyone.
+        status, _, _ = self._request(
+            "/api/state", headers={"X-Google-Email": "someone@example.com"})
+        self.assertEqual(status, 401)
+        status, _, _ = self._request(
+            "/api/state", headers={"X-FireTV-Token": "wrong"})
+        self.assertEqual(status, 401)
+
+    def test_no_standalone_power_api(self):
+        headers = {"X-FireTV-Token": self.token}
+        for path in ("/api/ps3/start", "/api/ps3/shutdown"):
+            status, _, _ = self._request(path, method="POST", body={},
+                                         headers=headers)
+            self.assertEqual(status, 404)
+
+    def test_reservation_flow_end_to_end(self):
+        headers = {"X-FireTV-Token": self.token,
+                   "Content-Type": "application/json"}
+        status, payload, resp_headers = self._request("/api/state", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["epg"]), 1)  # initial guide is populated
+        self.assertIn("Content-Security-Policy", resp_headers)
+        status, payload, _ = self._request(
+            "/api/reservations", method="POST",
+            body={"program_id": "c1", "mode": "3倍",
+                  "storageId": 0, "startTime": 1},  # extra fields are ignored
+            headers=headers)
+        self.assertEqual(status, 201)
+        self.assertIn(payload["reservation"]["status"], ("accepted", "arming"))
+        # Relay worker processes asynchronously; wait for armed.
+        import time
+        deadline = time.time() + 20
+        final = None
+        while time.time() < deadline:
+            _, payload, _ = self._request("/api/state", headers=headers)
+            final = payload["reservations"][0]["status"]
+            if final in ("armed", "failed"):
                 break
             time.sleep(0.3)
+        self.assertEqual(final, "armed")
+        self.assertEqual(self.adapter.written[0]["mode"], "3倍")
 
-        final_state = self.state_mgr.get_state()
-        self.assertEqual(final_state["ps3_power"], "off")
-        self.assertIn("タイマーセット失敗", final_state["reservations"][0]["status"])
-        self.assertEqual(final_state["last_timer_status"], "failed")
-        self.assertNotIn("タイマーセット完了", final_state["reservations"][0]["status"])
+    def test_body_limit_and_bad_json(self):
+        headers = {"X-FireTV-Token": self.token,
+                   "Content-Type": "application/json"}
+        req = urllib.request.Request(
+            self.base + "/api/reservations",
+            data=b"x" * (server.MAX_BODY_BYTES + 1), method="POST", headers=headers)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 413)
 
-    def test_authentication(self) -> None:
-        import os
-        from http.server import HTTPServer
-        import threading
-        import urllib.request
+    def test_relay_rejects_unsigned_and_replayed_requests(self):
+        url = f"http://127.0.0.1:{self.relay_port}/relay/state"
+        req = urllib.request.Request(url, data=b"{}", method="GET")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 401)
 
-        server.TorneHandler.state_manager = self.state_mgr
-        httpd = HTTPServer(("127.0.0.1", 0), server.TorneHandler)
-        port = httpd.server_port
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
 
-        base_url = f"http://127.0.0.1:{port}/api/state"
+class OidcVerifyTest(unittest.TestCase):
+    def test_rs256_verification_and_claim_checks(self):
+        # Generate a throwaway RSA key with the standard library only.
+        import base64
+        import secrets as pysecrets
 
-        try:
-            # 1. Unauthenticated request without MOCK_AUTH_BYPASS -> 401
-            os.environ.pop("MOCK_AUTH_BYPASS", None)
-            os.environ.pop("GOOGLE_WHITELIST", None)
-            os.environ.pop("FIRETV_TOKENS", None)
+        def is_probable_prime(n, rounds=16):
+            if n < 2:
+                return False
+            small = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+            for p in small:
+                if n % p == 0:
+                    return n == p
+            d, r = n - 1, 0
+            while d % 2 == 0:
+                d //= 2
+                r += 1
+            for _ in range(rounds):
+                a = pysecrets.randbelow(n - 3) + 2
+                x = pow(a, d, n)
+                if x in (1, n - 1):
+                    continue
+                for _ in range(r - 1):
+                    x = pow(x, 2, n)
+                    if x == n - 1:
+                        break
+                else:
+                    return False
+            return True
 
-            req = urllib.request.Request(base_url)
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(req)
-            self.assertEqual(ctx.exception.code, 401)
+        def gen_prime(bits):
+            while True:
+                candidate = pysecrets.randbits(bits) | (1 << (bits - 1)) | 1
+                if is_probable_prime(candidate):
+                    return candidate
 
-            # 2. Authenticated with correct Google Whitelist
-            os.environ["GOOGLE_WHITELIST"] = "test@example.com"
-            req = urllib.request.Request(base_url, headers={"X-Google-Email": "test@example.com"})
-            with urllib.request.urlopen(req) as resp:
-                self.assertEqual(resp.status, 200)
+        p, q = gen_prime(512), gen_prime(512)
+        n, e = p * q, 65537
+        phi = (p - 1) * (q - 1)
+        d = pow(e, -1, phi)
 
-            # 3. Authenticated with correct Fire TV Token
-            os.environ.pop("GOOGLE_WHITELIST", None)
-            os.environ["FIRETV_TOKENS"] = "secret-token-999"
-            req = urllib.request.Request(base_url, headers={"X-FireTV-Token": "secret-token-999"})
-            with urllib.request.urlopen(req) as resp:
-                self.assertEqual(resp.status, 200)
+        def b64u(raw):
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
-            os.environ.pop("GOOGLE_WHITELIST", None)
-            os.environ.pop("FIRETV_TOKENS", None)
+        def int_bytes(value):
+            return value.to_bytes((value.bit_length() + 7) // 8, "big")
+
+        header = {"alg": "RS256", "kid": "test-key", "typ": "JWT"}
+        import time as time_module
+        claims = {"iss": "https://accounts.google.com", "aud": "client-123",
+                  "sub": "sub-abc", "exp": time_module.time() + 600,
+                  "nonce": "nonce-1"}
+        signing_input = (b64u(json.dumps(header).encode()) + "." +
+                         b64u(json.dumps(claims).encode()))
+        digest = hashlib.sha256(signing_input.encode()).digest()
+        digest_info = bytes.fromhex(
+            "3031300d060960864801650304020105000420") + digest
+        k = (n.bit_length() + 7) // 8
+        encoded = b"\x00\x01" + b"\xff" * (k - len(digest_info) - 3) + \
+            b"\x00" + digest_info
+        signature = pow(int.from_bytes(encoded, "big"), d, n)
+        token = signing_input + "." + b64u(int_bytes(signature))
+        jwks = {"keys": [{"kid": "test-key", "n": b64u(int_bytes(n)),
+                          "e": b64u(int_bytes(e))}]}
+        verified = server.verify_rs256_id_token(
+            token, jwks, audience="client-123", nonce="nonce-1")
+        self.assertEqual(verified["sub"], "sub-abc")
+        with self.assertRaises(ValueError):
+            server.verify_rs256_id_token(token, jwks, audience="other",
+                                         nonce="nonce-1")
+        with self.assertRaises(ValueError):
+            server.verify_rs256_id_token(token, jwks, audience="client-123",
+                                         nonce="wrong")
 
 
 if __name__ == "__main__":

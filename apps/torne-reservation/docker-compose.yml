@@ -1,0 +1,47 @@
+# Public layer on OCI. Funnel is NOT enabled by this file: the tailscale
+# sidecar only joins the tailnet. Enabling Funnel is a separate, deliberate
+# step after the security blockers are verified (see DEPLOY.md).
+services:
+  torne-public:
+    build: .
+    image: torne-reservation:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    environment:
+      BIND_HOST: "0.0.0.0"
+      PORT: "8318"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      GOOGLE_ALLOWED_SUBS: "${GOOGLE_ALLOWED_SUBS:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      FIRETV_TOKEN_HASHES: "${FIRETV_TOKEN_HASHES:-}"
+      RELAY_URL: "${RELAY_URL:-}"
+      RELAY_SHARED_SECRET: "${RELAY_SHARED_SECRET:-}"
+    volumes:
+      - torne_data:/app/data
+    # No host ports: reachable only via the tailscale sidecar network
+    # namespace (Funnel when explicitly enabled, tailnet otherwise).
+    network_mode: "service:tailscale"
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_HOSTNAME: "${TS_HOSTNAME:-torne-public}"
+      TS_EXTRA_ARGS: "--advertise-tags=tag:torne-public"
+      # Funnel is enabled manually after the gate in DEPLOY.md:
+      #   docker compose exec tailscale tailscale funnel --bg 8318
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+
+volumes:
+  torne_data:
+  tailscale_state:
