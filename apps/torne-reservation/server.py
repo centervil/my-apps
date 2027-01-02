@@ -847,15 +847,29 @@ class PublicState:
 # HTTP handler
 # --------------------------------------------------------------------------
 
+def content_security_policy(nonce: str | None = None) -> str:
+    # The GIS client injects the sign-in button's stylesheet as an inline
+    # <style> element, copying the nonce from its own <script> tag. Without
+    # a matching style-src nonce the browser blocks that stylesheet and the
+    # unstyled Google "G" logo expands to fill the login card (measured
+    # 2027-01-03). The nonce is per-response. GIS also sets inline style
+    # attributes (button width, the logo's clip-path), which nonces cannot
+    # cover, so style attributes alone are allowed; style elements stay
+    # nonce-only and script-src stays strict.
+    style_nonce = f" 'nonce-{nonce}'" if nonce else ""
+    return ("default-src 'self'; "
+            "script-src 'self' https://accounts.google.com; "
+            f"style-src 'self' https://accounts.google.com{style_nonce}; "
+            f"style-src-elem 'self' https://accounts.google.com{style_nonce}; "
+            "style-src-attr 'unsafe-inline'; "
+            "img-src 'self' data:; "
+            "connect-src 'self' https://accounts.google.com; "
+            "frame-src https://accounts.google.com; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'; form-action 'self'")
+
+
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; "
-                               "script-src 'self' https://accounts.google.com; "
-                               "style-src 'self' https://accounts.google.com; "
-                               "img-src 'self' data:; "
-                               "connect-src 'self' https://accounts.google.com; "
-                               "frame-src https://accounts.google.com; "
-                               "frame-ancestors 'none'; "
-                               "base-uri 'self'; form-action 'self'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
@@ -890,10 +904,13 @@ class TorneHandler(BaseHTTPRequestHandler):
         return self.client_address[0] if self.client_address else "unknown"
 
     def _send(self, status: int, body: bytes, content_type: str,
-              extra_headers: dict[str, str] | None = None) -> None:
+              extra_headers: dict[str, str] | None = None,
+              csp_nonce: str | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy",
+                         content_security_policy(csp_nonce))
         for key, value in SECURITY_HEADERS.items():
             self.send_header(key, value)
         for key, value in (extra_headers or {}).items():
@@ -1124,7 +1141,17 @@ class TorneHandler(BaseHTTPRequestHandler):
         if target.suffix not in STATIC_TYPES or not target.is_file():
             self._send_json({"error": "Not Found"}, status=404)
             return
-        self._send(200, target.read_bytes(), STATIC_TYPES[target.suffix])
+        body = target.read_bytes()
+        if target.name == "index.html":
+            # Per-response nonce for the GIS button stylesheet (see
+            # content_security_policy). The placeholder sits on the
+            # gsi/client <script> tag in index.html.
+            nonce = secrets.token_urlsafe(16)
+            body = body.replace(b"__CSP_NONCE__", nonce.encode("ascii"))
+            self._send(200, body, STATIC_TYPES[target.suffix],
+                       csp_nonce=nonce)
+            return
+        self._send(200, body, STATIC_TYPES[target.suffix])
 
 
 def build_google_verifier(config: Config) -> GoogleIdTokenVerifier | None:

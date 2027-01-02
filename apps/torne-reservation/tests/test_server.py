@@ -223,6 +223,32 @@ class HttpIntegrationTest(unittest.TestCase):
             "/api/state", headers={"X-FireTV-Token": "wrong"})
         self.assertEqual(status, 401)
 
+    def test_index_csp_nonce_matches_gis_script_tag(self):
+        # GIS injects the button stylesheet inline, copying the nonce from
+        # its <script> tag. If the CSP style-src nonce and the tag nonce
+        # diverge, the stylesheet is blocked and the unstyled Google logo
+        # fills the login card (2027-01-03).
+        nonces = []
+        for _ in range(2):
+            with urllib.request.urlopen(self.base + "/", timeout=10) as resp:
+                html = resp.read().decode("utf-8")
+                csp = resp.headers["Content-Security-Policy"]
+            self.assertNotIn("__CSP_NONCE__", html)
+            tag = re.search(
+                r'gsi/client" nonce="([^"]+)"', html)
+            self.assertIsNotNone(tag, html[-500:])
+            nonce = tag.group(1)
+            self.assertIn(f"style-src 'self' https://accounts.google.com "
+                          f"'nonce-{nonce}'", csp)
+            self.assertIn(f"style-src-elem 'self' "
+                          f"https://accounts.google.com 'nonce-{nonce}'", csp)
+            # Inline style attributes (GIS button width / logo clip-path)
+            # cannot carry a nonce; elements and scripts stay strict.
+            self.assertIn("style-src-attr 'unsafe-inline'", csp)
+            self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
+            nonces.append(nonce)
+        self.assertNotEqual(nonces[0], nonces[1])  # per-response nonce
+
     def test_no_standalone_power_api(self):
         headers = {"X-FireTV-Token": self.token}
         for path in ("/api/ps3/start", "/api/ps3/shutdown"):
@@ -775,6 +801,22 @@ class UiRegressionTest(unittest.TestCase):
 
     def read(self, name):
         return (self.PUBLIC / name).read_text(encoding="utf-8")
+
+    def test_login_button_boxed_and_failure_visible(self):
+        # The GIS button area is a fixed box so a missing button stylesheet
+        # can never expand the Google logo over the login card again, and a
+        # button that fails to render says so instead of staying blank.
+        css = self.read("style.css")
+        block = re.search(r"#google-signin \{([^}]*)\}", css).group(1)
+        self.assertIn("height: 44px", block)
+        self.assertIn("overflow: hidden", block)
+        self.assertIn("width: min(300px, 100%)", block)
+        html = self.read("index.html")
+        self.assertIn('gsi/client" nonce="__CSP_NONCE__"', html)
+        js = self.read("app.js")
+        self.assertIn("ログインボタンを読み込めませんでした", js)
+        self.assertIn("waitForGoogle", js)
+        self.assertNotIn('addEventListener("load", init)', js)
 
     def test_mobile_keeps_epg_freshness_visible(self):
         css = self.read("style.css")
