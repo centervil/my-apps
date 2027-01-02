@@ -16,7 +16,8 @@ import BookshelfScreen from "./screens/BookshelfScreen";
 import StatusScreen, { type OpsFilter } from "./screens/StatusScreen";
 import TodayScreen from "./screens/TodayScreen";
 import WaitingScreen from "./screens/WaitingScreen";
-import { fetchState, postCheck } from "./api";
+import { fetchState } from "./api";
+import { applyOutbox, enqueueOutbox, flushOutbox } from "./outbox";
 import {
   buildScreenState,
   flushActivity,
@@ -55,6 +56,7 @@ export default function App() {
     pushScreenState(buildScreenState(tabRef.current, dataRef.current, sheetOpenRef.current));
   }, []);
 
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
   const refresh = useCallback(async () => {
     try {
       const next = await fetchState();
@@ -69,12 +71,18 @@ export default function App() {
           return;
         }
       }
-      setData(next);
+      // 未送信の記録を重ねる。押したものが再取得で復活しない。
+      setData(applyOutbox(next));
       setLoadError("");
+      // 未送信が送れたら、サーバー側の派生表示を取り直す。
+      void flushOutbox().then((sent) => {
+        if (sent > 0) void refreshRef.current();
+      });
     } catch {
       setLoadError("状態を取得できませんでした。次の更新で再試行します。");
     }
   }, []);
+  refreshRef.current = refresh;
 
   useEffect(() => {
     refresh().then(() => {
@@ -82,6 +90,18 @@ export default function App() {
       pushState();
     });
     const stateTimer = window.setInterval(refresh, 60000);
+    // 未送信の記録は短い間隔と通信復帰で再送する。
+    const outboxTimer = window.setInterval(() => {
+      void flushOutbox().then((sent) => {
+        if (sent > 0) void refresh();
+      });
+    }, 15000);
+    const onOnline = () => {
+      void flushOutbox().then((sent) => {
+        if (sent > 0) void refresh();
+      });
+    };
+    window.addEventListener("online", onOnline);
     const screenTimer = window.setInterval(pushState, 60000);
     const onVisibility = () => {
       logEvent("visibility", { hidden: document.hidden });
@@ -99,6 +119,8 @@ export default function App() {
     window.addEventListener("focus", onFocus);
     return () => {
       window.clearInterval(stateTimer);
+      window.clearInterval(outboxTimer);
+      window.removeEventListener("online", onOnline);
       window.clearInterval(screenTimer);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
@@ -125,7 +147,6 @@ export default function App() {
       (row) => String(rowKey(kind, row)) === String(id),
     );
     if (!item) return;
-    const previous = item.checked;
     const apply = (value: boolean) =>
       setData((prev) => {
         if (!prev) return prev;
@@ -146,12 +167,9 @@ export default function App() {
       checked,
       title: (item.title || "").slice(0, 200),
     });
-    try {
-      await postCheck(kind, id, checked);
-    } catch (err) {
-      apply(previous);
-      setActionError("チェック状態の更新に失敗しました: " + (err as Error).message);
-    }
+    // 送信に失敗しても表示は戻さない。未送信として端末に残し自動再送する。
+    enqueueOutbox({ type: "check", kind, id, checked });
+    void flushOutbox();
   };
 
   const approval = data?.overnight.approval.length ?? 0;
