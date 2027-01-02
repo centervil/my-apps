@@ -186,6 +186,19 @@ class WearUiInvariantTest {
     }
 
     @Test
+    fun preparingAndListeningAreDistinguishableWithoutText() {
+        val arc = wearFile("src/main/java/io/github/centervil/watchassistant/wear/ui/ArcView.kt").readText()
+        // 準備中は灰色の破線、聞き取り中は緑の太い実線。文字を読まなくても区別できること。
+        assertTrue(arc.contains("DashPathEffect"))
+        assertTrue(arc.contains("PREPARING_COLOR = 0xFF757575"))
+        assertTrue(arc.contains("LISTENING_COLOR = 0xFF00E676"))
+        val main = wearFile("src/main/java/io/github/centervil/watchassistant/wear/MainActivity.kt").readText()
+        val readyIdx = main.indexOf("AssistantEvents.LISTEN_READY")
+        assertTrue(readyIdx >= 0)
+        assertTrue(main.substring(0, readyIdx).takeLast(400).contains("Haptics.vibrate(this, 40L)"))
+    }
+
+    @Test
     fun logsRetrievalPathRemainsAvailable() {
         val manifest = wearFile("src/main/AndroidManifest.xml").readText()
         assertTrue(manifest.contains(".LogsActivity"))

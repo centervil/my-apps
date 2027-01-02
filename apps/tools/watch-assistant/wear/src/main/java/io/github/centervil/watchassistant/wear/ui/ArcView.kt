@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
@@ -102,7 +103,7 @@ class ArcView(context: Context) : View(context) {
         stopOtherAnimatorsExcept(preparingAnimator)
         preparingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = PREPARING_DURATION_MS
-            repeatMode = ValueAnimator.REVERSE
+            repeatMode = ValueAnimator.RESTART
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -176,9 +177,11 @@ class ArcView(context: Context) : View(context) {
         val alpha: Int
         when (mode) {
             ArcMode.PREPARING -> {
-                sweep = 90f + 60f * preparingPhase
-                startAngle = 90f - sweep / 2f
-                alpha = (80f + 110f * preparingPhase).toInt().coerceIn(0, 255)
+                // 「今は聞いていない」: 灰色の破線がゆっくり回るだけ。
+                // 聞き取り中の緑の太い実線とは色・形・動きの全てが違う。
+                sweep = 300f
+                startAngle = preparingPhase * 360f
+                alpha = 110
                 color = PREPARING_COLOR
             }
             ArcMode.LISTENING -> {
@@ -203,11 +206,19 @@ class ArcView(context: Context) : View(context) {
             ArcMode.HIDDEN -> return
         }
 
-        arcPaint.strokeWidth = stroke
+        val preparing = mode == ArcMode.PREPARING
+        arcPaint.strokeWidth = if (preparing) stroke * 0.45f else stroke
+        arcPaint.pathEffect = if (preparing) {
+            DashPathEffect(floatArrayOf(dp(6).toFloat(), dp(10).toFloat()), 0f)
+        } else {
+            null
+        }
         arcPaint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
-        glowPaint.strokeWidth = stroke * 2.2f
-        glowPaint.color = Color.argb((alpha * 0.22f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
-        canvas.drawArc(arcRect, startAngle, sweep, false, glowPaint)
+        if (!preparing) {
+            glowPaint.strokeWidth = stroke * 2.2f
+            glowPaint.color = Color.argb((alpha * 0.22f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+            canvas.drawArc(arcRect, startAngle, sweep, false, glowPaint)
+        }
         canvas.drawArc(arcRect, startAngle, sweep, false, arcPaint)
     }
 
@@ -215,11 +226,11 @@ class ArcView(context: Context) : View(context) {
         (value * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
     companion object {
-        private const val PREPARING_COLOR = 0xFF80CBC4.toInt()
-        private const val LISTENING_COLOR = 0xFF4FC3F7.toInt()
+        private const val PREPARING_COLOR = 0xFF757575.toInt()
+        private const val LISTENING_COLOR = 0xFF00E676.toInt()
         private const val PROCESSING_COLOR = 0xFFFFB74D.toInt()
         private const val STATIC_COLOR = 0xFFB0BEC5.toInt()
-        private const val PREPARING_DURATION_MS = 1200L
+        private const val PREPARING_DURATION_MS = 2400L
         private const val LISTENING_DURATION_MS = 950L
         private const val PROCESSING_DURATION_MS = 1100L
     }
