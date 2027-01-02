@@ -169,7 +169,7 @@ main {
 }
 .now-line {
   position: absolute; left: var(--gutter-w); right: 0; z-index: 2;
-  border-top: 2px solid var(--danger); pointer-events: none;
+  border-top: 2px solid rgba(248,81,73,.55); pointer-events: none;
 }
 .now-line::before {
   content: ""; position: absolute; left: -6px; top: -6px;
@@ -283,3 +283,39 @@ main {
 .card .c-meta { display: block; }
 .card .c-meta-label { font-size: 0.82rem; }
 .card .status { display: block; margin-top: 4px; }
+
+/* Generated placeholder thumbnails (genre colour + channel + remote
+   number) for reservation / recording cards. 16:9 like a TV frame. */
+.card { flex-wrap: nowrap; align-items: stretch; }
+.card-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.thumb {
+  flex: 0 0 128px; aspect-ratio: 16 / 9; align-self: center;
+  border-radius: 8px; border: 1px solid rgba(255,255,255,.18);
+  background: #22334f; position: relative; overflow: hidden;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  padding: 6px 8px;
+}
+.thumb-remote {
+  position: absolute; top: 2px; right: 8px;
+  font-size: 1.6rem; font-weight: 800; line-height: 1;
+  color: rgba(255,255,255,.85);
+}
+.thumb-genre { font-size: 0.72rem; font-weight: 700; color: rgba(255,255,255,.85); }
+.thumb-channel {
+  font-size: 0.82rem; font-weight: 700; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 640px) {
+  .thumb { flex-basis: 96px; }
+  .thumb-remote { font-size: 1.25rem; }
+}
+.card .c-title { flex: none; }
+.card-body .c-meta, .card-body .status { flex: none; }
+.thumb { align-self: flex-start; margin-top: 2px; }
+.thumb.g-news { background: linear-gradient(135deg, #1d3a5f, #12263f); }
+.thumb.g-sports { background: linear-gradient(135deg, #173d2a, #0f2a1c); }
+.thumb.g-drama { background: linear-gradient(135deg, #4a2c14, #331d0d); }
+.thumb.g-movie { background: linear-gradient(135deg, #37224f, #251738); }
+.thumb.g-anime { background: linear-gradient(135deg, #4a1f38, #331426); }
+.thumb.g-variety { background: linear-gradient(135deg, #4a4214, #332d0d); }
+.thumb.g-life { background: linear-gradient(135deg, #123f3d, #0c2b2a); }

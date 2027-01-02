@@ -64,12 +64,12 @@ async function refreshState() {
   try {
     res = await fetch("/api/state", { headers: authHeaders() });
   } catch (e) {
-    showBanner("サーバーに接続できません。\n表示は前回の内容です。");
+    showBanner("いまは使えません。\n表示は前回の内容です。");
     return false;
   }
   if (res.status === 401) { showLogin(); return false; }
   if (!res.ok) {
-    showBanner("状態を取得できませんでした（" + res.status + "）。");
+    showBanner("最新の内容を読み込めませんでした。");
     return false;
   }
   document.getElementById("login").hidden = true;
@@ -117,7 +117,7 @@ async function showLogin() {
   } catch (e) { /* handled below */ }
   if (!clientId) {
     document.getElementById("login-message").textContent =
-      "Googleログインは未設定です。";
+      "ログインの準備ができていません。";
     return;
   }
   const init = () => {
@@ -145,7 +145,26 @@ async function showLogin() {
   else window.addEventListener("load", init);
 }
 
-/* ---------- genre colour (title based; EPG payload has no genre) ---------- */
+/* ---------- genre colour / label ---------- */
+// ARIB genre major codes from the EPG (Content.GenreMajor0). The title
+// guess remains as a fallback for entries without a genre code.
+const GENRE_BY_CODE = {
+  0: ["g-news", "ニュース"], 1: ["g-sports", "スポーツ"],
+  2: ["g-life", "情報"], 3: ["g-drama", "ドラマ"],
+  4: ["g-variety", "音楽"], 5: ["g-variety", "バラエティ"],
+  6: ["g-movie", "映画"], 7: ["g-anime", "アニメ"],
+  8: ["g-life", "ドキュメンタリー"], 9: ["g-drama", "舞台"],
+  10: ["g-life", "趣味・教育"], 11: ["g-life", "福祉"],
+};
+function genreInfo(item) {
+  const byCode = GENRE_BY_CODE[item && item.genre];
+  if (byCode) return { className: byCode[0], label: byCode[1] };
+  const className = genreClass(item && item.title);
+  const label = { "g-news": "ニュース", "g-sports": "スポーツ",
+    "g-movie": "映画", "g-anime": "アニメ", "g-drama": "ドラマ",
+    "g-life": "暮らし", "g-variety": "バラエティ" }[className] || "番組";
+  return { className, label };
+}
 function genreClass(title) {
   const t = title || "";
   if (/ニュース|報道|天気|気象/.test(t)) return "g-news";
@@ -271,13 +290,18 @@ function renderEpg(s) {
     .map((r) => r.channel + "|" + r.title + "|" + r.start_at));
   epgChannels = [];
   epgByChannel = new Map();
+  const channelSort = new Map();
   epg.forEach((p) => {
     if (!epgByChannel.has(p.channel)) {
       epgByChannel.set(p.channel, []);
       epgChannels.push(p.channel);
+      channelSort.set(p.channel,
+        typeof p.channel_sort === "number" ? p.channel_sort : 9000);
     }
     epgByChannel.get(p.channel).push(p);
   });
+  // Remote-control order: NHK総合 first, sub-channels next to main.
+  epgChannels.sort((a, b) => channelSort.get(a) - channelSort.get(b));
 
   grid.replaceChildren();
   const headRow = el("div", null, "chan-head-row");
@@ -356,7 +380,7 @@ function renderEpgWindow(force) {
       const top = minutesFromStart(start) * PX_PER_MIN;
       const bottom = minutesFromStart(end) * PX_PER_MIN;
       const cell = el("button", null,
-        "program " + genreClass(p.title) + (p.ended ? " ended" : ""));
+        "program " + genreInfo(p).className + (p.ended ? " ended" : ""));
       const isReserved = epgReserved.has(
         p.channel + "|" + p.title + "|" + p.start_at);
       if (isReserved) cell.classList.add("reserved");
@@ -410,32 +434,57 @@ function renderCards(listId, emptyId, items, build) {
   items.forEach((item) => list.appendChild(build(item)));
   document.getElementById(emptyId).hidden = items.length > 0;
 }
+function modeLabel(mode) {
+  return mode === "DR" ? "高画質" : "ふつう";
+}
+// Generated placeholder thumbnail: genre colour + channel + remote
+// number. Real per-recording images do not exist as files on the unit
+// (only a proprietary cache blob, unverified), and fetching official
+// program images from outside was rejected for copyright / stability.
+function thumbEl(item) {
+  const genre = genreInfo(item);
+  const thumb = el("div", null, "thumb " + genre.className);
+  thumb.setAttribute("aria-hidden", "true");
+  const sort = typeof item.channel_sort === "number" ? item.channel_sort : 0;
+  const remote = sort >= 100 && sort < 9000 ? Math.floor(sort / 100) : null;
+  if (remote) thumb.appendChild(el("span", String(remote), "thumb-remote"));
+  thumb.appendChild(el("span", genre.label, "thumb-genre"));
+  thumb.appendChild(el("span",
+    (item.channel || "").replace(/\u3000/g, " "), "thumb-channel"));
+  return thumb;
+}
+function cardEl(item, lines) {
+  const card = el("div", null, "card");
+  card.appendChild(thumbEl(item));
+  const body = el("div", null, "card-body");
+  body.appendChild(el("span", item.title, "c-title"));
+  lines.forEach((line) => body.appendChild(line));
+  card.appendChild(body);
+  return card;
+}
 function render() {
   const s = currentState;
-  const relayEl = document.getElementById("relay-status");
-  const ps3El = document.getElementById("ps3-status");
-  if (s.relay_connected) {
-    relayEl.textContent = "自宅と接続中";
-    relayEl.className = "chip chip-on";
-    const ps3Text = { on: "PS3: 起動中", off: "PS3: 停止中",
-      starting: "PS3: 起動しています", turning_off: "PS3: 終了しています" };
-    if (ps3Text[s.ps3_power]) {
-      ps3El.textContent = ps3Text[s.ps3_power];
-      ps3El.hidden = false;
-    } else ps3El.hidden = true;
+  const statusEl = document.getElementById("relay-status");
+  // One plain status for the family: ready / preparing / unavailable.
+  // Internal machinery state is not shown.
+  if (!s.relay_connected) {
+    statusEl.textContent = "いまは使えません";
+    statusEl.className = "chip chip-off";
+    showBanner("いま、自宅のトルネに届いていません。\n" +
+      "予約は受け付けますが、録画の準備はまだできていません。");
+  } else if (s.ps3_power === "starting" || s.ps3_power === "turning_off") {
+    statusEl.textContent = "準備しています…";
+    statusEl.className = "chip chip-warn";
     showBanner("");
   } else {
-    relayEl.textContent = "自宅に接続できません";
-    relayEl.className = "chip chip-off";
-    ps3El.hidden = true;
-    showBanner("自宅の中継に届いていません。\n" +
-      "予約は受付のみです。\n" +
-      "タイマーはまだセットされていません。");
+    statusEl.textContent = "準備できています";
+    statusEl.className = "chip chip-on";
+    showBanner("");
   }
   const freshEl = document.getElementById("epg-freshness");
-  freshEl.textContent = "番組表の更新: " +
-    (s.epg_updated_at ? fmtDayTime(s.epg_updated_at) : "不明") +
-    (s.epg_stale ? "（古い可能性）" : "");
+  freshEl.textContent = "番組表: " +
+    (s.epg_updated_at ? fmtDayTime(s.epg_updated_at) + " 時点" : "読み込み中") +
+    (s.epg_stale ? "（少し古いかもしれません）" : "");
   freshEl.className = "chip" + (s.epg_stale ? " chip-warn" : " chip-muted");
 
   const nextEl = document.getElementById("next-recording");
@@ -444,33 +493,29 @@ function render() {
     .sort((a, b) => new Date(a.start_at) - new Date(b.start_at))[0];
   if (upcoming) {
     nextEl.replaceChildren(
-      el("span", "次回録画: " + fmtDayTime(upcoming.start_at), "chip-line"),
+      el("span", "次回の録画: " + fmtDayTime(upcoming.start_at), "chip-line"),
       el("span", upcoming.title, "chip-line"));
     nextEl.hidden = false;
   } else nextEl.hidden = true;
   renderEpg(s);
   renderCards("reservations-list", "reservations-empty",
     s.reservations || [], (r) => {
-      const card = el("div", null, "card");
-      card.appendChild(el("span", r.title, "c-title"));
-      card.appendChild(metaLine("チャンネル", r.channel));
-      card.appendChild(metaLine("日時",
-        fmtDayTime(r.start_at) + "〜" + fmtTime(new Date(r.end_at))));
-      card.appendChild(metaLine("録画モード", r.mode));
-      card.appendChild(el("span", r.status_text,
-        "status status-" + r.status));
-      if (r.error) card.appendChild(metaLine("理由", r.error));
-      return card;
+      const lines = [
+        metaLine("チャンネル", r.channel),
+        metaLine("日時",
+          fmtDayTime(r.start_at) + "〜" + fmtTime(new Date(r.end_at))),
+        metaLine("画質", modeLabel(r.mode)),
+        el("span", r.status_text, "status status-" + r.status),
+      ];
+      if (r.error) lines.push(metaLine("理由", r.error));
+      return cardEl(r, lines);
     });
   renderCards("recordings-list", "recordings-empty",
-    s.recordings || [], (rec) => {
-      const card = el("div", null, "card");
-      card.appendChild(el("span", rec.title, "c-title"));
-      card.appendChild(metaLine("チャンネル", rec.channel));
-      card.appendChild(metaLine("録画日時", fmtDayTime(rec.recorded_at)));
-      card.appendChild(metaLine("録画モード", rec.mode));
-      return card;
-    });
+    s.recordings || [], (rec) => cardEl(rec, [
+      metaLine("チャンネル", rec.channel),
+      metaLine("録画した日時", fmtDayTime(rec.recorded_at)),
+      metaLine("画質", modeLabel(rec.mode)),
+    ]));
 }
 
 function switchTab(name) {
@@ -526,7 +571,7 @@ async function submitReservation() {
     });
   } catch (e) {
     confirmEl.disabled = false;
-    errorEl.textContent = "送信できませんでした。\n接続を確認してください。";
+    errorEl.textContent = "予約を送れませんでした。\nもう一度お試しください。";
     errorEl.hidden = false;
     return;
   }
@@ -545,8 +590,10 @@ async function submitReservation() {
     start_at: program.start_at,
     end_at: program.end_at,
     mode: selectedMode,
+    channel_sort: program.channel_sort,
+    genre: program.genre,
     status: "accepted",
-    status_text: "受付済み",
+    status_text: "予約を受け付けました",
     error: null,
   }, payload.reservation || {});
   closeModal();
@@ -660,10 +707,10 @@ refreshState();
 openSession();
 
 // Automatic refresh: no manual button. While a reservation is moving
-// (accepted / arming) poll fast so the transition to "タイマーを
-// セット完了" is visible; otherwise poll slowly. The server throttles
+// (accepted / arming) poll fast so the transition to
+// "予約できました" is visible; otherwise poll slowly. The server throttles
 // relay sync (15s idle / 1s pending) and serves cache, so polling never
-// wakes the PS3 or torne by itself. Pause while hidden; refresh at
+// wakes the home unit by itself. Pause while hidden; refresh at
 // once when the tab becomes visible, gains focus, or reconnects.
 const POLL_PENDING_MS = 3000;
 const POLL_IDLE_MS = 20000;

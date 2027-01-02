@@ -19,9 +19,8 @@
     </div>
   </div>
   <div id="status-line">
-    <span id="relay-status" class="chip">接続確認中…</span>
-    <span id="ps3-status" class="chip chip-muted" hidden></span>
-    <span id="epg-freshness" class="chip chip-muted">番組表: 読込中…</span>
+    <span id="relay-status" class="chip">準備しています…</span>
+    <span id="epg-freshness" class="chip chip-muted">番組表を読み込んでいます…</span>
     <span id="next-recording" class="chip chip-muted" hidden></span>
   </div>
 </header>
@@ -33,7 +32,7 @@
   <div class="login-card">
     <img src="/icon.svg" alt="" width="64" height="64">
     <h2>トルネ録画予約</h2>
-    <p class="login-desc">自宅のPS3トルネの番組表を見て、<br>録画を予約できる家族用アプリです。</p>
+    <p class="login-desc">自宅のトルネの番組表を見て、<br>録画を予約できる家族用アプリです。</p>
     <p id="login-message">Googleアカウントでログイン</p>
     <div id="google-signin"></div>
     <p class="login-note">利用できるのは登録済みの家族のアカウントだけです。</p>
@@ -69,7 +68,6 @@
 
     <section id="tab-recordings" class="tab-content" hidden>
       <h2 class="list-title">録画一覧</h2>
-      <p class="list-sub">保存先: 外付けHDD</p>
       <div id="recordings-list" class="card-list"></div>
       <p id="recordings-empty" class="empty" hidden>録画はまだありません。</p>
     </section>
@@ -82,13 +80,13 @@
     <h3 id="modal-title"></h3>
     <p id="modal-time" class="modal-time"></p>
     <div class="modal-field">
-      <span class="modal-label">録画モード</span>
-      <div class="segmented" role="group" aria-label="録画モード">
-        <button id="mode-3x" class="seg-btn" aria-pressed="true">3倍（既定）</button>
-        <button id="mode-dr" class="seg-btn" aria-pressed="false">DR（未検証）</button>
+      <span class="modal-label">画質</span>
+      <div class="segmented" role="group" aria-label="画質">
+        <button id="mode-3x" class="seg-btn" aria-pressed="true">ふつう（たくさん録れる）</button>
+        <button id="mode-dr" class="seg-btn" aria-pressed="false">高画質（まだ確認中）</button>
       </div>
     </div>
-    <p class="modal-note">保存先: 外付けHDD</p>
+    <p class="modal-note">高画質はまだ確認中です。うまく録れないことがあります。</p>
     <p id="modal-error" class="error" hidden></p>
     <div class="modal-actions">
       <button id="modal-cancel" class="btn btn-sub">戻る</button>
