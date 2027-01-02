@@ -120,29 +120,54 @@ async function showLogin() {
       "ログインの準備ができていません。";
     return;
   }
-  const init = () => {
-    google.accounts.id.initialize({
-      client_id: clientId,
-      callback: async (response) => {
-        const res = await fetch("/auth/google", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ credential: response.credential }),
-        });
-        if (res.ok) { loginShown = false; refreshState(); }
-        else {
-          document.getElementById("login-message").textContent =
-            "このアカウントでは利用できません。\n登録済みの家族のアカウントでお試しください。";
-        }
-      },
-    });
-    google.accounts.id.renderButton(
-      document.getElementById("google-signin"),
-      { theme: "filled_blue", size: "large", text: "signin_with",
-        shape: "pill", width: 300 });
+  const fail = () => {
+    // Visible failure, and allow the next poll to retry from scratch.
+    loginShown = false;
+    document.getElementById("login-message").textContent =
+      "ログインボタンを読み込めませんでした。\n通信環境を確認して、画面を再読み込みしてください。";
   };
-  if (window.google && google.accounts) init();
-  else window.addEventListener("load", init);
+  const init = () => {
+    try {
+      google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (response) => {
+          const res = await fetch("/auth/google", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ credential: response.credential }),
+          });
+          if (res.ok) { loginShown = false; refreshState(); }
+          else {
+            document.getElementById("login-message").textContent =
+              "このアカウントでは利用できません。\n登録済みの家族のアカウントでお試しください。";
+          }
+        },
+      });
+      const container = document.getElementById("google-signin");
+      container.textContent = "";
+      const width = Math.max(200, Math.min(300, container.clientWidth || 300));
+      google.accounts.id.renderButton(container,
+        { theme: "filled_blue", size: "large", text: "signin_with",
+          shape: "pill", width });
+    } catch (e) { fail(); return; }
+    // If nothing recognisable as a button appeared, say so instead of
+    // leaving a blank or broken area.
+    setTimeout(() => {
+      const container = document.getElementById("google-signin");
+      if (!container.firstElementChild ||
+          container.scrollHeight > 88) fail();
+    }, 3000);
+  };
+  // The GIS script is async; poll briefly instead of relying on the load
+  // event, which may already have fired (or never fires if it is blocked).
+  let waited = 0;
+  const waitForGoogle = () => {
+    if (window.google && google.accounts) { init(); return; }
+    waited += 100;
+    if (waited >= 10000) { fail(); return; }
+    setTimeout(waitForGoogle, 100);
+  };
+  waitForGoogle();
 }
 
 /* ---------- genre colour / label ---------- */
