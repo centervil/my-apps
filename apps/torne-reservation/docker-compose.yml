@@ -35,6 +35,10 @@ services:
     environment:
       TS_AUTHKEY: "${TS_AUTHKEY:-}"
       TS_STATE_DIR: /var/lib/tailscale
+      # Kernel mode is required: in userspace mode the app container
+      # traffic egresses via the host identity and tailnet ACLs for
+      # tag:torne-public do not apply (verified 2027-01-02).
+      TS_USERSPACE: "false"
       TS_HOSTNAME: "${TS_HOSTNAME:-torne-public}"
       TS_EXTRA_ARGS: "--advertise-tags=tag:torne-public"
       # Funnel is enabled manually after the gate in DEPLOY.md:

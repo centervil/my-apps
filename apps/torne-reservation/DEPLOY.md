@@ -65,6 +65,12 @@ TH80がPS3のLANへ未接続の間は `PS3_TRANSPORT=ssh`＋`PS3_SSH_TARGET` 等
 
 公開層コンテナ内から次を確認し、結果を記録する:
 
+- サイドカーがカーネルモードで動いている（`tailscale status --json` の
+  `TUN: true`、`tailscale0` インターフェースあり）。ユーザースペース
+  モード（`TS_USERSPACE` 未設定時の既定）だと通信がホストのidentityで
+  出て、tag:torne-public のACLが効かない（2027-01-02実測）
+- 送信元アドレスが公開ノード自身のtailnetアドレスである
+
 - 中継ポート（8319）へ接続できる
 - TH80の他ポート（SSH等）へ接続できない
 - 他のtailnetノードへ接続できない
