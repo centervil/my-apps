@@ -70,7 +70,7 @@ export default function AppsScreen({ onOpenTab }: { onOpenTab: (tab: TabKey) => 
   };
 
   return (
-    <Stack spacing={3}>
+    <Stack spacing={2}>
       {CATEGORY_ORDER.map((category) => {
         const entries = APP_ENTRIES.filter((e) => e.category === category);
         // 端末受け口は届く端末でだけ節ごと出す。
@@ -86,7 +86,7 @@ export default function AppsScreen({ onOpenTab }: { onOpenTab: (tab: TabKey) => 
                 const chip = stateChip(entry);
                 const pressable = entry.launch !== "status" && !entry.stoppedReason;
                 const body = (
-                  <Box sx={{ textAlign: "left", width: "100%", p: 1.5 }}>
+                  <Box sx={{ textAlign: "left", width: "100%", px: 1.5, py: 1 }}>
                     <Typography variant="body1" sx={{ fontWeight: 600 }}>
                       {entry.name}
                     </Typography>
