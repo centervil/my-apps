@@ -352,6 +352,7 @@ function openModal(program) {
     "（" + Math.round((end - start) / 60000) + "分）";
   document.getElementById("modal-error").hidden = true;
   document.getElementById("reserve-modal").hidden = false;
+  document.getElementById("modal-confirm").disabled = false;
   document.getElementById("modal-confirm").focus();
 }
 function closeModal() {
@@ -360,31 +361,54 @@ function closeModal() {
 }
 async function submitReservation() {
   if (!selectedProgram) return;
+  const program = selectedProgram;
   const errorEl = document.getElementById("modal-error");
+  const confirmEl = document.getElementById("modal-confirm");
+  confirmEl.disabled = true;
   let res;
   try {
     res = await fetch("/api/reservations", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(
-        { program_id: selectedProgram.program_id, mode: selectedMode }),
+        { program_id: program.program_id, mode: selectedMode }),
     });
   } catch (e) {
+    confirmEl.disabled = false;
     errorEl.textContent = "送信できませんでした。接続を確認してください。";
     errorEl.hidden = false;
     return;
   }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
+    confirmEl.disabled = false;
     errorEl.textContent = payload.error || "予約できませんでした。";
     errorEl.hidden = false;
     return;
   }
-  const title = selectedProgram.title;
+  confirmEl.disabled = false;
+  const reservation = Object.assign({
+    id: "",
+    title: program.title,
+    channel: program.channel,
+    start_at: program.start_at,
+    end_at: program.end_at,
+    mode: selectedMode,
+    status: "accepted",
+    status_text: "受付済み",
+    error: null,
+  }, payload.reservation || {});
   closeModal();
+  if (currentState) {
+    const others = (currentState.reservations || [])
+      .filter((r) => !reservation.id || r.id !== reservation.id);
+    currentState.reservations = [reservation].concat(others);
+    render();
+  }
   switchTab("reservations");
-  showToast("「" + title + "」の予約を受け付けました");
-  refreshState();
+  showToast("「" + reservation.title + "」の予約を受け付けました（" +
+    reservation.status_text + "）");
+  await refreshState();
 }
 
 async function openSession() {

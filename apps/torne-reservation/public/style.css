@@ -236,8 +236,11 @@ main {
   :root { --space: 10px; --gutter-w: 44px; }
   .brand-sub { display: none; }
   .brand h1 { font-size: 1.1rem; }
+  #app-header { flex-wrap: wrap; }
   #status-line { display: none; }
-  body.logged-in #status-line { display: flex; }
+  body.logged-in #status-line {
+    display: flex; justify-content: flex-start; width: 100%;
+  }
   .chip { font-size: 0.72rem; padding: 3px 8px; }
   .chan-col, .chan-head { flex-basis: 128px; }
   .program .p-title { font-size: 0.85rem; }
