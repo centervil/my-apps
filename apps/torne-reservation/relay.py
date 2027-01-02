@@ -329,6 +329,7 @@ class RelayCore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.adapter = adapter
         self.idle_off_seconds = idle_off_seconds
+        self.auto_start_worker = auto_start_worker
         self.lock = threading.Lock()
         self.audit = AuditLog(data_dir / "relay_audit.log")
         self.snapshot_path = data_dir / "epg_snapshot.json"
@@ -343,8 +344,6 @@ class RelayCore:
                               {"epg": [], "recordings": [], "epg_updated_at": None})
         if not self.jobs_path.exists():
             atomic_write_json(self.jobs_path, [])
-        if auto_start_worker:
-            self._ensure_worker()
 
     @property
     def stopped(self) -> bool:
@@ -457,7 +456,7 @@ class RelayCore:
             atomic_write_json(self.jobs_path, jobs)
 
     def _ensure_worker(self) -> None:
-        if self._worker_started:
+        if not self.auto_start_worker or self._worker_started:
             return
         self._worker_started = True
         threading.Thread(target=self._worker_loop, daemon=True).start()

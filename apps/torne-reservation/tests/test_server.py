@@ -121,10 +121,12 @@ class RelayCoreTest(unittest.TestCase):
     def test_accept_and_process_arms_timer_in_order(self):
         job = self.core.accept("req-1", "c1", "3倍", "google:sub1")
         self.assertEqual(job["status"], "accepted")
-        self.core.process_one(job)
-        # Idempotent re-dispatch returns the job with its current status.
+        # Idempotent re-dispatch returns the same job. The worker is not
+        # auto-started in this test, so the status stays accepted until
+        # process_one is called explicitly below.
         self.assertEqual(self.core.accept("req-1", "c1", "3倍", "x")["status"],
-                         "armed")
+                         "accepted")
+        self.core.process_one(self.core.jobs()[0])
         self.assertEqual(self.core.jobs()[0]["status"], "armed")
         self.assertEqual(self.adapter.calls[:4],
                          ["fetch_snapshot", "wake", "write_reservation",
