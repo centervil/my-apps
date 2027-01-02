@@ -231,10 +231,24 @@ function renderDayChips(epg) {
 }
 function updateDayChips() {
   const day = visibleDay();
+  const wrap = document.getElementById("day-chips");
+  let active = null;
   document.querySelectorAll("#day-chips .day-chip").forEach((chip) => {
-    chip.setAttribute("aria-pressed",
-      String(day && Number(chip.dataset.day) === day.getTime()));
+    const on = !!(day && Number(chip.dataset.day) === day.getTime());
+    chip.setAttribute("aria-pressed", String(on));
+    if (on) active = chip;
   });
+  // The chips are one sliding row: keep the viewed day's chip in sight
+  // (minimal shift only, so manual sliding is never fought).
+  if (active && wrap) {
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (left < wrap.scrollLeft) {
+      wrap.scrollLeft = Math.max(0, left - 8);
+    } else if (right > wrap.scrollLeft + wrap.clientWidth) {
+      wrap.scrollLeft = right - wrap.clientWidth + 8;
+    }
+  }
 }
 let epgChannels = [];
 let epgByChannel = new Map();
