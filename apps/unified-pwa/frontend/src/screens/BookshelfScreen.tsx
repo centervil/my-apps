@@ -229,7 +229,27 @@ export function SwipeableRow({
   );
 }
 
+// 次の話の消費条件チップの色はマガポケの話アイコンに合わせる
+// （2027-01-03 本人注文。実色はマガポケWebのCSSで確認:
+// 無料 #0c3494 / 作品チケット #ff7600 / ポイント #33c528）。
+const CONDITION_COLORS = {
+  free: "#0c3494",
+  ticket: "#ff7600",
+  point: "#33c528",
+} as const;
+
+function conditionChipSx(color: string) {
+  return {
+    ...chipSx,
+    bgcolor: color,
+    color: "#fff",
+    "& .MuiChip-icon": { fontSize: 14, ml: 0.5, color: "#fff" },
+  };
+}
+
 // 消費条件・更新曜日のチップ。文ではなく枠とアイコンで示す。
+// 消費条件は「次の話が何で読めるか」で、未読があるときも出す
+// （いま読める側でも無料／チケットの区別が見えるように）。
 function ConditionChips({ group }: { group: SeriesGroup }) {
   const fav = group.favorite;
   const chips: ReactNode[] = [];
@@ -241,18 +261,23 @@ function ConditionChips({ group }: { group: SeriesGroup }) {
       <Chip key="unread" icon={<MenuBookIcon />} size="small" variant="outlined"
             label={`未読${group.unread.length}`} sx={chipSx} />,
     );
-  } else if (fav?.next_episode && fav.next_kind === "ticket") {
+  }
+  if (fav?.next_episode && fav.next_kind === "ticket") {
     chips.push(
       <Chip key="ticket" icon={<ConfirmationNumberIcon />} size="small"
-            variant="outlined" label="チケット" sx={chipSx} />,
+            label="チケット" sx={conditionChipSx(CONDITION_COLORS.ticket)} />,
     );
   } else if (fav?.next_episode && fav.next_kind === "point") {
     chips.push(
-      <Chip key="point" icon={<StarsIcon />} size="small" variant="outlined"
-            label={`${fav.next_point ?? ""}pt`} sx={chipSx} />,
+      <Chip key="point" icon={<StarsIcon />} size="small"
+            label={`${fav.next_point ?? ""}pt`}
+            sx={conditionChipSx(CONDITION_COLORS.point)} />,
     );
   } else if (fav?.next_episode && fav.next_kind === "free") {
-    chips.push(<Chip key="free" label="無料" size="small" variant="outlined" sx={chipSx} />);
+    chips.push(
+      <Chip key="free" label="無料" size="small"
+            sx={conditionChipSx(CONDITION_COLORS.free)} />,
+    );
   }
   if (fav?.free_update_text) {
     // 「毎週金曜」→「金曜」。曜日だけを枠で示す。
