@@ -2010,6 +2010,72 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(unread[0]["status_label"], "無料話・未読")
 
 
+
+    def test_jumpplus_availability_free_card_skips_paid_and_future(self) -> None:
+        # Jump+ (2027-01-03): newest episodes stay free for a window,
+        # skipped ones turn paid, re-releases list future episodes.
+        # Free episodes after the position reach the shelf even across
+        # a paid gap; future episodes never do.
+        def feed(items):
+            body = "".join(
+                f"<item><title>[{label}]作品</title>"
+                f"<link>https://shonenjumpplus.com/episode/{ep}</link>"
+                f"<pubDate>{pub}</pubDate></item>"
+                for label, ep, pub in items)
+            return ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    f"<rss><channel>{body}</channel></rss>").encode("utf-8")
+
+        all_feed = feed([
+            ("第13話", 13, "Thu, 01 Jan 2099 15:00:00 +0000"),
+            ("第１２話", 12, "Sat, 02 Jan 2027 15:00:00 +0000"),
+            ("第11話", 11, "Sat, 26 Dec 2026 15:00:00 +0000"),
+            ("第10話", 10, "Sat, 19 Dec 2026 15:00:00 +0000"),
+        ])
+        free_feed = feed([
+            ("第１２話", 12, "Sat, 02 Jan 2027 15:00:00 +0000"),
+            ("第1話", 1, "Sat, 01 Jan 2022 15:00:00 +0000"),
+        ])
+        # Full-width digits in labels normalize to match positions.
+        self.assertEqual(
+            server._parse_jumpplus_rss_items(all_feed)[1]["label"], "第12話")
+        self.assertEqual(server._parse_jumpplus_rss_items(b"not xml"), [])
+
+        config = self.make_config()
+        self.write_json(self.manga_path, {"items": []})
+        server.add_favorite(config, threading.Lock(), {
+            "series": "作品", "site": "ジャンプ＋",
+            "url": "https://shonenjumpplus.com/episode/1"})
+        server.declare_read_position(
+            config, threading.Lock(),
+            {"series": "作品", "episode": "第10話",
+             "url": "https://shonenjumpplus.com/episode/10"})
+
+        class Resp:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *args): return None
+            def read(self, size=-1): return self.body
+
+        def fake_urlopen(req, timeout=None):
+            if "free_only=1" in req.full_url:
+                return Resp(free_feed)
+            if "/rss/series/" in req.full_url:
+                return Resp(all_feed)
+            return Resp(
+                b'<link href="https://shonenjumpplus.com/rss/series/999">')
+
+        server._JUMPPLUS_CACHE.clear()
+        with mock.patch.object(server, "urlopen", fake_urlopen):
+            state = server.build_state(config)
+        server._JUMPPLUS_CACHE.clear()
+        fav = state["manga_read"]["favorites"][0]
+        self.assertEqual(fav["next_episode"], "第11話")
+        self.assertIsNone(fav["next_kind"])
+        unread = [c for c in state["manga"] if not c["checked"]]
+        self.assertEqual([c["episode"] for c in unread], ["第12話"])
+        self.assertEqual(unread[0]["id"], "jumpplus-12")
+        self.assertEqual(unread[0]["app"], "ジャンプ＋")
+
     def test_new_episode_check_seeds_then_marks_only_new(self) -> None:
         # 新しい未読チェック: 初回は種まきで新着にせず、変化なしは無言、
         # 新しく読めるようになった話だけ新着になる。

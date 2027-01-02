@@ -2161,6 +2161,155 @@ def _magapoke_availability(fav: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+# --- Shonen Jump+ availability ---------------------------------------------
+# Second manga site on the shelf (2027-01-03 user request: other sites'
+# manga here too, starting with the Jump+ favorites from the G8X app;
+# he has basically read up to the latest free episode). Jump+ keeps the
+# newest episode(s) free for a window, then they turn paid; the series
+# RSS has a free_only variant, so readable-now is exactly "in the free
+# feed". The favorite url is the series' first-episode page (the Web
+# series page), which links the RSS feed carrying the series id.
+# Finished series keep only early episodes free, and re-releases list
+# future episodes in the all feed, so future pubDates are filtered out.
+_JUMPPLUS_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+
+def _parse_jumpplus_rss_items(raw: bytes) -> list[dict[str, str]]:
+    """Ordered (newest first) episodes from a Jump+ series RSS feed.
+
+    Titles are "[label]series"; labels may carry full-width digits
+    (第１３５話), normalized so they match recorded positions.
+    """
+    import unicodedata as _ud
+    import xml.etree.ElementTree as ET
+
+    out: list[dict[str, str]] = []
+    try:
+        root_el = ET.fromstring(raw)
+    except ET.ParseError:
+        return out
+    for item in root_el.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        match = re.match(r"\[([^\]]+)\]", title)
+        if match and link:
+            out.append({
+                "label": _ud.normalize("NFKC", match.group(1)).strip(),
+                "subtitle": "",
+                "url": link,
+                "pub_date": (item.findtext("pubDate") or "").strip(),
+            })
+    return out
+
+
+def _jumpplus_fetch(url: str) -> bytes:
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=5) as response:  # noqa: S310 - fixed host
+        return response.read(2 * 1024 * 1024)
+
+
+def _jumpplus_items(series_url: str) -> dict[str, Any] | None:
+    """Cached {all, free_urls} episode lists for one Jump+ series."""
+    if not (series_url or "").startswith("https://shonenjumpplus.com/"):
+        return None
+    now = time.time()
+    with _MAGAPOKE_RSS_LOCK:
+        cached = _JUMPPLUS_CACHE.get(series_url)
+    if cached and cached[0] > now:
+        return cached[1]
+    result: dict[str, Any] | None = None
+    try:
+        match = re.search(r"/rss/series/(\d+)", series_url)
+        if not match:
+            page = _jumpplus_fetch(series_url).decode("utf-8", "ignore")
+            match = re.search(
+                r"https://shonenjumpplus\.com/rss/series/(\d+)", page)
+        if match:
+            base = f"https://shonenjumpplus.com/rss/series/{match.group(1)}"
+            all_items = _parse_jumpplus_rss_items(_jumpplus_fetch(base))
+            free_items = _parse_jumpplus_rss_items(
+                _jumpplus_fetch(base + "?free_only=1"))
+            if all_items:
+                result = {
+                    "all": all_items,
+                    "free_urls": {item["url"] for item in free_items},
+                }
+    except Exception:  # noqa: BLE001 - best effort, state must not break
+        result = None
+    ttl = (_MAGAPOKE_RSS_TTL_SECONDS if result
+           else _MAGAPOKE_RSS_FAIL_TTL_SECONDS)
+    with _MAGAPOKE_RSS_LOCK:
+        _JUMPPLUS_CACHE[series_url] = (now + ttl, result)
+    return result
+
+
+def _jumpplus_episode_url(series_url: str, episode_label: str) -> str | None:
+    if not episode_label:
+        return None
+    items = _jumpplus_items(series_url)
+    if not items:
+        return None
+    for item in items["all"]:
+        if item["label"] == episode_label:
+            return item["url"]
+    return None
+
+
+def _jumpplus_availability(fav: dict[str, Any]) -> dict[str, Any] | None:
+    """What can be read next in one Jump+ series, from the home position.
+
+    Free episodes after the position become unread cards, even when an
+    in-between episode has already turned paid (the newest stays free
+    while the skipped one may not). next_kind is free only when the
+    immediate next episode itself is free.
+    """
+    position = fav.get("position_episode")
+    if not position:
+        return None
+    items = _jumpplus_items(fav.get("url") or "")
+    if not items:
+        return None
+    from email.utils import parsedate_to_datetime
+
+    now = datetime.now(timezone.utc)
+    published = []
+    for item in items["all"]:
+        try:
+            pub = parsedate_to_datetime(item["pub_date"])
+        except (TypeError, ValueError):
+            pub = None
+        if pub is not None and pub > now:
+            continue  # scheduled re-release episode, not out yet
+        published.append(item)
+    occurrences = [
+        i for i, x in enumerate(published) if x["label"] == position]
+    if not occurrences:
+        return None
+    index = next(
+        (i for i in occurrences
+         if published[i]["url"] == fav.get("position_url")),
+        occurrences[-1],
+    )
+    following = [
+        x for x in reversed(published[:index])
+        if "宣伝" not in x["label"] and "お知らせ" not in x["label"]
+    ]
+    if not following:
+        return {"next_episode": None, "next_kind": None, "next_point": None,
+                "free_update_text": "", "free_episodes": []}
+    free_episodes = [
+        x for x in following[:12] if x["url"] in items["free_urls"]]
+    next_free = following[0]["url"] in items["free_urls"]
+    return {
+        "next_episode": following[0]["label"],
+        "next_url": following[0]["url"],
+        "next_kind": "free" if next_free else None,
+        "next_point": 0 if next_free else None,
+        "free_update_text": "",
+        "free_episodes": free_episodes,
+    }
+
+
 
 # --- New-episode check -----------------------------------------------------
 # Read positions are managed at home now; the remaining question is
@@ -2170,7 +2319,7 @@ def _magapoke_availability(fav: dict[str, Any]) -> dict[str, Any] | None:
 # persisted snapshot, and stamps first-seen times so the shelf can mark
 # genuinely new episodes. Unchanged means silent: no new stamps, no
 # noise. Keys carry the site so other manga sites slot in the same way;
-# series without a checker (non-Magapoke for now) are simply skipped.
+# series without a checker are simply skipped.
 
 MANGA_NEW_WINDOW_HOURS = 48
 
@@ -2220,6 +2369,7 @@ def run_new_episode_check(
         with _MAGAPOKE_RSS_LOCK:
             _MAGAPOKE_RSS_CACHE.clear()
             _MAGAPOKE_AVAIL_CACHE.clear()
+            _JUMPPLUS_CACHE.clear()
     state = build_state(config)
     current = _readable_unread_keys(state)
     with _file_lock(config.manga_new_check_path):
@@ -2324,6 +2474,8 @@ def build_state(config: Config) -> dict[str, Any]:
             fav["position_url"] = card_urls.get(
                 (fav["series"], fav["position_episode"])
             ) or _magapoke_episode_url(
+                fav.get("url") or "", fav["position_episode"]
+            ) or _jumpplus_episode_url(
                 fav.get("url") or "", fav["position_episode"])
     # Availability of the next episode (free / ticket / point), read
     # from the episode pages themselves. Free episodes after the
@@ -2333,7 +2485,7 @@ def build_state(config: Config) -> dict[str, Any]:
     # and a manual check is kept in the checks bucket by card id.
     existing_cards = {(c.get("series"), c.get("episode")) for c in manga}
     for fav in manga_read["favorites"]:
-        avail = _magapoke_availability(fav)
+        avail = _magapoke_availability(fav) or _jumpplus_availability(fav)
         if not avail:
             continue
         fav["next_episode"] = avail["next_episode"]
@@ -2345,11 +2497,18 @@ def build_state(config: Config) -> dict[str, Any]:
             if (fav["series"], item["label"]) in existing_cards:
                 continue
             episode_id = re.search(r"/episode/(\d+)", item["url"])
-            card_id = (
-                f"magapoke-{title_id}-{episode_id.group(1)}"
-                if title_id and episode_id
-                else f"magapoke-free-{fav['series']}-{item['label']}"
-            )
+            if item["url"].startswith("https://shonenjumpplus.com/"):
+                card_id = (
+                    f"jumpplus-{episode_id.group(1)}"
+                    if episode_id
+                    else f"jumpplus-free-{fav['series']}-{item['label']}"
+                )
+            else:
+                card_id = (
+                    f"magapoke-{title_id}-{episode_id.group(1)}"
+                    if title_id and episode_id
+                    else f"magapoke-free-{fav['series']}-{item['label']}"
+                )
             manga.append({
                 "id": card_id,
                 "title": f"{fav['series']} {item['label']}",
