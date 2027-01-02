@@ -58,13 +58,80 @@ EPG_STALE_SECONDS = 24 * 3600
 AUDIT_RETENTION_DAYS = 30
 VALID_MODES = ("3倍", "DR")
 
+# User-facing status wording is plain family language: what it means for
+# the viewer, never internal machinery (no PS3 / relay / timer terms).
 STATUS_TEXT = {
-    "accepted": "受付しました",
-    "arming": "タイマーをセット中です",
-    "armed": "タイマーをセットしました",
-    "failed": "タイマーをセットできませんでした",
-    "accepted_unarmed": "受付のみ",
+    "accepted": "予約を受け付けました",
+    "arming": "録画の準備をしています",
+    "armed": "予約できました",
+    "failed": "予約できませんでした",
+    "accepted_unarmed": "受け付けました（準備はまだです）",
 }
+
+# Channel order: remote-control number order, sub-channels next to their
+# main channel. The relay computes channel_sort from the torne Service
+# table (RemoteControlId / ChannelNumber, verified on device); this
+# name table is the fallback for cache entries written before that.
+CHANNEL_SORT_BY_NAME = [
+    ("NHK総合1", 111), ("NHK総合2", 112), ("NHK総合", 111),
+    ("NHKEテレ1", 221), ("NHKEテレ2", 222), ("NHKEテレ3", 223),
+    ("NHK Eテレ", 221), ("Eテレ", 221),
+    ("tvk", 331),
+    ("日テレ1", 441), ("日テレ2", 442), ("日本テレビ", 441),
+    ("テレビ朝日", 551),
+    ("TBS1", 661), ("TBS2", 662), ("TBS", 661),
+    ("テレビ東京1", 771), ("テレビ東京2", 772), ("テレビ東京3", 773),
+    ("テレビ東京", 771),
+    ("フジテレビ", 881),
+    ("TOKYO MX2", 993), ("TOKYO MX1", 991), ("TOKYO MX", 991),
+    ("MX2", 993), ("MX1", 991),
+    ("放送大学", 1221),
+]
+
+
+def channel_sort_key(channel: Any, channel_sort: Any = None) -> int:
+    """Sort key placing channels in remote-control order (NHK first)."""
+    if isinstance(channel_sort, (int, float)) and channel_sort:
+        return int(channel_sort)
+    name = convert_arib_gaiji(channel).replace("　", " ").strip()
+    for prefix, key in CHANNEL_SORT_BY_NAME:
+        if name.startswith(prefix):
+            return key
+    return 9000
+
+
+def plain_error(message: Any) -> str | None:
+    """Translate internal failure text into family language.
+
+    The one actionable instruction (press the power button on the unit
+    itself) is kept; machinery terms are not shown to the family.
+    """
+    if not message:
+        return None
+    text = str(message)
+    if "電源ボタン" in text:
+        return ("自宅のトルネが応答しません。\n"
+                "本体の電源ボタンで再起動が必要な場合があります。")
+    if "競合" in text or "同時刻" in text:
+        return "同じ時間に別の予約が入っています。"
+    if "上限" in text:
+        return "予約がいっぱいです。"
+    if "終了済み" in text:
+        return "終わった番組は予約できません。"
+    if "長すぎ" in text:
+        return "この番組は長すぎて予約できません。"
+    if "実在しません" in text or "見つかりません" in text:
+        return "この番組は見つかりませんでした。番組表を開き直してください。"
+    if "停止中" in text or "届いてい" in text or "未設定" in text \
+            or "未セット" in text:
+        return "自宅のトルネに届いていないため、録画の準備はまだできていません。"
+    if "確認できません" in text or "失敗" in text or "拒否" in text \
+            or "変わっています" in text:
+        return "録画の準備ができませんでした。もう一度お試しください。"
+    # Unknown internal text is not shown verbatim to the family.
+    if any(term in text for term in ("PS3", "中継", "タイマー", "EPG", "DB")):
+        return "録画の準備ができませんでした。もう一度お試しください。"
+    return text
 
 # ARIB STD-B24 additional symbols arrive from the torne EPG as Unicode
 # private-use characters (for example U+E0FE for 【字】). Convert them to
@@ -467,6 +534,8 @@ def synthetic_epg_cache() -> dict[str, Any]:
                 end = start + timedelta(hours=2)
                 epg.append({
                     "program_id": program_id, "channel": channel,
+                    "channel_sort": channel_sort_key(channel),
+                    "genre": (index + hour // 2 + day) % 9,
                     "title": titles[(index + hour // 2 + day) % len(titles)],
                     "start_at": start.isoformat(timespec="seconds"),
                     "end_at": end.isoformat(timespec="seconds"),
@@ -476,7 +545,8 @@ def synthetic_epg_cache() -> dict[str, Any]:
         "updated_at": now_iso(), "epg": epg,
         "recordings": [{
             "title": "ドキュメンタリー 深海の生き物たち",
-            "channel": "NHK総合",
+            "channel": "NHK総合", "channel_sort": channel_sort_key("NHK総合"),
+            "genre": 8,
             "recorded_at": (day0 - timedelta(days=1, hours=-21))
                 .isoformat(timespec="seconds"),
             "mode": "3倍",
@@ -606,7 +676,7 @@ class PublicState:
             if remote and remote.get("status") in STATUS_TEXT \
                     and item["status"] not in ("armed", "failed"):
                 item["status"] = remote["status"]
-                item["error"] = remote.get("error")
+                item["error"] = plain_error(remote.get("error"))
                 changed = True
         if changed:
             atomic_write_json(self.queue_path, queue)
@@ -623,13 +693,13 @@ class PublicState:
 
     def create_reservation(self, actor: str, program_id: str, mode: str) -> dict[str, Any]:
         if mode not in VALID_MODES:
-            raise ValueError("録画モードが不正です")
+            raise ValueError("画質の選び方が正しくありません。")
         program = self.find_program(program_id)
         if program is None:
-            raise ValueError("番組が見つかりません（番組表を更新してください）")
+            raise ValueError("この番組は見つかりませんでした。番組表を開き直してください。")
         end_at = parse_iso(program.get("end_at", ""))
         if end_at is not None and end_at <= now_jst():
-            raise ValueError("終了済みの番組は予約できません")
+            raise ValueError("終わった番組は予約できません。")
         item = {
             "id": uuid.uuid4().hex,
             "program_id": program_id,
@@ -638,6 +708,9 @@ class PublicState:
             "start_at": program.get("start_at"),
             "end_at": program.get("end_at"),
             "mode": mode,
+            "channel_sort": channel_sort_key(
+                program.get("channel", ""), program.get("channel_sort")),
+            "genre": program.get("genre"),
             "status": "accepted",
             "error": None,
             "actor": actor,
@@ -672,7 +745,7 @@ class PublicState:
         """Hand an accepted reservation to the relay; never fake success."""
         if not self.relay.configured:
             self._set_status(item["id"], "accepted_unarmed",
-                             "中継が未設定のためタイマーは未セットです")
+                             "自宅のトルネに届いていないため、録画の準備はまだできていません。")
             return
         self._last_dispatch_attempt[item["id"]] = time.monotonic()
         try:
@@ -689,12 +762,12 @@ class PublicState:
             self.audit.write("reservation_dispatched", item["actor"], {"id": item["id"]})
         elif status in (400, 409, 422):
             self._set_status(item["id"], "failed",
-                             payload.get("error", "中継が予約を拒否しました"))
+                             plain_error(payload.get("error")) or "予約できませんでした。")
             self.audit.write("reservation_rejected", item["actor"],
                              {"id": item["id"], "error": payload.get("error")})
         else:
             self._set_status(item["id"], "accepted_unarmed",
-                             "中継に届いていないためタイマーは未セットです")
+                             "自宅のトルネに届いていないため、録画の準備はまだできていません。")
             self.audit.write("reservation_unarmed", item["actor"], {"id": item["id"]})
 
     def retry_unarmed(self) -> None:
@@ -732,23 +805,34 @@ class PublicState:
             epg.append({
                 "program_id": program.get("program_id"),
                 "channel": convert_arib_gaiji(program.get("channel", "")),
+                "channel_sort": channel_sort_key(
+                    program.get("channel", ""), program.get("channel_sort")),
+                "genre": program.get("genre"),
                 "title": convert_arib_gaiji(program.get("title", "")),
                 "start_at": program.get("start_at"),
                 "end_at": program.get("end_at"),
                 "ended": bool(end_at and end_at <= now_jst()),
             })
+        # Remote-control order (NHK総合 first, sub-channels adjacent),
+        # then start time. The client groups channels in this order.
+        epg.sort(key=lambda p: (p["channel_sort"], p["start_at"] or ""))
         reservations = [{
             "id": q["id"], "title": convert_arib_gaiji(q.get("title", "")),
             "channel": convert_arib_gaiji(q.get("channel", "")),
+            "channel_sort": channel_sort_key(
+                q.get("channel", ""), q.get("channel_sort")),
+            "genre": q.get("genre"),
             "start_at": q["start_at"], "end_at": q["end_at"], "mode": q["mode"],
             "status": q["status"], "status_text": STATUS_TEXT[q["status"]],
-            "error": q.get("error"),
+            "error": plain_error(q.get("error")),
         } for q in self.queue()]
         recordings = [{
             "title": convert_arib_gaiji(r.get("title", "")),
             "channel": convert_arib_gaiji(r.get("channel", "")),
+            "channel_sort": channel_sort_key(
+                r.get("channel", ""), r.get("channel_sort")),
+            "genre": r.get("genre"),
             "recorded_at": r.get("recorded_at"), "mode": r.get("mode", ""),
-            "storage": "外付けHDD",
         } for r in cache.get("recordings", [])]
         return {
             "ps3_power": cache.get("ps3_power", "unknown"),
@@ -869,12 +953,12 @@ class TorneHandler(BaseHTTPRequestHandler):
 
     def _require_auth(self) -> tuple[str, str] | None:
         if not self.rate_limiter.allow(f"general:{self._client_ip()}", 240):
-            self._send_json({"error": "リクエストが多すぎます"}, status=429)
+            self._send_json({"error": "少し待ってから、もう一度お試しください。"}, status=429)
             return None
         auth = self._authenticate()
         if auth is None:
             if not self.rate_limiter.allow(f"authfail:{self._client_ip()}", 30):
-                self._send_json({"error": "リクエストが多すぎます"}, status=429)
+                self._send_json({"error": "少し待ってから、もう一度お試しください。"}, status=429)
                 return None
             self._send_json({"error": "ログインが必要です"},
                             status=401)
@@ -923,7 +1007,7 @@ class TorneHandler(BaseHTTPRequestHandler):
             if auth is None:
                 return
             if not self._check_csrf(auth):
-                self._send_json({"error": "CSRFトークンが不正です"}, status=403)
+                self._send_json({"error": "画面を開き直して、もう一度お試しください。"}, status=403)
                 return
             self.state.audit.write("logout", auth[0])
             self._send_json({"status": "logged_out"}, extra_headers={
@@ -936,11 +1020,11 @@ class TorneHandler(BaseHTTPRequestHandler):
         if auth is None:
             return
         if not self._check_csrf(auth):
-            self._send_json({"error": "CSRFトークンが不正です"}, status=403)
+            self._send_json({"error": "画面を開き直して、もう一度お試しください。"}, status=403)
             return
         body = self._read_body()
         if body is None:
-            self._send_json({"error": "リクエストが大きすぎます"}, status=413)
+            self._send_json({"error": "送れませんでした。画面を開き直してください。"}, status=413)
             return
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
@@ -956,12 +1040,12 @@ class TorneHandler(BaseHTTPRequestHandler):
         # /api/reservations: identifier + mode only; everything else is
         # resolved by the relay from its own EPG snapshot.
         if not self.rate_limiter.allow(f"reserve:{auth[0]}", 10):
-            self._send_json({"error": "予約の受付上限に達しました"}, status=429)
+            self._send_json({"error": "予約が多すぎます。少し待ってからお試しください。"}, status=429)
             return
         program_id = payload.get("program_id")
         mode = payload.get("mode", "3倍")
         if not isinstance(program_id, str) or not program_id or len(program_id) > 200:
-            self._send_json({"error": "番組の指定が不正です"}, status=400)
+            self._send_json({"error": "この番組は選べませんでした。番組表を開き直してください。"}, status=400)
             return
         try:
             item = self.state.create_reservation(auth[0], program_id, str(mode))
@@ -972,16 +1056,16 @@ class TorneHandler(BaseHTTPRequestHandler):
             "id": item["id"], "title": convert_arib_gaiji(item.get("title", "")),
             "mode": item["mode"],
             "status": item["status"], "status_text": STATUS_TEXT[item["status"]],
-            "error": item.get("error"),
+            "error": plain_error(item.get("error")),
         }}, status=201)
 
     # -- Google login (GIS ID token) -------------------------------------------
     def _auth_google(self) -> None:
         if self.google_verifier is None or not self.config.google_login_configured:
-            self._send_json({"error": "Googleログインは未設定です"}, status=503)
+            self._send_json({"error": "ログインの準備ができていません。"}, status=503)
             return
         if not self.rate_limiter.allow(f"googlelogin:{self._client_ip()}", 30):
-            self._send_json({"error": "リクエストが多すぎます"}, status=429)
+            self._send_json({"error": "少し待ってから、もう一度お試しください。"}, status=429)
             return
         origin = self.headers.get("Origin", "")
         if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
@@ -991,7 +1075,7 @@ class TorneHandler(BaseHTTPRequestHandler):
             return
         body = self._read_body()
         if body is None:
-            self._send_json({"error": "リクエストが大きすぎます"}, status=413)
+            self._send_json({"error": "送れませんでした。画面を開き直してください。"}, status=413)
             return
         try:
             payload = json.loads(body.decode("utf-8") or "{}")

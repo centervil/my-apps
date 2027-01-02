@@ -329,11 +329,35 @@ class RealPS3Adapter(PS3Adapter):
         def to_iso(days: float) -> str:
             return (epoch + timedelta(days=days)).replace(tzinfo=JST).isoformat()
 
+        def channel_sort(row: Any) -> int:
+            # Remote-control order from the Service table (verified on
+            # device): RemoteControlId is the remote button (NHK総合=1,
+            # Eテレ=2, 日テレ=4, テレ朝=5, TBS=6, テレ東=7, フジ=8, MX=9);
+            # sub-channels have RemoteControlId 0 and ChannelNumber one
+            # above the main channel (NHK総合2=12, MX2=93), so deriving
+            # the button from ChannelNumber keeps them adjacent.
+            remote = row["RemoteControlId"] or 0
+            number = row["ChannelNumber"] or 0
+            button = remote or (number // 10 if number else 99)
+            return button * 100 + (number % 100 if number else 99)
+
+        # Optional columns exist in the real DB; tolerate their absence
+        # (older snapshots / test schemas) instead of failing the sync.
+        content_cols = {r[1] for r in db.execute("PRAGMA table_info(Content)")}
+        service_cols = {r[1] for r in db.execute("PRAGMA table_info(Service)")}
+        genre_expr = "c.GenreMajor0" if "GenreMajor0" in content_cols else "NULL"
+        remote_expr = ("s.RemoteControlId" if "RemoteControlId" in service_cols
+                       else "NULL")
+        number_expr = ("s.ChannelNumber" if "ChannelNumber" in service_cols
+                       else "NULL")
         try:
             epg = []
             for row in db.execute(
                     "SELECT c.ContentId, c.EventId, c.ServiceId, "
                     "s.AbsoluteChannel, s.Name AS ChannelName, c.Name, "
+                    f"{genre_expr} AS GenreMajor0, "
+                    f"{remote_expr} AS RemoteControlId, "
+                    f"{number_expr} AS ChannelNumber, "
                     "c.StartTime, c.Duration FROM Content c "
                     "LEFT JOIN Service s ON s.ServiceId = c.ServiceId "
                     "WHERE c.RecordingState = 0 "
@@ -346,6 +370,8 @@ class RealPS3Adapter(PS3Adapter):
                     "event_id": row["EventId"], "service_id": row["ServiceId"],
                     "absolute_channel": row["AbsoluteChannel"] or 0,
                     "channel": row["ChannelName"] or "",
+                    "channel_sort": channel_sort(row),
+                    "genre": row["GenreMajor0"],
                     "title": row["Name"] or "",
                     "start_at": to_iso(row["StartTime"]),
                     "end_at": to_iso(row["StartTime"] + row["Duration"] / 86400),
@@ -353,6 +379,9 @@ class RealPS3Adapter(PS3Adapter):
             recordings = []
             for row in db.execute(
                     "SELECT c.Name, s.Name AS ChannelName, c.StartTime, "
+                    f"{genre_expr} AS GenreMajor0, "
+                    f"{remote_expr} AS RemoteControlId, "
+                    f"{number_expr} AS ChannelNumber, "
                     "r.RecordingOption FROM RecordedContents r "
                     "JOIN Content c ON c.ContentId = r.ContentId "
                     "LEFT JOIN Service s ON s.ServiceId = c.ServiceId "
@@ -360,6 +389,8 @@ class RealPS3Adapter(PS3Adapter):
                 recordings.append({
                     "title": row["Name"] or "",
                     "channel": row["ChannelName"] or "",
+                    "channel_sort": channel_sort(row),
+                    "genre": row["GenreMajor0"],
                     "recorded_at": to_iso(row["StartTime"]),
                     # 3倍 sets bit 0x00010000 on top of the DR option value.
                     "mode": "3倍" if (row["RecordingOption"] or 0) & 0x00010000

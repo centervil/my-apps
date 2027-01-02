@@ -72,8 +72,9 @@ class PublicStateTest(unittest.TestCase):
         self.assertEqual(item["status"], "accepted_unarmed")
         # Status and reason are separate categories (uiux display rule):
         # the status line says only the state, the reason line says why.
-        self.assertEqual(server.STATUS_TEXT[item["status"]], "受付のみ")
-        self.assertIn("タイマーは未セット", item["error"])
+        self.assertEqual(server.STATUS_TEXT[item["status"]],
+                         "受け付けました（準備はまだです）")
+        self.assertIn("録画の準備はまだできていません", item["error"])
         # Queue persists across instances.
         again = server.PublicState(self.data_dir, self.config)
         self.assertEqual(len(again.queue()), 1)
@@ -557,22 +558,23 @@ class FetchSnapshotSchemaTest(unittest.TestCase):
         db.executescript("""
             CREATE TABLE Content (ContentId INTEGER, SerialNumber INTEGER,
                 ServiceId INTEGER, EventId INTEGER, StartTime REAL,
-                Duration INTEGER, Name TEXT, RecordingState INTEGER);
+                Duration INTEGER, Name TEXT, RecordingState INTEGER,
+                GenreMajor0 INTEGER);
             CREATE TABLE Service (ServiceId INTEGER, AbsoluteChannel INTEGER,
-                Name TEXT);
+                Name TEXT, RemoteControlId INTEGER, ChannelNumber INTEGER);
             CREATE TABLE RecordedContents (ContentId INTEGER,
                 RecordingOption INTEGER, State INTEGER);
         """)
         epoch = datetime(1899, 12, 30)
         start = server.now_jst().replace(tzinfo=None) + timedelta(hours=3)
         days = (start - epoch).total_seconds() / 86400
-        db.execute("INSERT INTO Service VALUES (1024, 55, 'NHK総合1・東京')")
+        db.execute("INSERT INTO Service VALUES (1024, 55, 'NHK総合1・東京', 1, 11)")
         db.execute("INSERT INTO Content VALUES (111, 0, 1024, 501, ?, 1800,"
-                   " '未来の番組', 0)", (days,))
+                   " '未来の番組', 0, 3)", (days,))
         db.execute("INSERT INTO Content VALUES (112, 0, 1024, 502, ?, 1800,"
-                   " '過去の番組', 0)", (days - 1,))
+                   " '過去の番組', 0, 0)", (days - 1,))
         db.execute("INSERT INTO Content VALUES (113, 999, 1024, 503, ?, 3600,"
-                   " '録画済み', 2)", (days - 30,))
+                   " '録画済み', 2, 6)", (days - 30,))
         db.execute("INSERT INTO RecordedContents VALUES (113, 0x30110000, 5)")
         db.commit()
         db.close()
@@ -591,6 +593,10 @@ class FetchSnapshotSchemaTest(unittest.TestCase):
                                        else relay_module.JST).isoformat())
         self.assertEqual(len(snapshot["recordings"]), 1)
         self.assertEqual(snapshot["recordings"][0]["mode"], "3倍")
+        # Remote-control order + ARIB genre ride along for the UI.
+        self.assertEqual(program["channel_sort"], 111)
+        self.assertEqual(program["genre"], 3)
+        self.assertEqual(snapshot["recordings"][0]["genre"], 6)
 
 
 
@@ -876,6 +882,65 @@ class UiRegressionTest(unittest.TestCase):
         self.assertIn("visibilitychange", js)
         # automatic refresh must not steal focus / scroll
         self.assertIn("renderPreservingFocus", js)
+
+
+class ChannelOrderAndWordingTest(unittest.TestCase):
+    """Remote-control channel order + plain family wording (#333)."""
+
+    def test_channel_sort_fallback_name_table(self):
+        names = ["フジテレビ", "TOKYO\u3000MX2", "TBS1", "NHK総合1・東京",
+                 "テレビ朝日", "日テレ1", "NHKEテレ1東京", "テレビ東京1",
+                 "TOKYO\u3000MX1", "NHK総合2・東京"]
+        ordered = sorted(names, key=lambda n: server.channel_sort_key(n))
+        self.assertEqual(ordered, [
+            "NHK総合1・東京", "NHK総合2・東京", "NHKEテレ1東京", "日テレ1",
+            "テレビ朝日", "TBS1", "テレビ東京1", "フジテレビ",
+            "TOKYO\u3000MX1", "TOKYO\u3000MX2"])
+
+    def test_public_state_epg_sorted_remote_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = server.PublicState(Path(tmp), server.Config({}))
+            epg = []
+            for i, ch in enumerate(["フジテレビ", "NHK総合1・東京", "日テレ1"]):
+                prog = future_program(f"c{i}", hours=2 + i)
+                prog["channel"] = ch
+                epg.append(prog)
+            server.atomic_write_json(state.cache_path, {
+                "updated_at": server.now_iso(), "epg": epg,
+                "recordings": [], "relay_connected": True,
+                "ps3_power": "off"})
+            payload = state.public_state()
+            self.assertEqual([p["channel"] for p in payload["epg"]],
+                             ["NHK総合1・東京", "日テレ1", "フジテレビ"])
+            self.assertEqual(payload["epg"][0]["channel_sort"], 111)
+
+    def test_status_text_and_errors_are_plain(self):
+        for text in server.STATUS_TEXT.values():
+            for term in ("PS3", "中継", "タイマー", "接続"):
+                self.assertNotIn(term, text)
+        self.assertIn("電源ボタン", server.plain_error(
+            "PS3が起動しませんでした（本体の電源ボタンで再起動が必要な場合があります）"))
+        self.assertNotIn("PS3", server.plain_error(
+            "PS3が起動しませんでした（本体の電源ボタンで再起動が必要な場合があります）"))
+        self.assertEqual(server.plain_error("中継に届いていないためタイマーは未セットです"),
+                         "自宅のトルネに届いていないため、録画の準備はまだできていません。")
+        self.assertIsNone(server.plain_error(None))
+
+    def test_ui_wording_and_thumbnail_placeholder(self):
+        public = Path(__file__).resolve().parents[1] / "public"
+        html = (public / "index.html").read_text(encoding="utf-8")
+        js = (public / "app.js").read_text(encoding="utf-8")
+        css = (public / "style.css").read_text(encoding="utf-8")
+        for term in ("PS3", "接続中", "中継", "タイマー", "外付けHDD"):
+            self.assertNotIn(term, html)
+            # internal mode values ("3倍"/"DR") are not display text
+            self.assertNotIn(term, js)
+        for phrase in ("準備できています", "準備しています…", "いまは使えません"):
+            self.assertIn(phrase, js)
+        self.assertIn("thumbEl", js)
+        self.assertIn("genreInfo", js)
+        self.assertIn(".thumb", css)
+        self.assertIn("aspect-ratio: 16 / 9", css)
 
 
 if __name__ == "__main__":
