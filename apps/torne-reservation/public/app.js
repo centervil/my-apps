@@ -435,7 +435,7 @@ function renderCards(listId, emptyId, items, build) {
   document.getElementById(emptyId).hidden = items.length > 0;
 }
 function modeLabel(mode) {
-  return mode === "DR" ? "高画質" : "ふつう";
+  return mode === "DR" ? "高画質（DR）" : "通常（3倍）";
 }
 // Generated placeholder thumbnail: genre colour + channel + remote
 // number. Real per-recording images do not exist as files on the unit
