@@ -77,6 +77,40 @@ describe("BookshelfScreen", () => {
     expect(readButtons.length).toBe(1);
   });
 
+  it("condition chips use Magapoke colors and show even with unread", () => {
+    // 次の話の消費条件: 無料=青 / チケット=オレンジ / ポイント=緑
+    // （マガポケの話アイコンの実色）。未読がある作品でも出す。
+    const colored: ApiState = {
+      ...data,
+      manga_read: {
+        ...data.manga_read!,
+        favorites: [
+          { ...data.manga_read!.favorites[0],
+            next_episode: "#331", next_kind: "ticket", next_point: 75 },
+          { ...data.manga_read!.favorites[1],
+            next_episode: "第二百四十一話", next_kind: "point", next_point: 90 },
+          { series: "無料作品", site: "マガポケ", url: "https://example.com/f",
+            thumb: "", position_episode: "第1話", position_source: "declared",
+            position_updated_at: null, identified: true, read_count: 1,
+            next_episode: "第2話", next_kind: "free", next_point: 0 },
+        ],
+      },
+    };
+    render(
+      <ThemeProvider theme={theme}>
+        <BookshelfScreen data={colored} onCheck={() => {}} onRefresh={() => {}} />
+      </ThemeProvider>,
+    );
+    // いま読める（未読あり）でもチケットチップが出る
+    const ticket = screen.getByText("チケット").closest(".MuiChip-root") as HTMLElement;
+    expect(getComputedStyle(ticket).backgroundColor).toBe("rgb(255, 118, 0)");
+    fireEvent.click(screen.getByText(/^購読中/));
+    const point = screen.getByText("90pt").closest(".MuiChip-root") as HTMLElement;
+    expect(getComputedStyle(point).backgroundColor).toBe("rgb(51, 197, 40)");
+    const free = screen.getByText("無料").closest(".MuiChip-root") as HTMLElement;
+    expect(getComputedStyle(free).backgroundColor).toBe("rgb(12, 52, 148)");
+  });
+
   it("overview lists every favorite with a read button, even without unread", () => {
     renderShelf();
     fireEvent.click(screen.getByText(/^購読中/));

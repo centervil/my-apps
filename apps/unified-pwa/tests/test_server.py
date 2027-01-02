@@ -442,9 +442,11 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual([], state["manga"])
         self.assertEqual(3, len(state["warnings"]))
         joined = "\n".join(state["warnings"])
-        self.assertIn("waiting.json", joined)
-        self.assertIn("status.json", joined)
-        self.assertIn("manga.json", joined)
+        self.assertIn("対応待ちのデータがありません", joined)
+        self.assertIn("運用状況のデータが壊れています", joined)
+        self.assertIn("本棚のデータがありません", joined)
+        # 警告に内部ファイル名を出さない（QA指摘）
+        self.assertNotIn(".json", joined)
 
     def test_check_persists_and_updates_state_without_touching_ledger(self) -> None:
         original_ledger = self.waiting_path.read_text(encoding="utf-8")
