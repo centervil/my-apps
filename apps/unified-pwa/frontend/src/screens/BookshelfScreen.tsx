@@ -12,7 +12,8 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { logEvent } from "../activity";
-import { postClearReadPosition, postFavorite, postReadPosition } from "../api";
+import { postFavorite } from "../api";
+import { enqueueOutbox, flushOutbox } from "../outbox";
 import type { ApiState, MangaItem, MangaReadFavorite } from "../types";
 
 // 本棚タブは2つのビュー（2027-01-01 本人要望で情報設計を一体で見直し）。
@@ -38,7 +39,7 @@ const PENDING_READ_MIN_MS = 60_000;
 
 interface PendingRead {
   series: string;
-  episodes: { episode: string; url?: string }[];
+  episodes: { episode: string; url?: string; id?: string }[];
   prevEpisode: string | null;
   openedAt: number;
 }
@@ -101,6 +102,8 @@ export default function BookshelfScreen({
     () => (data.manga.some((item) => !item.checked) ? "readable" : "subscribed"),
   );
 
+  // 範囲マーク直後に消すカード。送信失敗でも復活させない。
+  const [localHidden, setLocalHidden] = useState<Set<string>>(new Set());
   const groups = useMemo<SeriesGroup[]>(() => {
     const bySeries = new Map<string, SeriesGroup>();
     const ensure = (series: string): SeriesGroup => {
@@ -125,7 +128,7 @@ export default function BookshelfScreen({
       const group = ensure(item.series || item.title);
       if (!group.site && item.app) group.site = item.app;
       if (!group.thumb && item.thumb) group.thumb = item.thumb;
-      (item.checked ? group.read : group.unread).push(item);
+      (item.checked || localHidden.has(String(item.id)) ? group.read : group.unread).push(item);
     }
     for (const group of bySeries.values()) {
       const first = group.unread[0];
@@ -150,7 +153,7 @@ export default function BookshelfScreen({
     return query
       ? all.filter((g) => g.series.includes(query) || g.site.includes(query))
       : all;
-  }, [data, filter]);
+  }, [data, filter, localHidden]);
 
   const unreadTotal = data.manga.filter((item) => !item.checked).length;
   const unknownTotal = data.manga_read?.unknown.length ?? 0;
@@ -191,7 +194,7 @@ export default function BookshelfScreen({
     logEvent("link_open", { href: href.slice(0, 300) });
     const episodes = group.unread
       .filter((item) => item.episode)
-      .map((item) => ({ episode: item.episode as string, url: item.url }));
+      .map((item) => ({ episode: item.episode as string, url: item.url, id: String(item.id) }));
     if (episodes.length) {
       savePendingRead({
         series: group.series,
@@ -202,43 +205,57 @@ export default function BookshelfScreen({
     }
   };
 
-  const [rangeSending, setRangeSending] = useState(false);
+  const rangeSending = false;
 
-  const applyRangeMark = async (episode: string, url?: string) => {
-    if (!pendingRead || rangeSending) return;
+  // 帯の記録も未送信キューへ。押したら帯とカードは即座に消え、
+  // 送信に失敗しても復活しない。通信が戻れば自動再送される。
+  const applyRangeMark = (episode: string, url?: string) => {
+    if (!pendingRead) return;
     const pending = pendingRead;
-    setRangeSending(true);
-    try {
-      await postReadPosition(pending.series, episode, url);
-      // 送信が成功してから帯と端末保存を消す。失敗時は残して再試行できる。
-      setPendingRead(null);
-      savePendingRead(null);
-      setRangeUndo(pending);
-      setNotice(`${pending.series}は${episode}まで読んだことにしました`);
-      onRefresh();
-    } catch {
-      setNotice("記録できませんでした。もう一度押してください");
-    } finally {
-      setRangeSending(false);
-    }
+    const upto = pending.episodes.findIndex((e) => e.episode === episode);
+    const hideIds = pending.episodes
+      .slice(0, upto >= 0 ? upto + 1 : pending.episodes.length)
+      .map((e) => e.id)
+      .filter((id): id is string => !!id);
+    enqueueOutbox({
+      type: "read-position",
+      series: pending.series,
+      episode,
+      url,
+      hideIds,
+    });
+    setLocalHidden((prev) => new Set([...prev, ...hideIds]));
+    setPendingRead(null);
+    savePendingRead(null);
+    setRangeUndo({ ...pending, episodes: pending.episodes.slice(0, hideIds.length) });
+    setNotice(`${pending.series}は${episode}まで読んだことにしました`);
+    void flushOutbox().then((sent) => {
+      if (sent > 0) onRefresh();
+    });
   };
 
-  const undoRangeMark = async () => {
+  const undoRangeMark = () => {
     if (!rangeUndo) return;
     const pending = rangeUndo;
     setRangeUndo(null);
-    try {
-      // 初回記録（prevEpisodeなし）は未特定へ戻す。
-      if (pending.prevEpisode) {
-        await postReadPosition(pending.series, pending.prevEpisode);
-      } else {
-        await postClearReadPosition(pending.series);
-      }
-      setNotice("記録を戻しました");
-      onRefresh();
-    } catch {
-      setNotice("戻せませんでした");
-    }
+    const showIds = pending.episodes
+      .map((e) => e.id)
+      .filter((id): id is string => !!id);
+    // 初回記録（prevEpisodeなし）は未特定へ戻す。
+    enqueueOutbox(
+      pending.prevEpisode
+        ? { type: "read-position", series: pending.series, episode: pending.prevEpisode, showIds }
+        : { type: "read-position", series: pending.series, clear: true, showIds },
+    );
+    setLocalHidden((prev) => {
+      const next = new Set(prev);
+      for (const id of showIds) next.delete(id);
+      return next;
+    });
+    setNotice("記録を戻しました");
+    void flushOutbox().then((sent) => {
+      if (sent > 0) onRefresh();
+    });
   };
 
   const addFavorite = async () => {
