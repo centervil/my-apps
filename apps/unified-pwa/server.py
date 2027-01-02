@@ -1356,7 +1356,9 @@ def _episode_number(label: str) -> int | None:
     return total + current or None
 
 
-def _series_position(entry: dict[str, Any]) -> dict[str, Any] | None:
+def _series_position(
+    entry: dict[str, Any], shelf_episodes: set[str] | None = None
+) -> dict[str, Any] | None:
     """Authoritative latest-read position for one series.
 
     Home-side truth (2026-12-31 user rule): what was read on Museホーム
@@ -1370,6 +1372,11 @@ def _series_position(entry: dict[str, Any]) -> dict[str, Any] | None:
         return pos
     best: tuple[int, str] | None = None
     for label in (entry.get("episodes") or {}):
+        # Shelf-card episodes are rented-but-unread: their app read mark
+        # comes from ticket consumption, not from finishing the episode
+        # (2027-01-01 user correction), so they never identify a position.
+        if shelf_episodes and label in shelf_episodes:
+            continue
         num = _episode_number(label)
         if num is not None and (best is None or num > best[0]):
             best = (num, label)
@@ -1422,9 +1429,19 @@ def record_read_marks(
     config: Config, lock: threading.Lock, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Record read episodes detected from the Magapoke app read marks
-    (my-apps #324). Marks only ever turn shelf cards read, never unread;
-    un-reading stays a manual action. First detection per series+episode
-    is appended to the consumption log; repeats are idempotent."""
+    (my-apps #324). First detection per series+episode is appended to
+    the consumption log; repeats are idempotent.
+
+    An app read mark is not proof of finishing an episode: consuming a
+    work/premium ticket marks the rented episode read in the app
+    (2027-01-01 user correction; on 2027-01-02 this had advanced
+    GIANT KILLING to #332 and 頭文字D to Vol.325 while the user had
+    only read #330 / Vol.324). Shelf cards are exactly those
+    rented-but-unread episodes, so a scan mark matching a shelf card
+    is recorded as an observation only: it neither advances the
+    position nor checks the card. Only reading on Museホーム
+    (manual) or a user declaration moves those. Marks for episodes
+    with no shelf card still complement the provisional position."""
     source = payload.get("source")
     if source not in ("app-read-mark", "manual"):
         raise BadRequestError(400, "source must be 'app-read-mark' or 'manual'")
@@ -1464,6 +1481,11 @@ def record_read_marks(
                 ) from exc
         state = load_read_state(config.manga_read_state_path)
         checks = load_checks(config.checks_path)
+        shelf_warnings: list[str] = []
+        shelf_episodes = {
+            (card.get("series") or "", card.get("episode") or "")
+            for card in _derive_manga(config, checks, shelf_warnings)
+        }
         log_lines: list[str] = []
         for mark in cleaned:
             # Scan/manual marks only arrive for followed series; register
@@ -1497,15 +1519,21 @@ def record_read_marks(
             last = _episode_number(entry.get("last_episode") or "")
             if num is not None and (last is None or num > last):
                 entry["last_episode"] = mark["episode"]
+            on_shelf = (mark["series"], mark["episode"]) in shelf_episodes
             if source == "app-read-mark":
                 entry["scan_updated_at"] = now
-                _set_position(entry, mark["episode"], "scan", now,
-                              url=mark.get("url") or "")
+                if not on_shelf:
+                    _set_position(entry, mark["episode"], "scan", now,
+                                  url=mark.get("url") or "")
             else:  # manual = read on Museホーム; home latest is truth
                 _set_position(entry, mark["episode"], "home", now,
                               url=mark.get("url") or "")
             card_id = mark["card_id"]
-            if card_id and not checks["manga"].get(card_id):
+            if (
+                card_id
+                and not checks["manga"].get(card_id)
+                and not (source == "app-read-mark" and on_shelf)
+            ):
                 # Scan evidence must not mark a card read beyond the
                 # home-side position: home wins on conflict.
                 pos = entry.get("position")
@@ -1792,7 +1820,10 @@ def remove_favorite(
             "removed": len(state["favorites"]) < before, "updated_at": now}
 
 
-def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
+def manga_read_summary(
+    read_state: dict[str, Any],
+    shelf_cards: set[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
     """All favorites with their latest-read position; unknown ones listed
     separately so the user knows what to declare."""
     fav_entries = _normalize_favorites(read_state.get("favorites"))
@@ -1804,7 +1835,11 @@ def manga_read_summary(read_state: dict[str, Any]) -> dict[str, Any]:
     for name in names:
         entry = read_state["series"].get(name)
         entry = entry if isinstance(entry, dict) else {}
-        pos = _series_position(entry)
+        pos = _series_position(
+            entry,
+            {ep for (series_name, ep) in (shelf_cards or set())
+             if series_name == name},
+        )
         favorites.append({
             "series": name,
             "site": meta.get(name, {}).get("site", ""),
@@ -1874,7 +1909,11 @@ def build_state(config: Config) -> dict[str, Any]:
     manga_stamp = max(
         (c["added_at"] for c in manga if c.get("added_at")), default=None
     )
-    manga_read = manga_read_summary(read_state)
+    manga_read = manga_read_summary(
+        read_state,
+        {(card.get("series") or "", card.get("episode") or "")
+         for card in manga},
+    )
     # Fill in the latest-read episode URL from a shelf card of the same
     # episode when the position itself has none recorded yet.
     card_urls = {
