@@ -71,3 +71,31 @@ class UtteranceAccumulator {
         lastSegment = ""
     }
 }
+
+/**
+ * 沈黙許容の判定。認識サービスの無音タイムアウト任せにせず、
+ * こちら側で「最後の発話活動から5秒の沈黙」を測ってから送信する。
+ */
+object SilencePolicy {
+    const val TOLERANCE_MILLIS = 5_000L
+    const val MAX_SESSION_MILLIS = 60_000L
+
+    /** 意味のある発話があり、最後の活動から許容沈黙を超えたら送信してよい。 */
+    fun shouldFinalize(nowMillis: Long, lastActivityMillis: Long, hasMeaningfulText: Boolean): Boolean =
+        hasMeaningfulText && nowMillis - lastActivityMillis >= TOLERANCE_MILLIS
+
+    /** 認識サービスが区切った時、聞き直して続きを拾うべきか。 */
+    fun shouldContinue(
+        nowMillis: Long,
+        sessionStartedMillis: Long,
+        lastActivityMillis: Long,
+        hasMeaningfulText: Boolean,
+    ): Boolean {
+        if (nowMillis - sessionStartedMillis >= MAX_SESSION_MILLIS) return false
+        return !shouldFinalize(nowMillis, lastActivityMillis, hasMeaningfulText)
+    }
+
+    /** 送信までの残り沈黙時間。 */
+    fun remainingSilenceMillis(nowMillis: Long, lastActivityMillis: Long): Long =
+        (TOLERANCE_MILLIS - (nowMillis - lastActivityMillis)).coerceAtLeast(0L)
+}

@@ -66,3 +66,30 @@ class UtteranceAccumulatorTest {
         assertEquals("", acc.currentText)
     }
 }
+
+class SilencePolicyTest {
+    @org.junit.Test
+    fun doesNotFinalizeBeforeFiveSecondsOfSilence() {
+        // 発話活動 t=1000、認識サービスが t=2500 で区切っても送信しない
+        org.junit.Assert.assertFalse(SilencePolicy.shouldFinalize(2_500L, 1_000L, true))
+        org.junit.Assert.assertTrue(
+            SilencePolicy.shouldContinue(2_500L, 0L, 1_000L, true),
+        )
+        org.junit.Assert.assertEquals(3_500L, SilencePolicy.remainingSilenceMillis(2_500L, 1_000L))
+    }
+
+    @org.junit.Test
+    fun finalizesAfterFiveSecondsOfSilence() {
+        org.junit.Assert.assertTrue(SilencePolicy.shouldFinalize(6_000L, 1_000L, true))
+        org.junit.Assert.assertFalse(
+            SilencePolicy.shouldContinue(6_000L, 0L, 1_000L, true),
+        )
+    }
+
+    @org.junit.Test
+    fun fillerOnlyNeverFinalizesButSessionCaps() {
+        org.junit.Assert.assertFalse(SilencePolicy.shouldFinalize(30_000L, 1_000L, false))
+        org.junit.Assert.assertTrue(SilencePolicy.shouldContinue(30_000L, 0L, 1_000L, false))
+        org.junit.Assert.assertFalse(SilencePolicy.shouldContinue(60_000L, 0L, 1_000L, false))
+    }
+}
