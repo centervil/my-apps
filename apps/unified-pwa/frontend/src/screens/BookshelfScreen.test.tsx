@@ -119,6 +119,34 @@ describe("BookshelfScreen", () => {
       expect(localStorage.getItem("unified-pwa-pending-read")).toBeNull();
     });
 
+    it("keeps the band and saved data on failure so it can be retried", async () => {
+      localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
+        series: "GIANT KILLING",
+        episodes: [{ episode: "#331", url: "https://example.com/331" },
+                   { episode: "#332", url: "https://example.com/332" }],
+        prevEpisode: "#330",
+        openedAt: Date.now() - 5 * 60_000,
+      }));
+      vi.stubGlobal("fetch", vi.fn(async () => ({
+        ok: false, json: async () => ({ error: "boom" }),
+      })));
+      renderShelf();
+      fireEvent.click(screen.getByText("#332まで読んだ"));
+      await waitFor(() => expect(screen.getByText(/記録できませんでした/)).toBeTruthy());
+      expect(screen.getByText(/どこまで読みましたか/)).toBeTruthy();
+      expect(localStorage.getItem("unified-pwa-pending-read")).not.toBeNull();
+      expect(screen.getByText("#332まで読んだ")).toBeTruthy();
+
+      const okFetch = vi.fn(async () => ({
+        ok: true, json: async () => ({ ok: true }),
+      }));
+      vi.stubGlobal("fetch", okFetch);
+      fireEvent.click(screen.getByText("#332まで読んだ"));
+      await waitFor(() => expect(localStorage.getItem("unified-pwa-pending-read")).toBeNull());
+      expect(screen.queryByText(/どこまで読みましたか/)).toBeNull();
+      expect(okFetch).toHaveBeenCalledTimes(1);
+    });
+
     it("does not show the band when returning immediately", () => {
       localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
         series: "GIANT KILLING",
