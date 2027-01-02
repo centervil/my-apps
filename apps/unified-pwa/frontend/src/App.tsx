@@ -11,6 +11,7 @@ import Typography from "@mui/material/Typography";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import { useTheme } from "@mui/material/styles";
 import ChatPanel from "./components/ChatPanel";
+import DexButton from "./components/DexButton";
 import BookshelfScreen from "./screens/BookshelfScreen";
 import StatusScreen, { type OpsFilter } from "./screens/StatusScreen";
 import TodayScreen from "./screens/TodayScreen";
@@ -277,6 +278,7 @@ export default function App() {
           <Typography variant="body2" color="text.secondary">
             {updatedLabel}
           </Typography>
+          <DexButton />
         </Stack>
 
         {loadError && (

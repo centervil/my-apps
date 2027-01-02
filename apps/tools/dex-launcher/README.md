@@ -12,6 +12,7 @@ dex-launcher run       # 起動（自動更新チェック付き）
 dex-launcher version
 dex-launcher update    # 手動更新
 dex-launcher update --rollback
+dex-launcher serve     # 統合アプリPWA用の受け口（localhost:8318）
 ```
 
 接続先情報（スマホの LAN IP 等）は個人環境の情報なので、コードには
@@ -56,3 +57,18 @@ tkinter 小窓で出す）。`libnotify-bin` は任意（通知サービスの�
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## 統合アプリPWAからの起動
+
+`dex-launcher serve` は 127.0.0.1:8318 で待ち受ける小さな受け口。
+統合アプリPWA「Museホーム」が Duet 3 上で開かれたとき、受け口へ
+届けばヘッダーに「DeX接続」ボタンが出る。押すと `dex-launcher run`
+を起動する（待機中の再押下＝キャンセル、表示中の再押下＝開き直し、
+という従来の意味のまま）。状態は `GET /status` で返る。
+
+- Origin は `https://*.ts.net` と localhost 系だけ許可。任意の
+  Webサイトからは起動できない。
+- 受け口は install.sh が自動起動（~/.config/autostart）に登録する。
+  自動更新で版が変わっても、動いている受け口は次回 Crostini 起動
+  まで旧版のまま（起動する本体は常に最新版）。
+- ポート変更は環境変数 `DEX_LAUNCHER_AGENT_PORT`（PWA側は 8318 固定）。
