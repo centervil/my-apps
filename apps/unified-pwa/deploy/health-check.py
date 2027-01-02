@@ -101,6 +101,7 @@ def evaluate(now, healthz, state, pending, events, auto_result):
     if auto_result and auto_result.get("status") in (
         "ci_failed",
         "merge_failed",
+        "wait_exhausted",
         "blocked",
         "error",
     ):
@@ -179,7 +180,7 @@ def main():
         pass
     # A stale formalize failure with a clean tree is history, not anomaly.
     if auto_result and state and not (state.get("live_edit") or {}).get("dirty"):
-        if auto_result.get("status") in ("ci_failed", "merge_failed", "blocked"):
+        if auto_result.get("status") in ("ci_failed", "merge_failed", "blocked", "wait_exhausted"):
             auto_result = None
 
     anomalies = evaluate(now, healthz, state, pending, events, auto_result)
