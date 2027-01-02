@@ -179,10 +179,18 @@ class ManifestConfigTest {
             assertTrue(receiver.contains("notifyInstallConfirm"))
             assertFalse(receiver.contains("startActivity"))
         }
+        // Both MainActivities must request POST_NOTIFICATIONS, or update
+        // notifications are silently dropped on Android 13+ (#298).
         val phoneMain = rootFile(
             "phone/src/main/java/io/github/centervil/watchassistant/phone/MainActivity.kt",
         ).readText()
         assertTrue(phoneMain.contains("Manifest.permission.POST_NOTIFICATIONS"))
         assertTrue(phoneMain.contains("requestPermissions"))
+
+        val wearMain = rootFile(
+            "wear/src/main/java/io/github/centervil/watchassistant/wear/MainActivity.kt",
+        ).readText()
+        assertTrue(wearMain.contains("Manifest.permission.POST_NOTIFICATIONS"))
+        assertTrue(wearMain.contains("requestNotificationPermissionIfNeeded()"))
     }
 }
