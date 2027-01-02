@@ -60,6 +60,11 @@ export interface MangaReadFavorite {
   position_updated_at: string | null;
   identified: boolean;
   read_count: number;
+  // 次の話の状態（サーバーが話ページで判定）。free は「いま読める」に出る。
+  next_episode?: string | null;
+  next_kind?: "free" | "ticket" | "point" | "unknown" | null;
+  next_point?: number | null;
+  free_update_text?: string;
 }
 
 export interface MangaReadSummary {

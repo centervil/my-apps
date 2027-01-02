@@ -1820,6 +1820,129 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(
             fav["頭文字D"]["position_url"], "https://example.test/ep/2")
 
+    def test_magapoke_rss_episode_url_resolution(self) -> None:
+        feed = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<rss><channel>"
+            "<item><title>【第370話】「邪王の教典（後編）」</title>"
+            "<link>https://pocket.shonenmagazine.com/title/00617/episode/2</link></item>"
+            "<item><title>【第370話】「邪王の教典（前編）」</title>"
+            "<link>https://pocket.shonenmagazine.com/title/00617/episode/1</link></item>"
+            "<item><title>【第二百四十話】赫い約束</title>"
+            "<link>https://pocket.shonenmagazine.com/title/01310/episode/3</link></item>"
+            "</channel></rss>"
+        ).encode("utf-8")
+        mapping = server._parse_magapoke_rss(feed)
+        # Same label twice (前編/後編): newest first in the feed wins.
+        self.assertTrue(mapping["第370話"].endswith("/episode/2"))
+        self.assertTrue(mapping["第二百四十話"].endswith("/episode/3"))
+        self.assertEqual(server._parse_magapoke_rss(b"not xml"), {})
+
+        server._MAGAPOKE_RSS_CACHE.clear()
+        calls = []
+
+        class FeedResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self, size=-1):
+                return feed
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            return FeedResponse()
+
+        with mock.patch.object(server, "urlopen", fake_urlopen):
+            url = server._magapoke_episode_url(
+                "https://pocket.shonenmagazine.com/title/00617", "第370話")
+            self.assertTrue(url.endswith("/episode/2"))
+            # Cached: a second lookup does not refetch the feed.
+            self.assertEqual(
+                server._magapoke_episode_url(
+                    "https://pocket.shonenmagazine.com/title/00617", "第370話"),
+                url)
+            self.assertEqual(len(calls), 1)
+            # Non-Magapoke series never fetch.
+            self.assertIsNone(server._magapoke_episode_url(
+                "https://example.test/title/1", "第1話"))
+            self.assertEqual(len(calls), 1)
+        server._MAGAPOKE_RSS_CACHE.clear()
+
+    def test_magapoke_availability_free_card_and_point_next(self) -> None:
+        # Episode-page payload (Nuxt devalue): charge class per episode.
+        def page(point, visible, ticket):
+            data = [
+                {"ticket_rental_enabled": 1, "point": 2,
+                 "is_page_visible": 3},
+                ticket, point, visible,
+                {"free_episode_update_cycle_text": 5}, "毎週火曜",
+            ]
+            return (
+                '<script id="__NUXT_DATA__" type="application/json">'
+                + json.dumps(data) + "</script>"
+            )
+
+        self.assertEqual(
+            server._parse_episode_availability(page(0, 1, 0))["kind"], "free")
+        self.assertEqual(
+            server._parse_episode_availability(page(75, 0, 1))["kind"],
+            "ticket")
+        point = server._parse_episode_availability(page(90, 0, 0))
+        self.assertEqual(point["kind"], "point")
+        self.assertEqual(point["point"], 90)
+        self.assertEqual(point["free_update_text"], "毎週火曜")
+        self.assertIsNone(server._parse_episode_availability("<html></html>"))
+
+        config = self.make_config()
+        self.write_json(self.manga_path, {"items": []})
+        server.add_favorite(config, threading.Lock(), {
+            "series": "ブルーロック", "site": "マガポケ",
+            "url": "https://pocket.shonenmagazine.com/title/00617"})
+        server.declare_read_position(
+            config, threading.Lock(),
+            {"series": "ブルーロック", "episode": "第370話",
+             "url": "https://pocket.shonenmagazine.com/title/00617/episode/2"})
+        feed = (
+            '<?xml version="1.0" encoding="UTF-8"?><rss><channel>'
+            "<item><title>【第372話】次</title>"
+            "<link>https://pocket.shonenmagazine.com/title/00617/episode/4</link></item>"
+            "<item><title>【第371話】無料</title>"
+            "<link>https://pocket.shonenmagazine.com/title/00617/episode/3</link></item>"
+            "<item><title>【第370話】既読</title>"
+            "<link>https://pocket.shonenmagazine.com/title/00617/episode/2</link></item>"
+            "</channel></rss>"
+        ).encode("utf-8")
+        pages = {"3": page(0, 1, 0), "4": page(90, 0, 0)}
+
+        class Resp:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *args): return None
+            def read(self, size=-1): return self.body
+
+        def fake_urlopen(req, timeout=None):
+            if "feed.xml" in req.full_url:
+                return Resp(feed)
+            return Resp(pages[req.full_url.rsplit("/", 1)[-1]].encode())
+
+        server._MAGAPOKE_RSS_CACHE.clear()
+        server._MAGAPOKE_AVAIL_CACHE.clear()
+        with mock.patch.object(server, "urlopen", fake_urlopen):
+            state = server.build_state(config)
+        server._MAGAPOKE_RSS_CACHE.clear()
+        server._MAGAPOKE_AVAIL_CACHE.clear()
+        fav = state["manga_read"]["favorites"][0]
+        self.assertEqual(fav["next_episode"], "第371話")
+        self.assertEqual(fav["next_kind"], "free")
+        # The free next episode reaches the shelf as an unread card
+        # even though no ticket consumption created one.
+        unread = [c for c in state["manga"] if not c["checked"]]
+        self.assertEqual([c["episode"] for c in unread], ["第371話"])
+        self.assertEqual(unread[0]["status_label"], "無料話・未読")
+
     def test_read_marks_rejects_bad_payload(self) -> None:
         config = self.make_config()
         with self.assertRaises(server.BadRequestError):
