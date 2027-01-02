@@ -625,5 +625,22 @@ class UiRegressionTest(unittest.TestCase):
                             body.index("await refreshState()"))
 
 
+    def test_no_manual_refresh_button_auto_polling(self):
+        html = self.read("index.html")
+        self.assertNotIn("状態更新", html)
+        self.assertNotIn("refresh-btn", html)
+        js = self.read("app.js")
+        self.assertNotIn("refresh-btn", js)
+        # fast while a reservation is moving, slow when idle
+        self.assertIn("POLL_PENDING_MS = 3000", js)
+        self.assertIn("POLL_IDLE_MS = 20000", js)
+        self.assertIn("hasPendingReservation", js)
+        # pause while hidden, refresh on return
+        self.assertIn("document.hidden", js)
+        self.assertIn("visibilitychange", js)
+        # automatic refresh must not steal focus / scroll
+        self.assertIn("renderPreservingFocus", js)
+
+
 if __name__ == "__main__":
     unittest.main()
