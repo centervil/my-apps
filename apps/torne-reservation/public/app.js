@@ -41,6 +41,14 @@ function fmtDayTime(iso) {
   if (isNaN(d)) return "";
   return (d.getMonth() + 1) + "/" + d.getDate() + " " + fmtTime(d);
 }
+let toastTimer = null;
+function showToast(message) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 5000);
+}
 function showBanner(message) {
   const banner = document.getElementById("banner");
   if (message) { banner.textContent = message; banner.hidden = false; }
@@ -281,6 +289,15 @@ function render() {
     (s.epg_stale ? "（古い可能性）" : "");
   freshEl.className = "chip" + (s.epg_stale ? " chip-warn" : " chip-muted");
 
+  const nextEl = document.getElementById("next-recording");
+  const upcoming = (s.reservations || [])
+    .filter((r) => r.status !== "failed" && new Date(r.start_at) > new Date())
+    .sort((a, b) => new Date(a.start_at) - new Date(b.start_at))[0];
+  if (upcoming) {
+    nextEl.textContent = "次回録画: " + fmtDayTime(upcoming.start_at) +
+      " " + upcoming.title;
+    nextEl.hidden = false;
+  } else nextEl.hidden = true;
   renderEpg(s);
   renderCards("reservations-list", "reservations-empty",
     s.reservations || [], (r) => {
@@ -363,8 +380,10 @@ async function submitReservation() {
     errorEl.hidden = false;
     return;
   }
+  const title = selectedProgram.title;
   closeModal();
   switchTab("reservations");
+  showToast("「" + title + "」の予約を受け付けました");
   refreshState();
 }
 

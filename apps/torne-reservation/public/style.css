@@ -239,7 +239,6 @@ main {
   #status-line { display: none; }
   body.logged-in #status-line { display: flex; }
   .chip { font-size: 0.72rem; padding: 3px 8px; }
-  #epg-freshness { display: none; }
   .chan-col, .chan-head { flex-basis: 128px; }
   .program .p-title { font-size: 0.85rem; }
   .tab-btn { padding: 10px 14px; }
@@ -252,3 +251,7 @@ main {
   .program .p-title { font-size: 1.02rem; }
   .chan-head { font-size: 1.05rem; }
 }
+
+#toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 30; background: #12351f; border: 1px solid var(--ok); color: #d3f8df; padding: 14px 24px; border-radius: 999px; font-weight: 700; box-shadow: 0 12px 32px rgba(0,0,0,.5); max-width: 92vw; text-align: center; }
+#toast[hidden] { display: none; }
+@media (max-width: 640px) { #next-recording { display: none; } }
