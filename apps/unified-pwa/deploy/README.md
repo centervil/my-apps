@@ -146,7 +146,7 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 1. Tailscale を On にして Chrome で `https://<oci-tailscale-host>:3005/` を開く
 2. 右上メニュー →「アプリをインストール」または「ホーム画面に追加」→「インストール」
 3. ホーム画面のアイコンから起動（standalone 表示）
-4. 900px 未満では下部に畳めるチャットシートが表示される。状態ストリップは閉じていても見える。開閉ボタンで会話・Muse 切替を表示
+4. 900px 未満では下部に畳めるチャットシートが表示される。開閉ボタンで会話・Muse 切替を表示
 
 インストール項目が出ない場合: ページを再読込、Tailscale 接続と HTTPS URL を確認、Chrome のサイト設定で通知/ストレージが許可されているか確認。
 
@@ -166,7 +166,6 @@ Tailscale 接続済みの端末で開いてください（`tailscale serve` の 
 ### 共通の画面構成
 
 - メイン4画面タブ: 今日（Today型）/ 本棚（ライブラリ型）/ 要対応（インボックス型）/ 状態（ステータスページ型）。部品は Material UI に統一
-- サイドバー上部: 状態ストリップ（承諾待ち件数・夜中進捗・未対応件数）
 - サイドバー: アプリ常駐エージェントが表示データの質問・使い方・見た目の小さな変更をアプリ内で処理し、本人の文脈・承諾・アプリ外データが要るものだけMuseへディスパッチされ、返答が同じ欄に追記される（2026-12-31設計変更）
 - チェック操作は即時に画面へ反映し、`POST /api/check` で永続化。要対応のチェック済み項目は「拾い待ち」に移動、マンガは「読んだもの」へ移動
 
@@ -308,8 +307,8 @@ CI: `.github/workflows/unified-pwa.yml`（`apps/unified-pwa/**` 変更時のみ�
    - `server.py` の変更は `systemctl --user restart unified-pwa` が要る。
    - 編集前に動作確認（`python3 -m unittest discover -s tests`、
      `cd frontend && npm test`、実画面/API確認）。
-   - 未反映の本番変更は `/api/state` の `live_edit` に出て、状態ストリップに
-     「本番未反映の変更 N件」と表示される。自動更新タイマーは作業ツリーが
+   - 未反映の本番変更は `/api/state` の `live_edit` に出る（画面表示は
+     2027-01-02 に撤去）。自動更新タイマーは作業ツリーが
      汚れている間スキップする（上書き防止）ため、未反映の間はmainの更新も止まる。
    - 壊れた場合の戻し方：`git -C ~/workspace/my-apps checkout -- apps/unified-pwa`
      （未追跡ファイルは `git -C ~/workspace/my-apps clean -fd apps/unified-pwa`）

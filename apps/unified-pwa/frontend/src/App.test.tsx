@@ -108,8 +108,9 @@ describe("App", () => {
     expect(await screen.findByText("状態を取得できませんでした。次の更新で再試行します。")).toBeTruthy();
     expect(screen.queryByText(/HTTP 404/)).toBeNull();
     expect(screen.getByRole("button", { name: "再試行" })).toBeTruthy();
-    expect(screen.getByLabelText("状態ストリップ")).toBeTruthy();
-    expect(screen.queryByText(/- 件/)).toBeNull();
+    // 状態ストリップは撤去済み（2027-01-02 本人指摘）。
+    expect(screen.queryByLabelText("状態ストリップ")).toBeNull();
+    expect(screen.queryByText(/承諾待ち \d+ 件/)).toBeNull();
     vi.unstubAllGlobals();
   });
 });
