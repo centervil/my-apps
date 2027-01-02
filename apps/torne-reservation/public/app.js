@@ -63,20 +63,62 @@ async function refreshState() {
   }
   if (res.status === 401) {
     showBanner("ログインが必要です。");
-    const link = el("a", "Googleでログイン");
-    link.href = "/auth/login";
-    const banner = document.getElementById("banner");
-    banner.appendChild(document.createTextNode(" "));
-    banner.appendChild(link);
+    showLogin();
     return false;
   }
   if (!res.ok) {
     showBanner("状態を取得できませんでした（" + res.status + "）。");
     return false;
   }
+  document.getElementById("login").hidden = true;
   currentState = await res.json();
   render();
   return true;
+}
+
+let loginShown = false;
+async function showLogin() {
+  const section = document.getElementById("login");
+  section.hidden = false;
+  if (loginShown) return;
+  loginShown = true;
+  let clientId = "";
+  try {
+    const res = await fetch("/auth/config");
+    if (res.ok) clientId = (await res.json()).google_client_id || "";
+  } catch (e) { /* handled below */ }
+  if (!clientId) {
+    document.getElementById("login-message").textContent =
+      "Googleログインは未設定です。";
+    return;
+  }
+  const init = () => {
+    google.accounts.id.initialize({
+      client_id: clientId,
+      callback: async (response) => {
+        const res = await fetch("/auth/google", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ credential: response.credential }),
+        });
+        if (res.ok) {
+          loginShown = false;
+          refreshState();
+        } else {
+          document.getElementById("login-message").textContent =
+            "このアカウントでは利用できません。";
+        }
+      },
+    });
+    google.accounts.id.renderButton(
+      document.getElementById("google-signin"),
+      { theme: "outline", size: "large", text: "signin_with" });
+  };
+  if (window.google && google.accounts) {
+    init();
+  } else {
+    window.addEventListener("load", init);
+  }
 }
 
 function render() {

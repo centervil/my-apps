@@ -6,7 +6,7 @@
 ## 構成
 
 - 公開層 `apps/torne-reservation/server.py`（OCIコンテナ、標準ライブラリのみ）
-  - Google OIDC認可コードフロー（サーバー側検証、`sub`照合、既定拒否）
+  - Google Identity Services のIDトークンをサーバー側検証（クライアントシークレット不要、`sub`照合、既定拒否）
   - Fire TV端末トークン（端末別、SHA-256ハッシュ保管、定数時間比較、失効可能）
   - セッション（サーバー側失効可能、HttpOnly/Secure/SameSite=Lax、CSRF対策）
   - 予約キュー永続化と状態遷移（受付／タイマーをセット中／セット完了／失敗／
