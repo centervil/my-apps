@@ -171,6 +171,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             # rewound GIANT KILLING's position to a fixture episode).
             manga_read_log_path=self.root / "manga-read-log.jsonl",
             manga_read_state_path=self.root / "manga-read-state.json",
+            manga_new_check_path=self.root / "manga-new-check.json",
             health_path=self.root / "health.json",
             classifier_audit_path=self.root / "classifier-audit.jsonl",
             watch_assistant_versions_path=self.root / "watch-assistant-versions.json",
@@ -2005,6 +2006,46 @@ class UnifiedPwaServerTest(unittest.TestCase):
         unread = [c for c in state["manga"] if not c["checked"]]
         self.assertEqual([c["episode"] for c in unread], ["第371話"])
         self.assertEqual(unread[0]["status_label"], "無料話・未読")
+
+
+    def test_new_episode_check_seeds_then_marks_only_new(self) -> None:
+        # 新しい未読チェック: 初回は種まきで新着にせず、変化なしは無言、
+        # 新しく読めるようになった話だけ新着になる。
+        config = self.make_config()
+        self.write_json(self.manga_path, {"items": [
+            {"id": "a-2", "series": "作品A", "episode": "第2話",
+             "app": "マガポケ", "url": "https://example.test/2"}]})
+        first = server.run_new_episode_check(config, force_refresh=False)
+        self.assertEqual(first["new"], [])
+        self.assertEqual(first["unread_count"], 1)
+        state = server.build_state(config)
+        self.assertFalse(state["manga"][0]["is_new"])
+        self.assertEqual(state["manga_check"]["new_count"], 0)
+        # 変化なし: 何も新着にならない。
+        again = server.run_new_episode_check(config, force_refresh=False)
+        self.assertEqual(again["new"], [])
+        # 新しい未読が出た状態を模す。
+        self.write_json(self.manga_path, {"items": [
+            {"id": "a-2", "series": "作品A", "episode": "第2話",
+             "app": "マガポケ", "url": "https://example.test/2"},
+            {"id": "a-3", "series": "作品A", "episode": "第3話",
+             "app": "マガポケ", "url": "https://example.test/3"}]})
+        found = server.run_new_episode_check(config, force_refresh=False)
+        self.assertEqual(found["new"],
+                         [{"series": "作品A", "episode": "第3話"}])
+        state = server.build_state(config)
+        by_ep = {c["episode"]: c for c in state["manga"]}
+        self.assertFalse(by_ep["第2話"]["is_new"])
+        self.assertTrue(by_ep["第3話"]["is_new"])
+        self.assertEqual(state["manga_check"]["new_count"], 1)
+        self.assertIsNotNone(state["manga_check"]["checked_at"])
+        # 読んだら新着から外れ、スナップショットからも消える。
+        self.write_json(self.manga_path, {"items": [
+            {"id": "a-2", "series": "作品A", "episode": "第2話",
+             "app": "マガポケ", "url": "https://example.test/2"}]})
+        server.run_new_episode_check(config, force_refresh=False)
+        snapshot = server.load_new_check(config.manga_new_check_path)
+        self.assertEqual(len(snapshot["seen"]), 1)
 
     def test_read_marks_rejects_bad_payload(self) -> None:
         config = self.make_config()

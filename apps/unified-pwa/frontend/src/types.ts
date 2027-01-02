@@ -47,6 +47,9 @@ export interface MangaItem {
   checked: boolean;
   read_at?: string | null;
   read_source?: string | null;
+  // 新しい未読チェックで初めて見つかった話（48時間以内）。
+  is_new?: boolean;
+  new_since?: string | null;
 }
 
 export interface MangaReadFavorite {

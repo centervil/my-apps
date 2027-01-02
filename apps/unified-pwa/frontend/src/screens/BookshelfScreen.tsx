@@ -444,6 +444,10 @@ export default function BookshelfScreen({
                                       sx={cardMetaSx}>
                             {item.episode}
                             {item.subtitle ? ` ${item.subtitle}` : ""}
+                            {item.is_new && (
+                              <Chip label="新着" size="small" color="primary"
+                                    sx={{ ml: 1, verticalAlign: "middle" }} />
+                            )}
                           </Typography>
                           {group.site && (
                             <Typography color="text.secondary" variant="body2"
