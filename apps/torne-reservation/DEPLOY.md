@@ -18,7 +18,7 @@ tailnet funnelポリシー、TH80 Wi-Fi接続）が揃ってから行う。
 | 変数 | 内容 |
 |---|---|
 | `PUBLIC_BASE_URL` | Funnelの安定URL（例 `https://example.ts.net`） |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuthクライアント |
+| `GOOGLE_CLIENT_ID` | Google OAuthクライアントID（秘密ではない。シークレットは不要） |
 | `GOOGLE_ALLOWED_SUBS` | 許可するGoogle `sub`（カンマ区切り） |
 | `SESSION_SECRET` | セッションCookie署名鍵（32バイト以上の乱数） |
 | `FIRETV_TOKEN_HASHES` | `端末名:sha256hex`（カンマ区切り） |
@@ -38,10 +38,14 @@ TH80がPS3のLANへ未接続の間は `PS3_TRANSPORT=ssh`＋`PS3_SSH_TARGET` 等
 
 ## Google OAuthクライアント（本人作業）
 
-1. Google Cloud Console で OAuth クライアント（ウェブ）を作成
-2. 承認済みリダイレクトURIに `<PUBLIC_BASE_URL>/auth/callback` を登録
-3. 家族の各アカウントで一度ログインし、`sub` を確認して
-   `GOOGLE_ALLOWED_SUBS` へ登録（メールアドレスでは照合しない）
+1. Google Cloud Console で OAuth クライアント（ウェブ）を作成し、
+   承認済み JavaScript 生成元に `<PUBLIC_BASE_URL>` を登録する
+   （リダイレクトURIとクライアントシークレットは不要。ログインは
+   Google Identity Services のIDトークンをサーバー側で検証する）
+2. クライアントIDを `.env` の `GOOGLE_CLIENT_ID` へ入れて再起動する
+3. 家族の各アカウントで一度ログインを試み、監査ログの `auth_denied` に
+   残った `sub` を `GOOGLE_ALLOWED_SUBS` へ登録して再起動する
+   （メールアドレスでは照合しない）
 
 ## tailnet ACL（公開ノードの到達先を中継1ポートに限定）
 

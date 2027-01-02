@@ -271,7 +271,7 @@ class HttpIntegrationTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 401)
 
 
-class OidcVerifyTest(unittest.TestCase):
+class IdTokenVerifyTest(unittest.TestCase):
     def test_rs256_verification_and_claim_checks(self):
         # Generate a throwaway RSA key with the standard library only.
         import base64
@@ -344,6 +344,92 @@ class OidcVerifyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.verify_rs256_id_token(token, jwks, audience="client-123",
                                          nonce="wrong")
+        # Tampered payload (signature no longer matches) is rejected.
+        tampered = signing_input + "x." + token.split(".")[2]
+        with self.assertRaises(ValueError):
+            server.verify_rs256_id_token(tampered, jwks,
+                                         audience="client-123", nonce="")
+
+
+class GoogleLoginTest(unittest.TestCase):
+    """GIS ID-token login: session issued only for allowlisted subs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.config = server.Config({
+            "GOOGLE_CLIENT_ID": "client-123",
+            "GOOGLE_ALLOWED_SUBS": "sub-allowed",
+            "SESSION_SECRET": "test-secret",
+            "BIND_HOST": "127.0.0.1", "PORT": "0",
+        })
+        self.httpd = server.run_server(
+            config=self.config, data_dir=base / "public",
+            public_dir=Path(__file__).resolve().parents[1] / "public")
+
+        class StubVerifier:
+            def verify(self, token):
+                if token == "good":
+                    return {"sub": "sub-allowed"}
+                if token == "other-account":
+                    return {"sub": "sub-other"}
+                raise ValueError("bad token")
+
+        server.TorneHandler.google_verifier = StubVerifier()
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.data_dir = base / "public"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.tmp.cleanup()
+
+    def _post(self, path, body, headers=None):
+        req = urllib.request.Request(
+            self.base + path, data=json.dumps(body).encode(), method="POST",
+            headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.headers
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers
+
+    def test_allowlisted_sub_gets_session(self):
+        status, headers = self._post("/auth/google", {"credential": "good"})
+        self.assertEqual(status, 200)
+        cookies = headers.get_all("Set-Cookie") or []
+        self.assertTrue(any(c.startswith("session=") for c in cookies))
+        session = next(c.split(";")[0] for c in cookies
+                       if c.startswith("session="))
+        req = urllib.request.Request(self.base + "/api/state",
+                                     headers={"Cookie": session})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+
+    def test_other_sub_denied_and_audited(self):
+        status, _ = self._post("/auth/google", {"credential": "other-account"})
+        self.assertEqual(status, 403)
+        audit = (self.data_dir / "audit.log").read_text(encoding="utf-8")
+        self.assertIn("auth_denied", audit)
+        self.assertIn("google:sub-other", audit)
+
+    def test_bad_token_and_old_flow_rejected(self):
+        status, _ = self._post("/auth/google", {"credential": "forged"})
+        self.assertEqual(status, 401)
+        for path in ("/auth/login", "/auth/callback?code=x&state=y"):
+            req = urllib.request.Request(self.base + path)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    code = resp.status
+            except urllib.error.HTTPError as exc:
+                code = exc.code
+            self.assertEqual(code, 404, path)
+
+    def test_config_endpoint_exposes_client_id_only(self):
+        with urllib.request.urlopen(self.base + "/auth/config", timeout=10) as resp:
+            payload = json.loads(resp.read().decode())
+        self.assertEqual(payload, {"google_client_id": "client-123"})
 
 
 class SshTransportTest(unittest.TestCase):

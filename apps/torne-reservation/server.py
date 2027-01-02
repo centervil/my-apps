@@ -4,7 +4,8 @@
 Security model (docs/issues/333/security.md):
 - The public layer is assumed to be compromisable. It holds no home-LAN
   credentials; it only talks to the TH80 relay over an HMAC-signed channel.
-- Phone auth is Google OIDC verified server-side, matched by `sub`.
+- Phone auth is a Google Identity Services ID token verified
+  server-side (no client secret), matched by `sub`.
   Client-supplied identity headers are never trusted.
 - Fire TV devices authenticate with per-device tokens; only SHA-256 hashes
   are configured here, compared in constant time, revocable by config change.
@@ -212,11 +213,9 @@ class AuditLog:
 
 
 # --------------------------------------------------------------------------
-# Google OIDC (authorization code flow, server-side verification)
+# Google Identity Services ID tokens (server-side verification, no secret)
 # --------------------------------------------------------------------------
 
-GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 
@@ -266,48 +265,40 @@ def verify_rs256_id_token(id_token: str, jwks: dict[str, Any], *,
     return claims
 
 
-class OidcClient:
-    """Thin Google OIDC client; network functions are injectable for tests."""
+class GoogleIdTokenVerifier:
+    """Verify GIS ID tokens server-side; no client secret involved.
 
-    def __init__(self, *, client_id: str, client_secret: str, redirect_uri: str,
+    The browser obtains the ID token via Google Identity Services and
+    posts it here. Only the (non-secret) client ID is configured.
+    Network access is injectable for tests.
+    """
+
+    def __init__(self, *, client_id: str,
                  fetch_json: Callable[..., dict[str, Any]] | None = None) -> None:
         self.client_id = client_id
-        self.client_secret = client_secret
-        self.redirect_uri = redirect_uri
         self._fetch_json = fetch_json or self._default_fetch_json
         self._jwks: dict[str, Any] | None = None
         self._jwks_fetched_at = 0.0
 
     @staticmethod
-    def _default_fetch_json(url: str, data: dict[str, str] | None = None) -> dict[str, Any]:
-        body = urllib.parse.urlencode(data).encode() if data else None
-        req = urllib.request.Request(url, data=body, method="POST" if data else "GET")
+    def _default_fetch_json(url: str) -> dict[str, Any]:
+        req = urllib.request.Request(url, method="GET")
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def authorization_url(self, state: str, nonce: str) -> str:
-        params = {
-            "client_id": self.client_id, "redirect_uri": self.redirect_uri,
-            "response_type": "code", "scope": "openid email",
-            "state": state, "nonce": nonce, "prompt": "select_account",
-        }
-        return GOOGLE_AUTH_URL + "?" + urllib.parse.urlencode(params)
-
-    def exchange_code(self, code: str, nonce: str) -> dict[str, Any]:
-        token = self._fetch_json(GOOGLE_TOKEN_URL, {
-            "code": code, "client_id": self.client_id,
-            "client_secret": self.client_secret,
-            "redirect_uri": self.redirect_uri,
-            "grant_type": "authorization_code",
-        })
-        id_token = token.get("id_token")
-        if not id_token:
-            raise ValueError("no id_token in token response")
+    def verify(self, id_token: str) -> dict[str, Any]:
         if self._jwks is None or time.time() - self._jwks_fetched_at > 3600:
             self._jwks = self._fetch_json(GOOGLE_JWKS_URL)
             self._jwks_fetched_at = time.time()
-        return verify_rs256_id_token(id_token, self._jwks,
-                                     audience=self.client_id, nonce=nonce)
+        try:
+            return verify_rs256_id_token(id_token, self._jwks,
+                                         audience=self.client_id, nonce="")
+        except ValueError:
+            # Key rotation: refresh once and retry before rejecting.
+            self._jwks = self._fetch_json(GOOGLE_JWKS_URL)
+            self._jwks_fetched_at = time.time()
+            return verify_rs256_id_token(id_token, self._jwks,
+                                         audience=self.client_id, nonce="")
 
 
 # --------------------------------------------------------------------------
@@ -360,7 +351,6 @@ class Config:
     def __init__(self, env: dict[str, str] | None = None) -> None:
         env = os.environ if env is None else env
         self.google_client_id = env.get("GOOGLE_CLIENT_ID", "")
-        self.google_client_secret = env.get("GOOGLE_CLIENT_SECRET", "")
         self.public_base_url = env.get("PUBLIC_BASE_URL", "").rstrip("/")
         self.allowed_subs = {s.strip() for s in env.get("GOOGLE_ALLOWED_SUBS", "").split(",") if s.strip()}
         # FIRETV_TOKEN_HASHES="livingroom:<sha256hex>,kids:<sha256hex>"
@@ -379,9 +369,11 @@ class Config:
         self.port = int(env.get("PORT", str(DEFAULT_PORT)))
 
     @property
-    def oidc_configured(self) -> bool:
-        return bool(self.google_client_id and self.google_client_secret
-                    and self.public_base_url and self.allowed_subs)
+    def google_login_configured(self) -> bool:
+        # Client ID only; it is not a secret. An empty allowlist still
+        # accepts the login attempt so the sub lands in the audit log
+        # (auth_denied) for allowlist registration, but grants nothing.
+        return bool(self.google_client_id)
 
 
 class PublicState:
@@ -637,9 +629,13 @@ class PublicState:
 # --------------------------------------------------------------------------
 
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; "
-                               "style-src 'self'; img-src 'self' data:; "
-                               "connect-src 'self'; frame-ancestors 'none'; "
+    "Content-Security-Policy": "default-src 'self'; "
+                               "script-src 'self' https://accounts.google.com; "
+                               "style-src 'self' https://accounts.google.com; "
+                               "img-src 'self' data:; "
+                               "connect-src 'self' https://accounts.google.com; "
+                               "frame-src https://accounts.google.com; "
+                               "frame-ancestors 'none'; "
                                "base-uri 'self'; form-action 'self'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -661,7 +657,7 @@ class TorneHandler(BaseHTTPRequestHandler):
     state: PublicState = None  # type: ignore[assignment]
     config: Config = None  # type: ignore[assignment]
     public_dir: Path = DEFAULT_PUBLIC_DIR
-    oidc: OidcClient | None = None
+    google_verifier: GoogleIdTokenVerifier | None = None
     rate_limiter = RateLimiter()
     server_version = "torne-reservation"
     sys_version = ""
@@ -745,7 +741,7 @@ class TorneHandler(BaseHTTPRequestHandler):
             if not self.rate_limiter.allow(f"authfail:{self._client_ip()}", 30):
                 self._send_json({"error": "リクエストが多すぎます"}, status=429)
                 return None
-            self._send_json({"error": "ログインが必要です", "login_url": "/auth/login"},
+            self._send_json({"error": "ログインが必要です"},
                             status=401)
             return None
         return auth
@@ -766,11 +762,8 @@ class TorneHandler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._send_json({"status": "ok"})
             return
-        if path == "/auth/login":
-            self._auth_login()
-            return
-        if path == "/auth/callback":
-            self._auth_callback(parsed)
+        if path == "/auth/config":
+            self._send_json({"google_client_id": self.config.google_client_id})
             return
         if path == "/api/state":
             auth = self._require_auth()
@@ -787,6 +780,9 @@ class TorneHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/auth/google":
+            self._auth_google()
+            return
         if path == "/auth/logout":
             auth = self._require_auth()
             if auth is None:
@@ -843,45 +839,34 @@ class TorneHandler(BaseHTTPRequestHandler):
             "error": item.get("error"),
         }}, status=201)
 
-    # -- OIDC ----------------------------------------------------------------------
-    def _auth_login(self) -> None:
-        if self.oidc is None or not self.config.oidc_configured:
+    # -- Google login (GIS ID token) -------------------------------------------
+    def _auth_google(self) -> None:
+        if self.google_verifier is None or not self.config.google_login_configured:
             self._send_json({"error": "Googleログインは未設定です"}, status=503)
             return
-        state = secrets.token_urlsafe(24)
-        nonce = secrets.token_urlsafe(24)
-        cookie_value = f"{state}.{nonce}"
-        signature = hmac.new(self.config.session_secret.encode(),
-                             cookie_value.encode(), hashlib.sha256).hexdigest()
-        self._redirect(self.oidc.authorization_url(state, nonce), {
-            "Set-Cookie": f"oidc_state={cookie_value}.{signature}; Path=/auth; "
-                          "HttpOnly; Secure; SameSite=Lax; Max-Age=600"})
-
-    def _auth_callback(self, parsed: Any) -> None:
-        if self.oidc is None or not self.config.oidc_configured:
-            self._send_json({"error": "Googleログインは未設定です"}, status=503)
+        if not self.rate_limiter.allow(f"googlelogin:{self._client_ip()}", 30):
+            self._send_json({"error": "リクエストが多すぎます"}, status=429)
             return
-        params = parse_qs(parsed.query)
-        code = params.get("code", [""])[0]
-        state = params.get("state", [""])[0]
-        cookie = self._cookies().get("oidc_state", "")
-        parts = cookie.rsplit(".", 1)
-        valid_cookie = False
-        nonce = ""
-        if len(parts) == 2:
-            expected = hmac.new(self.config.session_secret.encode(),
-                                parts[0].encode(), hashlib.sha256).hexdigest()
-            valid_cookie = hmac.compare_digest(parts[1], expected)
-            if valid_cookie and "." in parts[0]:
-                cookie_state, nonce = parts[0].split(".", 1)
-                valid_cookie = hmac.compare_digest(cookie_state, state)
-        if not code or not valid_cookie:
+        origin = self.headers.get("Origin", "")
+        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
             self.state.audit.write("auth_failure", "google",
-                                   {"ip": self._client_ip(), "reason": "state"})
-            self._send_json({"error": "ログインに失敗しました"}, status=400)
+                                   {"ip": self._client_ip(), "reason": "origin"})
+            self._send_json({"error": "ログインに失敗しました"}, status=403)
+            return
+        body = self._read_body()
+        if body is None:
+            self._send_json({"error": "リクエストが大きすぎます"}, status=413)
             return
         try:
-            claims = self.oidc.exchange_code(code, nonce)
+            payload = json.loads(body.decode("utf-8") or "{}")
+            credential = payload.get("credential") if isinstance(payload, dict) else None
+            if not isinstance(credential, str) or not credential or len(credential) > 8192:
+                raise ValueError
+        except Exception:
+            self._send_json({"error": "JSONが不正です"}, status=400)
+            return
+        try:
+            claims = self.google_verifier.verify(credential)
         except Exception:
             self.state.audit.write("auth_failure", "google",
                                    {"ip": self._client_ip(), "reason": "token"})
@@ -896,7 +881,7 @@ class TorneHandler(BaseHTTPRequestHandler):
         actor = f"google:{sub}"
         session_id, csrf = self.state.create_session(actor)
         self.state.audit.write("login", actor, {"ip": self._client_ip()})
-        self._redirect("/", {
+        self._send_json({"status": "logged_in"}, extra_headers={
             "Set-Cookie": [
                 f"session={session_id}; Path=/; HttpOnly; Secure; "
                 f"SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}",
@@ -922,12 +907,10 @@ class TorneHandler(BaseHTTPRequestHandler):
         self._send(200, target.read_bytes(), STATIC_TYPES[target.suffix])
 
 
-def build_oidc(config: Config) -> OidcClient | None:
-    if not config.oidc_configured:
+def build_google_verifier(config: Config) -> GoogleIdTokenVerifier | None:
+    if not config.google_login_configured:
         return None
-    return OidcClient(client_id=config.google_client_id,
-                      client_secret=config.google_client_secret,
-                      redirect_uri=config.public_base_url + "/auth/callback")
+    return GoogleIdTokenVerifier(client_id=config.google_client_id)
 
 
 def run_server(config: Config | None = None,
@@ -937,7 +920,7 @@ def run_server(config: Config | None = None,
     TorneHandler.config = config
     TorneHandler.state = PublicState(data_dir, config)
     TorneHandler.public_dir = public_dir
-    TorneHandler.oidc = build_oidc(config)
+    TorneHandler.google_verifier = build_google_verifier(config)
     TorneHandler.rate_limiter = RateLimiter()
     server = ThreadingHTTPServer((config.bind_host, config.port), TorneHandler)
     server.daemon_threads = True

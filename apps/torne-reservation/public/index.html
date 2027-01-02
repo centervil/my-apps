@@ -18,6 +18,11 @@
   </div>
 </header>
 <div id="banner" role="alert" hidden></div>
+<section id="login" hidden>
+  <h2>ログイン</h2>
+  <p id="login-message">Googleアカウントでログインしてください。</p>
+  <div id="google-signin"></div>
+</section>
 <nav>
   <button class="focusable tab-btn" data-tab="epg">番組表</button>
   <button class="focusable tab-btn" data-tab="reservations">予約一覧</button>
@@ -62,6 +67,7 @@
     </div>
   </div>
 </div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="/app.js"></script>
 </body>
 </html>
