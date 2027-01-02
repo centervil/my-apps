@@ -193,4 +193,63 @@ class ManifestConfigTest {
         assertTrue(wearMain.contains("Manifest.permission.POST_NOTIFICATIONS"))
         assertTrue(wearMain.contains("requestNotificationPermissionIfNeeded()"))
     }
+
+    @Test
+    fun notificationPermissionRequestedOnLaunchForBothSides() {
+        // #298: both phone and wear update notifications are silently
+        // dropped on Android 13+ without POST_NOTIFICATIONS. Both
+        // MainActivity launch paths must request it, not only timers.
+        for (side in listOf("phone", "wear")) {
+            val manifest = rootFile("$side/src/main/AndroidManifest.xml").readText()
+            assertTrue(
+                "$side manifest must declare POST_NOTIFICATIONS",
+                manifest.contains("android.permission.POST_NOTIFICATIONS"),
+            )
+            val main = rootFile(
+                "$side/src/main/java/io/github/centervil/watchassistant/$side/MainActivity.kt",
+            ).readText()
+            assertTrue(
+                "$side MainActivity must reference POST_NOTIFICATIONS",
+                main.contains("Manifest.permission.POST_NOTIFICATIONS"),
+            )
+            assertTrue(
+                "$side MainActivity must request permissions",
+                main.contains("requestPermissions"),
+            )
+            assertTrue(
+                "$side MainActivity must log the notification permission result",
+                main.contains("notification_permission_result"),
+            )
+        }
+        val wearMain = rootFile(
+            "wear/src/main/java/io/github/centervil/watchassistant/wear/MainActivity.kt",
+        ).readText()
+        val launchBlock = functionBlock(wearMain, "private fun ensurePermissionThenStart()")
+        assertTrue(
+            "wear launch path must request POST_NOTIFICATIONS",
+            launchBlock.contains("Manifest.permission.POST_NOTIFICATIONS"),
+        )
+        assertTrue(
+            "wear launch path must call requestPermissions",
+            launchBlock.contains("requestPermissions"),
+        )
+    }
+
+    private fun functionBlock(source: String, signature: String): String {
+        val start = source.indexOf(signature)
+        assertTrue("missing function: $signature", start >= 0)
+        val bodyStart = source.indexOf('{', start)
+        assertTrue("missing function body: $signature", bodyStart >= 0)
+        var depth = 0
+        for (index in bodyStart until source.length) {
+            when (source[index]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(start, index + 1)
+                }
+            }
+        }
+        error("unclosed function: $signature")
+    }
 }

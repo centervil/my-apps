@@ -83,7 +83,7 @@
   通知は POST_NOTIFICATIONS 未要求で出ず、インストール確認は背景 startActivity 依存だった
 - [x] 65. phone / wear: Application.onCreate で定期ジョブ登録、MY_PACKAGE_REPLACED レシーバ
   （再登録＋即時チェック＋到達報告）、wear BOOT_COMPLETED レシーバ追加
-- [x] 66. phone MainActivity で POST_NOTIFICATIONS 要求。STATUS_PENDING_USER_ACTION は
+- [x] 66. phone / wear MainActivity 起動時に POST_NOTIFICATIONS 要求。STATUS_PENDING_USER_ACTION は
   タップで確認画面を開く通知に変更（背景起動廃止）。権限待ち・失敗も通知、通知不可はログ明記
 - [x] 67. 到達証明: 更新チェック時・更新直後に端末種別と現在バージョンをバックエンドへ報告
   （wear は Data Layer 経由で phone 中継）。unified-pwa に POST/GET /api/watch-assistant/version
@@ -92,3 +92,6 @@
 - [ ] 69. CI・qa/review 合格後マージ、タグ watch-assistant-v0.7.1、OCI 署名、Release 配布
 - [ ] 70. 本人がコンパニオンを一度開いた後、到達証明（GET /api/watch-assistant/version）で
   phone / wear のバージョン到達を確認
+- [x] 71. QAブロッカーB1対応: wear MainActivity の起動経路でも POST_NOTIFICATIONS を要求
+  （RECORD_AUDIO と同時にまとめて要求して requestPermissions の二重発行を回避）。
+  ManifestConfigTest で phone / wear 双方の manifest・MainActivity・起動経路を検証
