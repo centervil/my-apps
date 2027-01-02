@@ -428,6 +428,20 @@ class SshTransportTest(unittest.TestCase):
         )._download("/x")
         self.assertIn("--user u:p", seen[-1])
 
+    def test_env_file_friendly_wake_and_pad_spelling(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        adapter = relay_module.RealPS3Adapter(
+            {"PS3_WAKE_COMMAND": "/opt/wake.sh",
+             "PS3_TORNE_PAD_SEQUENCE": "left,circle+hold"},
+            work_dir=Path(tmp.name))
+        self.assertEqual(adapter.wake_command, ["/opt/wake.sh"])
+        self.assertEqual(adapter.pad_sequence, ["left", "circle|hold"])
+        adapter = relay_module.RealPS3Adapter(
+            {"PS3_WAKE_COMMAND": '["/opt/wake.sh", "--fast"]'},
+            work_dir=Path(tmp.name))
+        self.assertEqual(adapter.wake_command, ["/opt/wake.sh", "--fast"])
+
     def test_transport_validation_and_direct_default(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

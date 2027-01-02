@@ -164,9 +164,19 @@ class RealPS3Adapter(PS3Adapter):
         self.ftp_password = env.get("PS3_FTP_PASSWORD", "")
         self.manage_dir = env.get(
             "PS3_MANAGE_DIR", "/dev_hdd0/game/BCJB95006DATA/USRDIR/Manage")
-        self.wake_command = json.loads(env.get("PS3_WAKE_COMMAND", "[]"))
-        self.pad_sequence = [s.strip() for s in
-                             env.get("PS3_TORNE_PAD_SEQUENCE", "circle|hold").split(",")
+        # PS3_WAKE_COMMAND: JSON array, or a plain executable path (the plain
+        # form keeps shell/systemd env files free of quoting hazards).
+        wake_raw = env.get("PS3_WAKE_COMMAND", "").strip()
+        if wake_raw.startswith("["):
+            self.wake_command = json.loads(wake_raw)
+        elif wake_raw:
+            self.wake_command = [wake_raw]
+        else:
+            self.wake_command = []
+        # Pad steps use "+" for webMAN's "|" (e.g. circle+hold) so env files
+        # need no quoting; both spellings work.
+        self.pad_sequence = [s.strip().replace("+", "|") for s in
+                             env.get("PS3_TORNE_PAD_SEQUENCE", "circle+hold").split(",")
                              if s.strip()]
         self.dwell_seconds = float(env.get("PS3_TORNE_DWELL_SECONDS", "120"))
         self.exit_wait_seconds = float(env.get("PS3_EXIT_WAIT_SECONDS", "90"))
