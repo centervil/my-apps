@@ -323,7 +323,8 @@ class RealPS3Adapter(PS3Adapter):
 
 class RelayCore:
     def __init__(self, data_dir: Path, adapter: PS3Adapter,
-                 idle_off_seconds: float = 600.0) -> None:
+                 idle_off_seconds: float = 600.0,
+                 auto_start_worker: bool = True) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.adapter = adapter
@@ -342,6 +343,8 @@ class RelayCore:
                               {"epg": [], "recordings": [], "epg_updated_at": None})
         if not self.jobs_path.exists():
             atomic_write_json(self.jobs_path, [])
+        if auto_start_worker:
+            self._ensure_worker()
 
     @property
     def stopped(self) -> bool:
