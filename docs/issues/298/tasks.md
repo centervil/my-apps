@@ -76,3 +76,22 @@
 - [x] 61. 無言5秒許容・部分結果蓄積/継ぎ足し（`UtteranceAccumulator`）・フィラーのみ拒否（`FillerFilter`）
 - [x] 62. docs/issues/298/ requirements.md, design.md, tasks.md, README.md, 日本語開発ログ更新
 - [x] 63. 全単体テスト・ビルドの確認、PR 作成（Actions 見積り明記）
+
+## 追加: 自動更新が端末に届かない問題の恒久対策（v0.7.1）
+- [x] 64. 原因確定: v0.4.1 は定期ジョブ登録が MainActivity 起動時と BOOT_COMPLETED のみで、手動
+  インストール後に開かれず再起動も無かったため一度も登録されなかった（wear は BOOT レシーバ自体なし）。
+  通知は POST_NOTIFICATIONS 未要求で出ず、インストール確認は背景 startActivity 依存だった
+- [x] 65. phone / wear: Application.onCreate で定期ジョブ登録、MY_PACKAGE_REPLACED レシーバ
+  （再登録＋即時チェック＋到達報告）、wear BOOT_COMPLETED レシーバ追加
+- [x] 66. phone / wear MainActivity 起動時に POST_NOTIFICATIONS 要求。STATUS_PENDING_USER_ACTION は
+  タップで確認画面を開く通知に変更（背景起動廃止）。権限待ち・失敗も通知、通知不可はログ明記
+- [x] 67. 到達証明: 更新チェック時・更新直後に端末種別と現在バージョンをバックエンドへ報告
+  （wear は Data Layer 経由で phone 中継）。unified-pwa に POST/GET /api/watch-assistant/version
+  を追加し端末ごとの最新バージョンを保持
+- [x] 68. core テスト（VersionReport / 通知判定 / manifest 不変条件）とサーバーテスト追加
+- [ ] 69. CI・qa/review 合格後マージ、タグ watch-assistant-v0.7.1、OCI 署名、Release 配布
+- [ ] 70. 本人がコンパニオンを一度開いた後、到達証明（GET /api/watch-assistant/version）で
+  phone / wear のバージョン到達を確認
+- [x] 71. QAブロッカーB1対応: wear MainActivity の起動経路でも POST_NOTIFICATIONS を要求
+  （RECORD_AUDIO と同時にまとめて要求して requestPermissions の二重発行を回避）。
+  ManifestConfigTest で phone / wear 双方の manifest・MainActivity・起動経路を検証

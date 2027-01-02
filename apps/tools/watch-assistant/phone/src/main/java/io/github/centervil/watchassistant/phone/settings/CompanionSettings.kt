@@ -63,6 +63,18 @@ class CompanionSettings(context: Context) {
             prefs.edit().putBoolean(KEY_UPDATE_PERMISSION_PROMPTED, value).apply()
         }
 
+    var lastWearVersionName: String
+        get() = prefs.getString(KEY_LAST_WEAR_VERSION_NAME, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_LAST_WEAR_VERSION_NAME, value).apply()
+        }
+
+    var lastWearVersionCode: Long
+        get() = prefs.getLong(KEY_LAST_WEAR_VERSION_CODE, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_WEAR_VERSION_CODE, value).apply()
+        }
+
     var updateStatus: String
         get() = prefs.getString(KEY_UPDATE_STATUS, "").orEmpty()
         set(value) {
@@ -167,6 +179,8 @@ class CompanionSettings(context: Context) {
         private const val KEY_LAST_UPDATE_FAILURE = "last_update_failure_ms"
         private const val KEY_UPDATE_PERMISSION_PROMPTED = "update_permission_prompted"
         private const val KEY_UPDATE_STATUS = "update_status"
+        private const val KEY_LAST_WEAR_VERSION_NAME = "last_wear_version_name"
+        private const val KEY_LAST_WEAR_VERSION_CODE = "last_wear_version_code"
         private const val KEY_PROVISIONING_CODE = "provisioning_code"
         private const val KEY_PROVISIONING_ISSUED_AT = "provisioning_issued_at_ms"
         private const val KEY_PROVISIONING_FAILED_ATTEMPTS = "provisioning_failed_attempts"

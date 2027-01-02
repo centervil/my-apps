@@ -7,6 +7,8 @@ import io.github.centervil.watchassistant.core.ChatOutcomeClassifier
 import io.github.centervil.watchassistant.core.ClassifierAuditRecord
 import io.github.centervil.watchassistant.core.CompanionProtocol
 import io.github.centervil.watchassistant.core.ErrorCodes
+import io.github.centervil.watchassistant.core.VersionReport
+import io.github.centervil.watchassistant.core.VersionReportPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -262,6 +264,25 @@ class HttpBackendClient(
                 })
             }
             val body = JSONObject().put("records", arr).toString()
+            connection = openConnection(endpoint, "POST", apiToken).apply { doOutput = true }
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val parsed = parseJson(readBody(connection, code))
+            code in 200..299 && parsed?.optBoolean("ok", false) == true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /** Report current device version as update-reach proof (#298). */
+    fun postVersionReport(report: VersionReport): Boolean {
+        val endpoint = BackendEndpoint.versionReportUrl(baseUrl)
+        if (endpoint.isEmpty()) return false
+        var connection: HttpURLConnection? = null
+        return try {
+            val body = VersionReportPolicy.toJson(report)
             connection = openConnection(endpoint, "POST", apiToken).apply { doOutput = true }
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode

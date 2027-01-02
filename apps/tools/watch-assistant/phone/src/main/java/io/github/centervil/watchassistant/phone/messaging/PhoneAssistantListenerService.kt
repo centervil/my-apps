@@ -23,6 +23,7 @@ import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
 import io.github.centervil.watchassistant.phone.update.UpdateManager
 import io.github.centervil.watchassistant.phone.update.UpdateScheduler
+import io.github.centervil.watchassistant.phone.update.VersionReporter
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -45,6 +46,13 @@ class PhoneAssistantListenerService : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
         if (messageEvent.path == AssistantProtocol.PATH_LOG_UPLOAD) {
             handleLogUpload(messageEvent.data)
+            return
+        }
+        if (messageEvent.path == AssistantProtocol.PATH_VERSION_REPORT) {
+            val raw = String(messageEvent.data, Charsets.UTF_8)
+            executor.execute {
+                VersionReporter.relayWear(applicationContext, logger, raw)
+            }
             return
         }
         if (messageEvent.path != AssistantProtocol.PATH_REQUEST) return

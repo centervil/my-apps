@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -265,27 +266,28 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             REQUEST_RECORD_AUDIO -> {
-                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    permissionReadyAt = SystemClock.elapsedRealtime()
-                    startListening()
-                } else {
-                    setUiState(AssistantUiState.ERROR)
-                    centerView.text = "マイク権限が拒否されました"
-                    hintView.text = "設定で許可してください"
-                    retryButton.text = "権限を許可"
-                    retryButton.visibility = View.VISIBLE
-                    logger.log("permission_denied", meta = mapOf("permission" to "RECORD_AUDIO"))
+                handleMicrophonePermissionResult(
+                    grantResults.isNotEmpty() &&
+                        grantResults[0] == PackageManager.PERMISSION_GRANTED,
+                )
+            }
+            REQUEST_LAUNCH_PERMISSIONS -> {
+                val notificationIndex = permissions.indexOf(Manifest.permission.POST_NOTIFICATIONS)
+                if (notificationIndex >= 0) {
+                    logNotificationPermissionResult(
+                        grantResults.getOrNull(notificationIndex) ==
+                            PackageManager.PERMISSION_GRANTED,
+                    )
                 }
+                handleMicrophonePermissionResult(
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED,
+                )
             }
             REQUEST_POST_NOTIFICATIONS -> {
-                logger.log(
-                    "notification_permission_result",
-                    meta = mapOf(
-                        "granted" to (
-                            grantResults.isNotEmpty() &&
-                                grantResults[0] == PackageManager.PERMISSION_GRANTED
-                            ).toString(),
-                    ),
+                logNotificationPermissionResult(
+                    grantResults.isNotEmpty() &&
+                        grantResults[0] == PackageManager.PERMISSION_GRANTED,
                 )
             }
         }
@@ -824,16 +826,44 @@ class MainActivity : Activity() {
 
     private fun ensurePermissionThenStart() {
         retryButton.visibility = View.GONE
+        val missingPermissions = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            missingPermissions.add(Manifest.permission.RECORD_AUDIO)
             permissionReadyAt = 0L
             setUiState(AssistantUiState.ERROR)
             centerView.text = "マイク権限が必要です"
             hintView.text = "音声認識のために許可してください"
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
+        }
+        if (needsNotificationPermission()) {
+            missingPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (missingPermissions.isNotEmpty()) {
+            requestPermissions(missingPermissions.toTypedArray(), REQUEST_LAUNCH_PERMISSIONS)
             return
         }
         permissionReadyAt = launchStartedAt
         startListening()
+    }
+
+    private fun handleMicrophonePermissionResult(granted: Boolean) {
+        if (granted) {
+            permissionReadyAt = SystemClock.elapsedRealtime()
+            startListening()
+        } else {
+            setUiState(AssistantUiState.ERROR)
+            centerView.text = "マイク権限が拒否されました"
+            hintView.text = "設定で許可してください"
+            retryButton.text = "権限を許可"
+            retryButton.visibility = View.VISIBLE
+            logger.log("permission_denied", meta = mapOf("permission" to "RECORD_AUDIO"))
+        }
+    }
+
+    private fun logNotificationPermissionResult(granted: Boolean) {
+        logger.log(
+            "notification_permission_result",
+            meta = mapOf("granted" to granted.toString()),
+        )
     }
 
     private fun onRetryClicked() {
@@ -870,10 +900,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun needsNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+
     private fun requestNotificationPermissionIfNeeded() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (needsNotificationPermission()) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_POST_NOTIFICATIONS)
         }
     }
@@ -1620,6 +1653,7 @@ class MainActivity : Activity() {
         const val EXTRA_QUEUE_REPLY_ID = "queue_reply_id"
         private const val REQUEST_RECORD_AUDIO = 1001
         private const val REQUEST_POST_NOTIFICATIONS = 1002
+        private const val REQUEST_LAUNCH_PERMISSIONS = 1003
         private const val TIMER_TICK_MILLIS = 250L
         private const val STOPWATCH_TICK_MILLIS = 100L
         private const val THROW_IN_AUTO_FINISH_MILLIS = 2200L

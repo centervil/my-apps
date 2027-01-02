@@ -1,6 +1,9 @@
 package io.github.centervil.watchassistant.phone
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -90,6 +93,16 @@ class MainActivity : Activity() {
             textSize = 14f
             text = "更新状態: " + settings.updateStatus.ifBlank { "未確認" }
         }
+        val versionView = TextView(this).apply {
+            textSize = 14f
+            val own = try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "不明"
+            } catch (_: Throwable) {
+                "不明"
+            }
+            val wear = settings.lastWearVersionName.ifBlank { "未受信" }
+            text = "バージョン: スマホ v$own / ウォッチ v$wear"
+        }
         val scroll = ScrollView(this).apply {
             addView(root)
             layoutParams = LinearLayout.LayoutParams(
@@ -108,8 +121,20 @@ class MainActivity : Activity() {
         root.addView(saveButton)
         root.addView(statusView)
         root.addView(updateStatusView)
+        root.addView(versionView)
         setContentView(scroll)
         urlInput.visibility = View.VISIBLE
+        // Update confirmations/failures are notifications; without this
+        // grant they are silently dropped on Android 13+ (#298).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS,
+            )
+        }
         updateManager.checkOnLaunch(
             trigger = "launch",
             onStatus = { message ->
@@ -120,6 +145,21 @@ class MainActivity : Activity() {
                 }
             },
         )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            EventLogger(this).log(
+                "notification_permission_result",
+                meta = mapOf("result" to if (granted) "granted" else "denied"),
+            )
+        }
     }
 
     override fun onDestroy() {
@@ -136,5 +176,9 @@ class MainActivity : Activity() {
         settings.save(normalized, tokenInput.text?.toString()?.trim().orEmpty())
         urlInput.setText(normalized)
         statusView.text = "設定済み（保存しました）"
+    }
+
+    private companion object {
+        const val REQUEST_POST_NOTIFICATIONS = 1001
     }
 }

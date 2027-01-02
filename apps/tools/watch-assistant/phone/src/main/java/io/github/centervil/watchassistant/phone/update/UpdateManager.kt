@@ -1,9 +1,5 @@
 package io.github.centervil.watchassistant.phone.update
 
-import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -75,6 +71,12 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
             return UpdateCheckOutcome.SKIPPED_IN_PROGRESS
         }
         try {
+            // Reach proof first: even a throttled or failing check shows
+            // which version is actually running on this device (#298).
+            try {
+                VersionReporter.reportPhone(appContext, logger, trigger)
+            } catch (_: Throwable) {
+            }
             val now = System.currentTimeMillis()
             if (!UpdatePolicy.shouldCheck(
                     nowMillis = now,
@@ -394,45 +396,8 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
         }
     }
 
-    private fun notifyInstallPermissionRequired(): Boolean {
-        return try {
-            val manager =
-                appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "更新", NotificationManager.IMPORTANCE_DEFAULT),
-                )
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                return false
-            }
-            val intent = installPermissionIntent()
-            val pendingIntent = PendingIntent.getActivity(
-                appContext,
-                22,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val notification = Notification.Builder(appContext, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("更新の許可が必要です")
-                .setContentText("「不明なアプリのインストール」を許可すると自動更新されます")
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .build()
-            manager.notify(PERMISSION_NOTIFICATION_ID, notification)
-            true
-        } catch (t: Throwable) {
-            logger.log(
-                AssistantEvents.UPDATE_PERMISSION_REQUIRED,
-                meta = mapOf("trigger" to "auto", "result" to "notify_error"),
-            )
-            false
-        }
-    }
+    private fun notifyInstallPermissionRequired(): Boolean =
+        UpdateNotifier.notifyPermissionRequired(appContext, logger, installPermissionIntent())
 
     private fun installPermissionIntent(): Intent =
         Intent(
@@ -606,8 +571,6 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
     }
 
     companion object {
-        private const val CHANNEL_ID = "companion_updates"
-        private const val PERMISSION_NOTIFICATION_ID = 4002
         private val checkInProgress = AtomicBoolean(false)
     }
 }

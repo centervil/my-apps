@@ -173,6 +173,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             manga_read_state_path=self.root / "manga-read-state.json",
             health_path=self.root / "health.json",
             classifier_audit_path=self.root / "classifier-audit.jsonl",
+            watch_assistant_versions_path=self.root / "watch-assistant-versions.json",
         )
 
     def start_server(self, config: server.Config | None = None):
@@ -242,6 +243,68 @@ class UnifiedPwaServerTest(unittest.TestCase):
         result = server.append_classifier_audit(
             cfg, threading.Lock(), {"records": [old]}, now_ms=now_ms)
         self.assertEqual(1, result["stored"])  # only r1 remains
+
+    def test_watch_assistant_version_reach_proof(self) -> None:
+        httpd, thread, base = self.start_server()
+        try:
+            status, body = self.get_json(f"{base}/api/watch-assistant/version")
+            self.assertEqual(200, status)
+            self.assertEqual({}, body["devices"])
+
+            now_ms = 1_800_000_000_000
+            status, body = self.post_json(
+                f"{base}/api/watch-assistant/version",
+                {"device": "phone", "versionName": "0.7.1",
+                 "versionCode": 701, "trigger": "package_replaced",
+                 "reportedAtEpochMs": now_ms})
+            self.assertEqual(200, status)
+            self.assertTrue(body["ok"])
+
+            status, body = self.post_json(
+                f"{base}/api/watch-assistant/version",
+                {"device": "wear", "versionName": "0.4.1",
+                 "versionCode": 401, "trigger": "periodic_worker",
+                 "reportedAtEpochMs": now_ms})
+            self.assertEqual(200, status)
+
+            # Invalid reports are rejected, not stored.
+            for bad in (
+                {"device": "tablet", "versionName": "0.7.1",
+                 "versionCode": 701, "trigger": "launch",
+                 "reportedAtEpochMs": now_ms},
+                {"device": "phone", "versionName": "latest",
+                 "versionCode": 701, "trigger": "launch",
+                 "reportedAtEpochMs": now_ms},
+                {"device": "phone", "versionName": "0.7.1",
+                 "versionCode": "701", "trigger": "launch",
+                 "reportedAtEpochMs": now_ms},
+            ):
+                status, _ = self.post_json(
+                    f"{base}/api/watch-assistant/version", bad)
+                self.assertEqual(400, status)
+
+            status, body = self.get_json(f"{base}/api/watch-assistant/version")
+            self.assertEqual(200, status)
+            self.assertEqual("0.7.1", body["devices"]["phone"]["versionName"])
+            self.assertEqual(
+                "package_replaced", body["devices"]["phone"]["trigger"])
+            self.assertEqual("0.4.1", body["devices"]["wear"]["versionName"])
+        finally:
+            self.stop_server(httpd, thread)
+        # Latest per device wins; history is capped.
+        cfg = self.make_config()
+        for i in range(server.WATCH_ASSISTANT_HISTORY_MAX + 5):
+            server.record_watch_assistant_version(
+                cfg, threading.Lock(),
+                {"device": "phone", "versionName": "0.7.1",
+                 "versionCode": 701, "trigger": "launch",
+                 "reportedAtEpochMs": 1_800_000_000_000 + i},
+                now_ms=1_800_000_000_000 + i)
+        state = json.loads(
+            (self.root / "watch-assistant-versions.json").read_text(
+                encoding="utf-8"))
+        self.assertEqual(
+            server.WATCH_ASSISTANT_HISTORY_MAX, len(state["history"]))
 
     def test_healthz(self) -> None:
         httpd, thread, base = self.start_server()

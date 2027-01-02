@@ -22,6 +22,8 @@ existing data sources without becoming a source of truth itself:
 - GET  /api/muse-queue/item?id=<id>  (queue status/reply for companion)
 - POST /api/muse-queue/ack  (mark an answered queue item as read)
 - POST /api/classifier-audit/records (classifier improvement-loop records, #346)
+- POST /api/watch-assistant/version (device version reach proof, #298)
+- GET  /api/watch-assistant/version (latest reported version per device)
 
 Data paths and the OpenCode Web API endpoint are configured via environment
 variables. Missing or corrupt data files never crash the server; they are
@@ -807,6 +809,9 @@ class Config:
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
     health_path: Path = APP_DIR / "data" / "health.json"
     classifier_audit_path: Path = APP_DIR / "data" / "classifier-audit.jsonl"
+    watch_assistant_versions_path: Path = (
+        APP_DIR / "data" / "watch-assistant-versions.json"
+    )
     decision_service_url: str = ""
     decision_service_token: str = field(default="", repr=False)
     decision_mode: str = DEFAULT_DECISION_MODE
@@ -896,6 +901,10 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         ),
         classifier_audit_path=path_value(
             "CLASSIFIER_AUDIT_PATH", evidence_dir / "classifier-audit.jsonl"
+        ),
+        watch_assistant_versions_path=path_value(
+            "WATCH_ASSISTANT_VERSIONS_PATH",
+            evidence_dir / "watch-assistant-versions.json",
         ),
         manga_read_state_path=path_value(
             "MANGA_READ_STATE_PATH", evidence_dir / "manga-read-state.json"
@@ -2458,6 +2467,101 @@ def append_classifier_audit(
             path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in merged))
     print(f"classifier-audit accepted={len(fresh)} stored={len(merged)}", flush=True)
     return {"ok": True, "accepted": len(fresh), "stored": len(merged)}
+
+
+# --- Watch Assistant version reach proof (#298) -----------------------------
+# Devices report {device, versionName, versionCode, trigger,
+# reportedAtEpochMs} on every update check and right after an update is
+# applied. Only the latest report per device plus a capped history are
+# kept, so "did the distributed build reach the device" is answerable
+# without inferring from download counts. No secrets/utterances here.
+
+WATCH_ASSISTANT_DEVICES = {"phone", "wear"}
+WATCH_ASSISTANT_TRIGGERS = {
+    "launch", "service", "periodic_worker", "package_replaced",
+    "boot", "manual", "other",
+}
+WATCH_ASSISTANT_VERSION_RE = re.compile(
+    r"^v?[0-9]+(\.[0-9]+){0,3}(-[A-Za-z0-9.]+)?$"
+)
+WATCH_ASSISTANT_HISTORY_MAX = 100
+
+
+def _sanitize_watch_assistant_version(
+    payload: dict[str, Any], now_ms: int
+) -> dict[str, Any] | None:
+    device = payload.get("device")
+    version_name = payload.get("versionName")
+    version_code = payload.get("versionCode")
+    trigger = payload.get("trigger")
+    reported_at = payload.get("reportedAtEpochMs")
+    if device not in WATCH_ASSISTANT_DEVICES:
+        return None
+    if not isinstance(version_name, str) or len(version_name) > 32 \
+            or not WATCH_ASSISTANT_VERSION_RE.match(version_name):
+        return None
+    if not isinstance(version_code, int) or isinstance(version_code, bool) \
+            or not 0 <= version_code <= 2_100_000_000:
+        return None
+    if not isinstance(reported_at, int) or isinstance(reported_at, bool) \
+            or reported_at <= 0:
+        return None
+    return {
+        "device": device,
+        "versionName": version_name,
+        "versionCode": version_code,
+        "trigger": trigger if trigger in WATCH_ASSISTANT_TRIGGERS else "other",
+        "reportedAtEpochMs": reported_at,
+        "receivedAtEpochMs": now_ms,
+    }
+
+
+def _load_watch_assistant_versions(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"devices": {}, "history": []}
+    if not isinstance(data, dict):
+        return {"devices": {}, "history": []}
+    devices = data.get("devices")
+    history = data.get("history")
+    return {
+        "devices": devices if isinstance(devices, dict) else {},
+        "history": history if isinstance(history, list) else [],
+    }
+
+
+def record_watch_assistant_version(
+    config: Config, lock: threading.Lock, payload: dict[str, Any],
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    now = now_ms if now_ms is not None else int(
+        datetime.now(JST).timestamp() * 1000)
+    record = _sanitize_watch_assistant_version(payload, now)
+    if record is None:
+        raise BadRequestError(400, "invalid version report")
+    with lock:
+        state = _load_watch_assistant_versions(
+            config.watch_assistant_versions_path)
+        state["devices"][record["device"]] = record
+        state["history"] = (state["history"] + [record])[
+            -WATCH_ASSISTANT_HISTORY_MAX:]
+        _atomic_write_text(
+            config.watch_assistant_versions_path,
+            json.dumps(state, ensure_ascii=False) + "\n",
+        )
+    print(
+        f"watch-assistant-version device={record['device']} "
+        f"version={record['versionName']} trigger={record['trigger']}",
+        flush=True,
+    )
+    return {"ok": True, "device": record["device"],
+            "versionName": record["versionName"]}
+
+
+def watch_assistant_versions(config: Config) -> dict[str, Any]:
+    state = _load_watch_assistant_versions(config.watch_assistant_versions_path)
+    return {"ok": True, "devices": state["devices"]}
 
 
 def recent_activity(config: Config, limit: int = 100) -> list[dict[str, Any]]:
@@ -4157,6 +4261,11 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                     payload,
                 )
                 self._send_json(200, result)
+            elif path == "/api/watch-assistant/version":
+                self._send_json(
+                    200,
+                    watch_assistant_versions(self.unified_server.config),
+                )
             elif path == "/api/screen-state":
                 self._send_json(
                     200,
@@ -4284,6 +4393,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/classifier-audit/records":
                 payload = self._read_json_body()
                 result = append_classifier_audit(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/watch-assistant/version":
+                payload = self._read_json_body()
+                result = record_watch_assistant_version(
                     self.unified_server.config,
                     self.unified_server.queue_lock,
                     payload,

@@ -12,6 +12,7 @@ class CompanionBootReceiver : BroadcastReceiver() {
         val logger = EventLogger(context)
         logger.log("boot_received")
         UpdateScheduler.enqueuePeriodic(context, logger)
+        UpdateScheduler.enqueueImmediate(context, logger)
         CompanionHubService.startIfNeeded(context)
     }
 }
