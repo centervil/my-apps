@@ -176,7 +176,6 @@ class MainActivity : Activity() {
         logger.log(AssistantEvents.APP_START, meta = mapOf("source" to source))
         updateManager.checkOnLaunch(
             trigger = "launch",
-            onUpdateAvailable = {},
             onStatus = {},
         )
         val debugUiApplied = DebugUtterance.applyUiDirective(intent, logger) { state, text, seconds ->
@@ -207,7 +206,6 @@ class MainActivity : Activity() {
         UpdateScheduler.enqueuePeriodic(applicationContext, logger)
         updateManager.checkOnLaunch(
             trigger = "relaunch",
-            onUpdateAvailable = {},
             onStatus = {},
         )
         val debugUiApplied = DebugUtterance.applyUiDirective(intent, logger) { state, text, seconds ->

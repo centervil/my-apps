@@ -21,7 +21,9 @@ import io.github.centervil.watchassistant.phone.hub.ThreeStageOutcome
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
+import io.github.centervil.watchassistant.core.WearUpdateRelayProtocol
 import io.github.centervil.watchassistant.phone.update.UpdateManager
+import io.github.centervil.watchassistant.phone.update.WearUpdateRelay
 import io.github.centervil.watchassistant.phone.update.UpdateScheduler
 import io.github.centervil.watchassistant.phone.update.VersionReporter
 import org.json.JSONObject
@@ -30,6 +32,7 @@ import java.util.concurrent.Executors
 class PhoneAssistantListenerService : WearableListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var updateManager: UpdateManager
+    private lateinit var wearUpdateRelay: WearUpdateRelay
     private lateinit var logger: EventLogger
     private lateinit var store: CompanionHubStore
 
@@ -39,6 +42,7 @@ class PhoneAssistantListenerService : WearableListenerService() {
         store = CompanionHubStore(applicationContext)
         ProvisioningManager(applicationContext, logger).ensureCode()
         updateManager = UpdateManager(applicationContext, logger)
+        wearUpdateRelay = WearUpdateRelay(applicationContext, logger)
         UpdateScheduler.enqueuePeriodic(applicationContext, logger)
         updateManager.checkOnLaunch(trigger = "service")
     }
@@ -50,9 +54,43 @@ class PhoneAssistantListenerService : WearableListenerService() {
         }
         if (messageEvent.path == AssistantProtocol.PATH_VERSION_REPORT) {
             val raw = String(messageEvent.data, Charsets.UTF_8)
+            val sourceNodeId = messageEvent.sourceNodeId
             executor.execute {
                 VersionReporter.relayWear(applicationContext, logger, raw)
+                // Piggyback: a watch that reports its version is
+                // reachable over Bluetooth right now, which is exactly
+                // when a relayed update can be delivered (#298).
+                val wearVersion = try {
+                    JSONObject(raw).optString("versionName", "")
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (wearVersion.isNotEmpty()) {
+                    wearUpdateRelay.checkAndRelay(
+                        nodeId = sourceNodeId,
+                        wearVersion = wearVersion,
+                        trigger = "version_report",
+                        force = false,
+                    )
+                }
             }
+            return
+        }
+        if (messageEvent.path == WearUpdateRelayProtocol.PATH_UPDATE_REQUEST) {
+            val raw = String(messageEvent.data, Charsets.UTF_8)
+            val obj = try {
+                JSONObject(raw)
+            } catch (_: Throwable) {
+                return
+            }
+            val wearVersion = obj.optString("version", "")
+            if (wearVersion.isEmpty()) return
+            wearUpdateRelay.checkAndRelay(
+                nodeId = messageEvent.sourceNodeId,
+                wearVersion = wearVersion,
+                trigger = obj.optString("trigger", "watch_request"),
+                force = true,
+            )
             return
         }
         if (messageEvent.path != AssistantProtocol.PATH_REQUEST) return
@@ -106,6 +144,7 @@ class PhoneAssistantListenerService : WearableListenerService() {
 
     override fun onDestroy() {
         updateManager.shutdown()
+        wearUpdateRelay.shutdown()
         executor.shutdown()
         super.onDestroy()
     }
