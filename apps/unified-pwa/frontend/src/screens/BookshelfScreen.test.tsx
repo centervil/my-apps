@@ -92,7 +92,14 @@ describe("BookshelfScreen", () => {
     // 話数は情報側へ。長いボタンでタイトル・情報が潰れない形。
     expect(screen.queryByText(/読む（/)).toBeNull();
     expect(screen.getAllByText("読む").length).toBe(2);
-    expect(screen.getByText(/未読1話（次は#331）/)).toBeTruthy();
+    // 情報はカテゴリごとに行を分ける（2027-01-02 本人指摘）。
+    // 「・」等の区切りで別カテゴリを1文に混ぜない。
+    expect(screen.getAllByText("未読1話").length).toBeGreaterThan(0);
+    expect(screen.getByText("次は#331")).toBeTruthy();
+    expect(screen.getAllByText("サイト：マガポケ").length).toBe(2);
+    for (const li of document.querySelectorAll("li")) {
+      expect(li.textContent).not.toContain("・");
+    }
   });
 
   describe("range mark on return", () => {

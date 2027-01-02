@@ -111,6 +111,9 @@ interface SeriesGroup {
 // 下段は操作ボタンだけの行にする。「読む（第二百四十話）」のような
 // 長いボタンは場所を取るので、ボタンは「読む」だけにして話数は
 // 情報側に出す。
+// 情報はカテゴリごとに行を分ける。「・」等の区切りで既読位置・
+// サイト・次話・消費条件・更新曜日を1文に混ぜない
+// （2027-01-02 本人指摘。判定基準は my-environment のQA憲章2.2）。
 function SeriesThumb({ group }: { group: SeriesGroup }) {
   const sx = { width: 72, height: 54, borderRadius: 1.5, flexShrink: 0 } as const;
   return group.thumb ? (
@@ -342,10 +345,22 @@ export default function BookshelfScreen({
 
   return (
     <Box>
-      <Typography variant="h6" component="h2" sx={{ mb: 1 }}>
-        本棚（{groups.length}作品・未読{unreadTotal}話
-        {unknownTotal ? `・申告待ち${unknownTotal}作品` : ""}）
+      <Typography variant="h6" component="h2">
+        本棚
       </Typography>
+      <Box sx={{ mb: 1 }}>
+        <Typography color="text.secondary" variant="body2">
+          {groups.length}作品
+        </Typography>
+        <Typography color="text.secondary" variant="body2">
+          未読{unreadTotal}話
+        </Typography>
+        {unknownTotal > 0 && (
+          <Typography color="text.secondary" variant="body2">
+            申告待ち{unknownTotal}作品
+          </Typography>
+        )}
+      </Box>
       {pendingRead && (
         <Alert severity="info" sx={{ mb: 2 }}
                onClose={() => { setPendingRead(null); savePendingRead(null); }}>
@@ -530,29 +545,52 @@ export default function BookshelfScreen({
                   <Typography color="text.secondary" variant="body2"
                               sx={cardMetaSx}>
                     読んだ最新：{positionLabel(group)}
-                    {group.site ? ` ・ ${group.site}` : ""}
                   </Typography>
+                  {group.site && (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
+                      サイト：{group.site}
+                    </Typography>
+                  )}
                   {group.unread.length > 0 ? (
                     <Typography color="text.secondary" variant="body2"
                                 sx={cardMetaSx}>
                       未読{group.unread.length}話
-                      {group.unread[0].episode
-                        ? `（次は${group.unread[0].episode}）` : ""}
                     </Typography>
-                  ) : group.favorite?.next_episode ? (
+                  ) : null}
+                  {group.unread.length > 0 && group.unread[0].episode && (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
+                      次は{group.unread[0].episode}
+                    </Typography>
+                  )}
+                  {group.unread.length === 0 && group.favorite?.next_episode && (
                     <Typography color="text.secondary" variant="body2"
                                 sx={cardMetaSx}>
                       次は{group.favorite.next_episode}
-                      {group.favorite.next_kind === "ticket"
-                        ? "（チケットで読める）"
-                        : group.favorite.next_kind === "point"
-                          ? `（ポイント${group.favorite.next_point ?? ""}）`
-                          : ""}
-                      {group.favorite.free_update_text
-                        ? `・無料話更新：${group.favorite.free_update_text}`
-                        : ""}
                     </Typography>
-                  ) : null}
+                  )}
+                  {group.unread.length === 0 && group.favorite?.next_episode &&
+                    group.favorite.next_kind === "ticket" && (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
+                      チケットで読める
+                    </Typography>
+                  )}
+                  {group.unread.length === 0 && group.favorite?.next_episode &&
+                    group.favorite.next_kind === "point" && (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
+                      ポイント{group.favorite.next_point ?? ""}
+                    </Typography>
+                  )}
+                  {group.unread.length === 0 && group.favorite?.next_episode &&
+                    group.favorite.free_update_text && (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
+                      無料話更新：{group.favorite.free_update_text}
+                    </Typography>
+                  )}
                   {group.favorite && !group.favorite.identified && (
                     <Chip label="申告待ち" size="small" color="warning"
                           sx={{ mt: 0.5 }} />

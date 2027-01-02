@@ -38,12 +38,20 @@ function WaitingRow({
         <ListItemText
           primary={splitTitle(item.title).head}
           secondary={
-            [
-              splitTitle(item.title).detail,
-              item.due ? `期限：${item.due}` : "",
-            ]
-              .filter(Boolean)
-              .join("　") || undefined
+            splitTitle(item.title).detail || item.due ? (
+              <>
+                {splitTitle(item.title).detail && (
+                  <Box component="span" sx={{ display: "block" }}>
+                    {splitTitle(item.title).detail}
+                  </Box>
+                )}
+                {item.due && (
+                  <Box component="span" sx={{ display: "block" }}>
+                    期限：{item.due}
+                  </Box>
+                )}
+              </>
+            ) : undefined
           }
           slotProps={{ primary: { sx: { fontWeight: 600, overflowWrap: "anywhere" } } }}
         />
