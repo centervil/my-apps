@@ -52,7 +52,7 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
             val outcome = runCheckSynchronous(
                 trigger = trigger,
                 isForeground = true,
-                force = trigger == "launch",
+                force = UpdatePolicy.isManualTrigger(trigger),
                 onUpdateAvailable = onUpdateAvailable,
                 onStatus = onStatus,
             )

@@ -21,6 +21,7 @@ import io.github.centervil.watchassistant.phone.hub.ThreeStageOutcome
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 import io.github.centervil.watchassistant.phone.provision.ProvisioningManager
 import io.github.centervil.watchassistant.phone.settings.CompanionSettings
+import io.github.centervil.watchassistant.core.UpdateLogForwardPolicy
 import io.github.centervil.watchassistant.core.WearUpdateRelayProtocol
 import io.github.centervil.watchassistant.phone.update.UpdateManager
 import io.github.centervil.watchassistant.phone.update.WearUpdateRelay
@@ -91,6 +92,11 @@ class PhoneAssistantListenerService : WearableListenerService() {
                 trigger = obj.optString("trigger", "watch_request"),
                 force = true,
             )
+            // The same manual long-press also drives the phone's own
+            // update check (forced). Otherwise the phone only ever
+            // checks on the throttled "service" trigger and stays on
+            // the old version while the watch moves (#298).
+            updateManager.checkOnLaunch(trigger = "watch_request")
             return
         }
         if (messageEvent.path != AssistantProtocol.PATH_REQUEST) return
@@ -158,13 +164,60 @@ class PhoneAssistantListenerService : WearableListenerService() {
                 if (!logsDir.exists()) logsDir.mkdirs()
                 val logFile = java.io.File(logsDir, "received_watch.log")
                 logFile.appendText("--- Upload at ${obj.optLong("timestamp")} ---\n", Charsets.UTF_8)
+                val lines = mutableListOf<String>()
                 val arr = obj.optJSONArray("logs")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
-                        logFile.appendText(arr.getString(i) + "\n", Charsets.UTF_8)
+                        val line = arr.getString(i)
+                        lines += line
+                        logFile.appendText(line + "\n", Charsets.UTF_8)
                     }
                 }
+                forwardWearUpdateLines(lines)
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Re-logs new watch `update_*` lines into the phone log so the
+     * watch install outcome (status/message/session) is observable
+     * from the phone surface; the watch-local log and
+     * received_watch.log are both app-private and unreadable from
+     * the background (#298). Only allowlisted keys survive, and the
+     * resent window is deduplicated by persisted keys.
+     */
+    private fun forwardWearUpdateLines(lines: List<String>) {
+        val prefs = applicationContext.getSharedPreferences(
+            "wear_update_log_dedupe",
+            android.content.Context.MODE_PRIVATE,
+        )
+        val seenKeys = prefs.getString("seen_keys", "")
+            ?.split("\n")
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
+        val (fresh, updatedSeen) = UpdateLogForwardPolicy.selectNewUpdateLines(lines, seenKeys)
+        if (fresh.isEmpty()) return
+        prefs.edit().putString("seen_keys", updatedSeen.joinToString("\n")).apply()
+        for (line in fresh) {
+            val meta = mutableMapOf<String, String>()
+            try {
+                val obj = JSONObject(line)
+                for (key in UpdateLogForwardPolicy.ALLOWED_KEYS) {
+                    if (key == "event") continue
+                    val value = obj.optString(key, "")
+                    if (value.isNotEmpty()) meta[key] = value.take(300)
+                }
+                meta["source"] = "wear"
+                logger.log(
+                    "wear_" + obj.optString("event", "update_unknown"),
+                    meta = meta,
+                )
+            } catch (_: Throwable) {
+                logger.log(
+                    "wear_update_unparsable",
+                    meta = mapOf("source" to "wear"),
+                )
             }
         }
     }
