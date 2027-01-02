@@ -403,9 +403,20 @@ export default function BookshelfScreen({
 
   const openEpisode = (group: SeriesGroup, href: string) => {
     logEvent("link_open", { href: href.slice(0, 300) });
-    const episodes = group.unread
+    const episodes: PendingRead["episodes"] = group.unread
       .filter((item) => item.episode)
       .map((item) => ({ episode: item.episode as string, url: item.url, id: String(item.id) }));
+    if (!episodes.length) {
+      // 未読カードが無い作品（次の話がポイント消費等で「いま読める」に
+      // 出ない場合。2027-01-03 本人指摘: 川柳少女）も、購読中から開いて
+      // ポイントで先を読んだら同じ帯で記録できるよう、次の話を候補に
+      // する。次の話が分からなければ既読位置の次を生成する。
+      const next = group.favorite?.next_episode
+        || (group.favorite?.position_episode
+          ? nextEpisodeLabels(group.favorite.position_episode, 1)[0]
+          : undefined);
+      if (next) episodes.push({ episode: next });
+    }
     if (episodes.length) {
       savePendingRead({
         series: group.series,
