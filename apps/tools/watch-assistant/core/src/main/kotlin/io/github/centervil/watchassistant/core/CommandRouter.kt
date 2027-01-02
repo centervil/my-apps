@@ -96,6 +96,23 @@ object CommandRouter {
         "終わる", "かかる", "会議", "予定", "出発", "到着", "着く", "電車", "バス", "天気", "映画", "ゲーム", "動画",
     )
 
+    // 挙動について話している発話（フィードバック・感想・不具合報告）。
+    // 「タイマー開くのはいいんだけど自作アプリが出てくる」のような発話を
+    // キーワードだけでタイマー命令と誤判定しないための除外。
+    internal val FEEDBACK_MARKER_WORDS = listOf(
+        "フィードバック", "エラー", "おかしい", "変だ", "変な", "言ったら", "って言",
+        "出てくる", "一瞬", "自作", "けど", "のに", "開くのは", "感じが", "直してほしい",
+    )
+
+    // 時間・時刻が取れない短い命令形だけをローカルエラーにする。
+    // それ以外（長い文・感想・質問）は判定側へ回す。
+    private val TIMER_COMMAND_WORDS = listOf(
+        "かけて", "セット", "開始", "スタート", "つけて", "起動", "開いて", "お願い", "ください",
+    )
+    private val ALARM_COMMAND_WORDS = listOf(
+        "かけて", "セット", "開始", "つけて", "起動", "開いて", "お願い", "ください", "起こして", "おこして",
+    )
+
     fun route(rawText: String, stopwatchActive: Boolean = false): RouteDecision {
         val text = rawText.trim()
         if (text.isEmpty()) return RouteDecision.Empty
@@ -104,6 +121,10 @@ object CommandRouter {
         val compact = normalized.replace(Regex("[\\s、。,.!！?？]+"), "")
 
         if (META_EXCLUSION_KEYWORDS.any { compact.contains(it) }) {
+            return RouteDecision.AskBackend(text)
+        }
+
+        if (FEEDBACK_MARKER_WORDS.any { compact.contains(it) }) {
             return RouteDecision.AskBackend(text)
         }
 
@@ -139,7 +160,11 @@ object CommandRouter {
             if (seconds != null) {
                 return RouteDecision.SetTimer(seconds, ReplyTextFormatter.timerStarted(seconds))
             }
-            if (compact.contains("教えて") || compact.contains("知りたい") || compact.endsWith("とは")) {
+            // 時間が取れない場合は、短い命令形のときだけローカルエラー。
+            // 長い文や感想・質問はタイマー命令と決めつけず判定側へ回す。
+            val isShortCommand = compact.length <= 14 &&
+                (TIMER_COMMAND_WORDS.any { compact.contains(it) } || compact == "タイマー")
+            if (!isShortCommand) {
                 return RouteDecision.AskBackend(text)
             }
             return RouteDecision.LocalError("タイマーの時間を認識できませんでした")
@@ -149,7 +174,14 @@ object CommandRouter {
             ALARM_RING_REGEX.containsMatchIn(normalized)
         ) {
             val time = JapaneseTimeParser.parseAlarmTime(text)
-                ?: return RouteDecision.LocalError("アラームの時刻を認識できませんでした")
+            if (time == null) {
+                val isShortCommand = compact.length <= 14 &&
+                    (ALARM_COMMAND_WORDS.any { compact.contains(it) } || compact == "アラーム")
+                if (!isShortCommand) {
+                    return RouteDecision.AskBackend(text)
+                }
+                return RouteDecision.LocalError("アラームの時刻を認識できませんでした")
+            }
             return RouteDecision.SetAlarm(time.hour, time.minute, ReplyTextFormatter.alarmSet(time.hour, time.minute))
         }
 

@@ -44,6 +44,9 @@ class UtteranceAccumulator {
             lastSegment = trimmed
         } else if (lastSegment.startsWith(trimmed)) {
             // Keep longer segment
+        } else if (commonPrefixLength(lastSegment, trimmed) >= 2) {
+            // 同じ区切り内の言い直し・修正。旧部分結果を残すと重複するので置き換える。
+            lastSegment = trimmed
         } else {
             committedSegments.add(lastSegment)
             lastSegment = trimmed
@@ -54,16 +57,35 @@ class UtteranceAccumulator {
     fun onFinal(text: String): String {
         val trimmed = text.trim()
         if (trimmed.isNotEmpty()) {
-            if (lastSegment.isNotEmpty() && trimmed.startsWith(lastSegment)) {
+            if (lastSegment.isEmpty() || trimmed.startsWith(lastSegment) ||
+                commonPrefixLength(lastSegment, trimmed) >= 2
+            ) {
                 lastSegment = trimmed
-            } else if (lastSegment.isNotEmpty() && !lastSegment.startsWith(trimmed)) {
+            } else if (!lastSegment.startsWith(trimmed)) {
                 committedSegments.add(lastSegment)
                 lastSegment = trimmed
-            } else if (lastSegment.isEmpty()) {
-                lastSegment = trimmed
             }
+            // 区切り確定。次の区切りの部分結果と接頭辞比較しないよう確定側へ移す。
+            // これをしないと、次区切りの短い発話が前区切りの接頭辞として捨てられる。
+            committedSegments.add(lastSegment)
+            lastSegment = ""
         }
         return currentText
+    }
+
+    /** 認識サービスが区切った（無音エラー等）時に現在の部分結果を確定する。 */
+    fun beginNewSegment() {
+        if (lastSegment.isNotEmpty()) {
+            committedSegments.add(lastSegment)
+            lastSegment = ""
+        }
+    }
+
+    private fun commonPrefixLength(a: String, b: String): Int {
+        val max = minOf(a.length, b.length)
+        var i = 0
+        while (i < max && a[i] == b[i]) i++
+        return i
     }
 
     fun reset() {
