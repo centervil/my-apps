@@ -1601,9 +1601,32 @@ def declare_read_position(
     episode = payload.get("episode")
     if not isinstance(series, str) or not series.strip():
         raise BadRequestError(400, "series is required")
+    series = series.strip()
+    if payload.get("clear") is True:
+        # Undo of a first-time range mark: back to unidentified, and
+        # shelf cards of the series return to unread.
+        now = iso_now()
+        with lock:
+            state = _load_read_state_strict(config)
+            entry = state["series"].get(series)
+            if isinstance(entry, dict):
+                entry.pop("position", None)
+                entry["last_episode"] = None
+            state["updated_at"] = now
+            _save_read_state(config, state)
+            checks = load_checks(config.checks_path)
+            warnings: list[str] = []
+            changed = False
+            for card in _derive_manga(config, checks, warnings):
+                if card.get("series") == series and checks["manga"].pop(card["id"], None):
+                    changed = True
+            if changed:
+                save_checks(config.checks_path, checks)
+        return {"ok": True, "series": series, "episode": None,
+                "source": "declared", "updated_at": now}
     if not isinstance(episode, str) or not episode.strip():
         raise BadRequestError(400, "episode is required")
-    series, episode = series.strip(), episode.strip()
+    episode = episode.strip()
     url = _safe_http_url(payload.get("url"))
     now = iso_now()
     with lock:

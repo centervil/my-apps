@@ -12,7 +12,7 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { logEvent } from "../activity";
-import { postFavorite, postReadPosition } from "../api";
+import { postClearReadPosition, postFavorite, postReadPosition } from "../api";
 import type { ApiState, MangaItem, MangaReadFavorite } from "../types";
 
 // 本棚タブは2つのビュー（2027-01-01 本人要望で情報設計を一体で見直し）。
@@ -202,27 +202,38 @@ export default function BookshelfScreen({
     }
   };
 
+  const [rangeSending, setRangeSending] = useState(false);
+
   const applyRangeMark = async (episode: string, url?: string) => {
-    if (!pendingRead) return;
+    if (!pendingRead || rangeSending) return;
     const pending = pendingRead;
-    setPendingRead(null);
-    savePendingRead(null);
+    setRangeSending(true);
     try {
       await postReadPosition(pending.series, episode, url);
-      setRangeUndo(pending.prevEpisode ? pending : null);
+      // 送信が成功してから帯と端末保存を消す。失敗時は残して再試行できる。
+      setPendingRead(null);
+      savePendingRead(null);
+      setRangeUndo(pending);
       setNotice(`${pending.series}は${episode}まで読んだことにしました`);
       onRefresh();
     } catch {
-      setNotice("記録できませんでした");
+      setNotice("記録できませんでした。もう一度押してください");
+    } finally {
+      setRangeSending(false);
     }
   };
 
   const undoRangeMark = async () => {
-    if (!rangeUndo?.prevEpisode) return;
+    if (!rangeUndo) return;
     const pending = rangeUndo;
     setRangeUndo(null);
     try {
-      await postReadPosition(pending.series, pending.prevEpisode as string);
+      // 初回記録（prevEpisodeなし）は未特定へ戻す。
+      if (pending.prevEpisode) {
+        await postReadPosition(pending.series, pending.prevEpisode);
+      } else {
+        await postClearReadPosition(pending.series);
+      }
       setNotice("記録を戻しました");
       onRefresh();
     } catch {
@@ -278,11 +289,12 @@ export default function BookshelfScreen({
           <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
             {pendingRead.episodes.map(({ episode, url }) => (
               <Button key={episode} size="small" variant="contained"
+                      disabled={rangeSending}
                       onClick={() => applyRangeMark(episode, url)}>
-                {episode}まで読んだ
+                {rangeSending ? "記録中…" : `${episode}まで読んだ`}
               </Button>
             ))}
-            <Button size="small" color="inherit"
+            <Button size="small" color="inherit" disabled={rangeSending}
                     onClick={() => { setPendingRead(null); savePendingRead(null); }}>
               読んでない
             </Button>

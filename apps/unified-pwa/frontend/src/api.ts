@@ -103,3 +103,13 @@ export async function postReadPosition(
   const body = await readJson(response);
   if (!response.ok) throw new Error(String(body.error || "HTTP " + response.status));
 }
+
+export async function postClearReadPosition(series: string): Promise<void> {
+  const response = await fetch("/api/manga/read-position", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ series, clear: true }),
+  });
+  const body = await readJson(response);
+  if (!response.ok) throw new Error(String(body.error || "HTTP " + response.status));
+}
