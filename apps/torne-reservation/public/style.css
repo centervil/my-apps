@@ -79,7 +79,7 @@ button:focus-visible, [tabindex]:focus-visible {
 .login-note { margin: 24px 0 0; font-size: 0.82rem; color: var(--muted); }
 
 /* Tabs */
-#app-main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#app-main { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 #app-main[hidden] { display: none; }
 #tabs {
   flex: none; display: flex; gap: 8px; padding: 12px var(--space) 0;
@@ -96,47 +96,61 @@ button:focus-visible, [tabindex]:focus-visible {
 }
 .tab-btn-sub { margin-left: auto; border-radius: 12px; border-bottom: 1px solid var(--line); }
 main {
-  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   margin: 0 var(--space) var(--space);
   background: var(--surface-2); border: 1px solid var(--line);
   border-radius: 0 var(--radius) var(--radius) var(--radius);
   overflow: hidden;
 }
-.tab-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tab-content { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .tab-content[hidden] { display: none; }
 
-/* EPG toolbar */
+/* EPG toolbar: one row. Day chips slide horizontally; the "now"
+   button stays pinned at the right end of the same row. */
 .epg-toolbar {
-  flex: none; display: flex; flex-wrap: wrap; gap: 8px;
-  align-items: center; justify-content: space-between;
+  flex: none; display: flex; flex-wrap: nowrap; gap: 8px;
+  align-items: center;
   padding: 10px 12px; border-bottom: 1px solid var(--line);
 }
-#day-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+#day-chips {
+  position: relative;
+  display: flex; gap: 6px; flex-wrap: nowrap;
+  flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  /* room for the focus outline inside the scrollport */
+  padding: 3px; margin: -3px;
+}
+#day-chips::-webkit-scrollbar { display: none; }
 .day-chip, .nav-btn {
+  flex: none; white-space: nowrap;
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 999px; padding: 6px 14px; font-size: 0.9rem;
 }
 .day-chip[aria-pressed="true"] {
   background: var(--accent-strong); border-color: var(--accent); font-weight: 700;
 }
-.epg-nav { display: flex; gap: 6px; }
+.epg-nav { flex: none; display: flex; gap: 6px; }
 
 /* EPG grid */
-#epg-scroll { flex: 1; overflow: auto; position: relative; }
-#epg-grid { position: relative; min-width: 100%; }
+#epg-scroll { flex: 1; min-width: 0; overflow: auto; position: relative; }
+#epg-grid { position: relative; width: max-content; min-width: 100%; }
 .chan-head-row {
-  position: sticky; top: 0; z-index: 4; display: flex;
+  position: sticky; top: 0; z-index: 6; display: flex;
   height: var(--chan-head-h); background: #0e1830;
   border-bottom: 2px solid var(--accent-strong);
+  box-shadow: 0 3px 8px rgba(0,0,0,.4);
 }
 .chan-head {
   flex: 1 0 150px; display: flex; align-items: center; justify-content: center;
   font-weight: 700; font-size: 0.95rem; padding: 0 6px; text-align: center;
+  background: #0e1830;
   border-left: 1px solid var(--line);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.gutter-head { flex: 0 0 var(--gutter-w); position: sticky; left: 0; z-index: 5; background: #0e1830; }
-.epg-body { position: relative; display: flex; }
+.gutter-head { flex: 0 0 var(--gutter-w); position: sticky; left: 0; z-index: 7; background: #0e1830; }
+.epg-body { position: relative; display: flex; min-width: 100%; }
 .time-gutter {
   flex: 0 0 var(--gutter-w); position: sticky; left: 0; z-index: 3;
   background: #0e1830; border-right: 1px solid var(--line);

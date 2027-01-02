@@ -790,6 +790,54 @@ class UiRegressionTest(unittest.TestCase):
         self.assertNotIn("viewStartHour", js)
 
 
+    def test_day_chips_one_row_horizontal_slide(self):
+        css = self.read("style.css")
+        # Toolbar and chips never wrap into multiple rows; chips slide.
+        toolbar = re.search(r"\.epg-toolbar\s*\{([^}]*)\}", css).group(1)
+        self.assertIn("flex-wrap: nowrap", toolbar)
+        chips = re.search(r"#day-chips\s*\{([^}]*)\}", css).group(1)
+        self.assertIn("flex-wrap: nowrap", chips)
+        self.assertIn("overflow-x: auto", chips)
+        chip = re.search(r"\.day-chip, \.nav-btn\s*\{([^}]*)\}", css).group(1)
+        self.assertIn("white-space: nowrap", chip)
+        # "現在へ戻る" stays in the same row, pinned outside the slider.
+        html = self.read("index.html")
+        self.assertRegex(
+            html,
+            r'class="epg-toolbar">\s*<div id="day-chips"[^>]*></div>'
+            r'\s*<div class="epg-nav">\s*<button id="epg-now"')
+        # The viewed day's chip is kept in sight inside the slider.
+        js = self.read("app.js")
+        body = re.search(
+            r"function updateDayChips\(\) \{(.*?)\n\}", js, re.S).group(1)
+        self.assertIn("wrap.scrollLeft", body)
+        self.assertIn("active.offsetLeft", body)
+
+    def test_channel_header_opaque_above_program_cells(self):
+        css = self.read("style.css")
+        # Grid spans the full column width so the sticky header row's
+        # background covers every channel, even scrolled sideways.
+        grid = re.search(r"#epg-grid\s*\{([^}]*)\}", css).group(1)
+        self.assertIn("width: max-content", grid)
+        self.assertIn("min-width: 100%", grid)
+        head = re.search(r"\.chan-head\s*\{([^}]*)\}", css).group(1)
+        self.assertIn("background:", head)
+        # Header paints above program cells (and focused cells, z 5):
+        # cells slide underneath it instead of overlapping the names.
+        row = re.search(r"\.chan-head-row\s*\{([^}]*)\}", css).group(1)
+        self.assertIn("position: sticky", row)
+        row_z = int(re.search(r"z-index:\s*(\d+)", row).group(1))
+        prog = re.search(r"\.program\s*\{([^}]*)\}", css).group(1)
+        prog_z = int(re.search(r"z-index:\s*(\d+)", prog).group(1))
+        self.assertGreater(row_z, prog_z)
+        self.assertGreater(row_z, 5)
+        # The max-content grid must stay inside the scroller: flex
+        # ancestors need min-width: 0 or the page itself widens.
+        for selector in ("#app-main", "main", ".tab-content", "#epg-scroll"):
+            block = re.search(
+                re.escape(selector) + r"\s*\{([^}]*)\}", css).group(1)
+            self.assertIn("min-width: 0", block, selector)
+
     def test_no_manual_refresh_button_auto_polling(self):
         html = self.read("index.html")
         self.assertNotIn("状態更新", html)
