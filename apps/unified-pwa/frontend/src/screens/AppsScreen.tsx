@@ -81,7 +81,7 @@ export default function AppsScreen({ onOpenTab }: { onOpenTab: (tab: TabKey) => 
             <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
               {CATEGORY_LABELS[category]}
             </Typography>
-            <Stack spacing={1}>
+            <Box sx={{ display: "grid", gridTemplateColumns: category === "internal" ? "1fr 1fr" : "1fr", gap: 1 }}>
               {entries.map((entry) => {
                 const chip = stateChip(entry);
                 const pressable = entry.launch !== "status" && !entry.stoppedReason;
@@ -112,7 +112,7 @@ export default function AppsScreen({ onOpenTab }: { onOpenTab: (tab: TabKey) => 
                   </Card>
                 );
               })}
-            </Stack>
+            </Box>
           </Box>
         );
       })}
