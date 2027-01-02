@@ -86,7 +86,11 @@ object UpdatePolicy {
         nowMillis: Long,
         lastSuccessMillis: Long,
         lastFailureMillis: Long,
+        force: Boolean = false,
     ): Boolean {
+        // A manual launch is the user asking to check now; throttling it
+        // leaves a stale status and no way to pull a pending update (#298).
+        if (force) return true
         if (lastSuccessMillis <= 0L && lastFailureMillis <= 0L) return true
         if (lastSuccessMillis > 0L && nowMillis < lastSuccessMillis) return true
         if (lastFailureMillis > 0L && nowMillis < lastFailureMillis) return true

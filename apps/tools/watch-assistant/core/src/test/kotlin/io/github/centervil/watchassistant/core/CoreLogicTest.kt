@@ -161,6 +161,26 @@ class UpdatePolicyTest {
     }
 
     @Test
+    fun manualLaunchForceBypassesThrottle() {
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_000L,
+                lastSuccessMillis = 1_000L,
+                lastFailureMillis = 0L,
+                force = true,
+            ),
+        )
+        assertTrue(
+            UpdatePolicy.shouldCheck(
+                nowMillis = 1_000L,
+                lastSuccessMillis = 0L,
+                lastFailureMillis = 1_000L,
+                force = true,
+            ),
+        )
+    }
+
+    @Test
     fun retriesAfterShortIntervalOnFailureWithoutConsumingSixHourThrottle() {
         assertFalse(UpdatePolicy.shouldCheck(nowMillis = 1_000L, lastSuccessMillis = 0L, lastFailureMillis = 1_000L))
         assertFalse(
