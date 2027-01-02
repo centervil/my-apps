@@ -27,6 +27,7 @@
     </queries>
 
     <application
+        android:name=".CompanionApplication"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="Watch Assistant Companion"
@@ -115,12 +116,28 @@
                     android:scheme="wear"
                     android:host="*"
                     android:pathPrefix="/assistant/request" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/assistant/log_upload" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/assistant/version_report" />
             </intent-filter>
         </service>
 
         <receiver
             android:name=".update.UpdateInstallReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".update.PackageReplacedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".provision.ProvisioningReceiver"

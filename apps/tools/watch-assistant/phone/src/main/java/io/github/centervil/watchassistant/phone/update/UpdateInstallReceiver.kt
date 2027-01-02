@@ -8,6 +8,12 @@ import android.os.Build
 import io.github.centervil.watchassistant.core.AssistantEvents
 import io.github.centervil.watchassistant.phone.logging.EventLogger
 
+/**
+ * PackageInstaller result callback. STATUS_PENDING_USER_ACTION is
+ * surfaced as a tap-to-confirm notification: starting the confirm
+ * activity directly from the background is silently blocked by
+ * Android, which left updates stuck with no visible trace (#298).
+ */
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val logger = EventLogger(context)
@@ -23,18 +29,17 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
                 if (confirmIntent != null) {
                     confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    try {
-                        context.startActivity(confirmIntent)
-                        logger.log(
-                            AssistantEvents.UPDATE_INSTALL_RESULT,
-                            meta = mapOf("status" to "pending_user_action_confirmed_launched"),
-                        )
-                    } catch (_: Throwable) {
-                        logger.log(
-                            AssistantEvents.UPDATE_INSTALL_RESULT,
-                            meta = mapOf("status" to "confirm_launch_failed"),
-                        )
-                    }
+                    val notified = UpdateNotifier.notifyInstallConfirm(context, logger, confirmIntent)
+                    logger.log(
+                        AssistantEvents.UPDATE_INSTALL_RESULT,
+                        meta = mapOf(
+                            "status" to if (notified) {
+                                "pending_user_action_notified"
+                            } else {
+                                "pending_user_action_notification_unavailable"
+                            },
+                        ),
+                    )
                 } else {
                     logger.log(
                         AssistantEvents.UPDATE_INSTALL_RESULT,
@@ -43,12 +48,14 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
+                UpdateNotifier.cancelInstallNotifications(context)
                 logger.log(
                     AssistantEvents.UPDATE_INSTALL_RESULT,
                     meta = mapOf("status" to "success"),
                 )
             }
             else -> {
+                UpdateNotifier.notifyInstallFailed(context, logger)
                 logger.log(
                     AssistantEvents.UPDATE_INSTALL_RESULT,
                     meta = mapOf(

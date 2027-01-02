@@ -309,9 +309,18 @@ adb shell am broadcast -a io.github.centervil.watchassistant.DEBUG_STOP_REPLY
    未署名 APK を署名して `apksigner verify` と SHA-256 を確認する。
    必要なら `--upload watch-assistant-v<version>` で Release に署名済み APK を追加する
    （スクリプトの既定はアップロードしない）。詳しい環境変数は上記「署名方針と tailnet 内での後署名」を参照。
-3. wear / phone は起動時（phone はコンパニオンサービス起動時も）に 6 時間間隔で GitHub Releases を確認し、
+3. wear / phone は定期ジョブ（WorkManager、1 時間間隔）＋起動時確認で GitHub Releases を確認し、
    現在より新しい `watch-assistant-v*`（draft / prerelease を除く）に**自分側の `-signed.apk`** があれば
    自動でダウンロード・検証・インストールを開始する。
+   - 定期ジョブの登録は Application クラスの `onCreate`（どの入口からプロセスが起きても登録）と
+     `MY_PACKAGE_REPLACED`（更新直後に再登録＋即時チェック）、`BOOT_COMPLETED`（wear / phone 両方）で行う。
+     手動インストール後にアプリを開かなくても、更新直後・再起動・サービス起動のいずれかで登録される。
+     （v0.4.1 は登録条件が MainActivity 起動と再起動のみで、開かれないまま定期チェックが一度も
+     登録されず v0.5.0〜v0.7.0 が届かなかった。#298 で恒久対策。）
+   - 到達証明: 更新チェック時と更新直後に、端末種別（phone / wear）と現在バージョンをコンパニオン
+     設定のバックエンドへ `POST /api/watch-assistant/version` で報告する（wear は Data Layer 経由で
+     phone が中継）。受け口は端末ごとの最新バージョンを保持し、`GET /api/watch-assistant/version`
+     で確認できる。バックエンド URL 未設定時はログのみでスキップする。
    - 資産選択は core の `UpdateAssetSelector`。unsigned / debug、相手側の資産、Release タグとバージョンが
      一致しない資産は選ばない。署名済み資産が無い Release は「更新なし」扱いで何も起きない。
    - ダウンロード後、確定済み署名証明書 SHA-256 と照合し、不一致ならインストールせずログに残す。
@@ -321,7 +330,10 @@ adb shell am broadcast -a io.github.centervil.watchassistant.DEBUG_STOP_REPLY
      `update_install` / `update_install_result` / `update_permission_required` 等で観察できる。
 4. wear のメイン UI に常設の「更新」ボタンは置かない（自動更新が本線）。インストール許可が無い場合は
    初回の通知＋設定画面誘導が手動導線になる。API 31+ では `USER_ACTION_NOT_REQUIRED`、API 34+ では
-   `setRequestUpdateOwnership` を試行し、OS が確認画面を要求した場合のみ `UpdateInstallReceiver` が応答する。
+   `setRequestUpdateOwnership` を試行し、OS が確認画面を要求した場合は背景起動に頼らず
+   タップで確認画面を開く通知を出す（`UpdateInstallReceiver`）。インストール失敗も通知する。
+   通知権限（`POST_NOTIFICATIONS`）は phone / wear とも MainActivity で要求し、権限が無く通知を
+   出せない場合はログ（`update_notification.result=notification_permission_missing`）に明記する。
 5. phone コンパニオンの初回プロビジョニング（release 版で `run-as` 不可の方向け）:
    - 未設定時にアプリ／サービス起動でワンタイムコードを生成し、logcat（タグ
      `WatchAssistantProvisioning`、`provisioning_code=...`）にのみ出力する（10 分有効・1 回限り・5 回失敗でロック）。

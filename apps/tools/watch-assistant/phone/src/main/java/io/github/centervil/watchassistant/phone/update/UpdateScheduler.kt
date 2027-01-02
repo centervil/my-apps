@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 object UpdateScheduler {
     const val UNIQUE_WORK_NAME = "periodic_update_check"
     const val RETRY_WORK_NAME = "update_retry_check"
+    const val IMMEDIATE_WORK_NAME = "immediate_update_check"
 
     fun enqueuePeriodic(context: Context, logger: EventLogger? = null) {
         try {
@@ -38,6 +39,29 @@ object UpdateScheduler {
         } catch (t: Throwable) {
             logger?.log(
                 "update_scheduler_failed",
+                meta = mapOf("error" to t.javaClass.simpleName),
+            )
+        }
+    }
+
+    /** One immediate check (boot / package replaced). The check itself
+     *  still respects the throttle in UpdateManager. */
+    fun enqueueImmediate(context: Context, logger: EventLogger? = null) {
+        try {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = OneTimeWorkRequestBuilder<UpdateCheckWorker>()
+                .setConstraints(constraints)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                IMMEDIATE_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                request,
+            )
+        } catch (t: Throwable) {
+            logger?.log(
+                "update_immediate_schedule_failed",
                 meta = mapOf("error" to t.javaClass.simpleName),
             )
         }

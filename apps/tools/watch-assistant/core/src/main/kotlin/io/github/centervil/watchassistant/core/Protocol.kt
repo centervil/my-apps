@@ -4,6 +4,7 @@ object AssistantProtocol {
     const val PATH_REQUEST = "/assistant/request"
     const val PATH_RESPONSE = "/assistant/response"
     const val PATH_LOG_UPLOAD = "/assistant/log_upload"
+    const val PATH_VERSION_REPORT = "/assistant/version_report"
     const val REQUEST_TIMEOUT_MILLIS = CompanionProtocol.WATCH_RESPONSE_TIMEOUT_MILLIS
     const val UPDATE_CHECK_INTERVAL_MILLIS = 1L * 60 * 60 * 1000
     const val UPDATE_FAILURE_RETRY_INTERVAL_MILLIS = 15L * 60 * 1000
@@ -163,6 +164,9 @@ object AssistantEvents {
     const val UPDATE_INSTALL_RESULT = "update_install_result"
     const val UPDATE_PERMISSION_REQUIRED = "update_permission_required"
     const val UPDATE_PERMISSION_GRANTED = "update_permission_granted"
+    const val UPDATE_PACKAGE_REPLACED = "update_package_replaced"
+    const val UPDATE_NOTIFICATION = "update_notification"
+    const val VERSION_REPORT = "version_report"
     const val PROVISIONING_CODE_ISSUED = "provisioning_code_issued"
     const val PROVISIONING_BROADCAST_RECEIVED = "provisioning_broadcast_received"
     const val PROVISIONING_RESULT = "provisioning_result"

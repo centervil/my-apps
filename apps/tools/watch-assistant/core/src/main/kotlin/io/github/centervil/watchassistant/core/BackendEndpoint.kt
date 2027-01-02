@@ -36,4 +36,7 @@ object BackendEndpoint {
 
     fun classifierAuditUrl(baseUrl: String): String =
         normalizeBaseUrl(baseUrl)?.let { "$it${CompanionProtocol.PATH_CLASSIFIER_AUDIT}" } ?: ""
+
+    fun versionReportUrl(baseUrl: String): String =
+        normalizeBaseUrl(baseUrl)?.let { "$it${CompanionProtocol.PATH_VERSION_REPORT_API}" } ?: ""
 }

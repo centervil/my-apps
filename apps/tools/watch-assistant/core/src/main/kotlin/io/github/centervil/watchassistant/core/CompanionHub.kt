@@ -7,6 +7,7 @@ object CompanionProtocol {
     const val PATH_QUEUE_ITEM = "/api/muse-queue/item"
     const val PATH_QUEUE_ACK = "/api/muse-queue/ack"
     const val PATH_CLASSIFIER_AUDIT = "/api/classifier-audit/records"
+    const val PATH_VERSION_REPORT_API = "/api/watch-assistant/version"
     const val PATH_QUEUE_REPLY = "/assistant/queue_reply"
     const val SOURCE_WATCH = "watch"
     const val SOURCE_EARBUDS = "earbuds"
