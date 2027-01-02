@@ -937,6 +937,13 @@ class ChannelOrderAndWordingTest(unittest.TestCase):
             self.assertNotIn(term, js)
         for phrase in ("準備できています", "準備しています…", "いまは使えません"):
             self.assertIn(phrase, js)
+        # 画質表示は「通常（3倍）」「高画質（DR）」に統一する
+        for label in ("通常（3倍）", "高画質（DR）"):
+            self.assertIn(label, html)
+            self.assertIn(label, js)
+        for old in ("ふつう", "たくさん録れる", "まだ確認中"):
+            self.assertNotIn(old, html)
+            self.assertNotIn(old, js)
         self.assertIn("thumbEl", js)
         self.assertIn("genreInfo", js)
         self.assertIn(".thumb", css)

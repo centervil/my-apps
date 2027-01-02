@@ -240,7 +240,6 @@ main {
 .segmented { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .seg-btn { background: var(--surface-2); border: none; padding: 10px 18px; }
 .seg-btn[aria-pressed="true"] { background: var(--accent-strong); font-weight: 700; }
-.modal-note { color: var(--muted); font-size: 0.9rem; }
 .error { color: #ffb4ae; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; flex-wrap: wrap; }
 .btn { border-radius: 10px; padding: 12px 22px; border: 1px solid var(--line); background: var(--surface-2); }
