@@ -62,7 +62,9 @@ describe("DexButton", () => {
     renderButton();
     const button = await screen.findByRole("button", { name: "DeX接続" });
     fireEvent.click(button);
-    expect(await screen.findByText(/受け口に届きませんでした/)).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "受け口に届きませんでした",
+    );
     expect(screen.getByRole("button", { name: "DeX接続" })).toBeTruthy();
   });
 
