@@ -33,4 +33,7 @@ object BackendEndpoint {
 
     fun queueAckUrl(baseUrl: String): String =
         normalizeBaseUrl(baseUrl)?.let { "$it${CompanionProtocol.PATH_QUEUE_ACK}" } ?: ""
+
+    fun classifierAuditUrl(baseUrl: String): String =
+        normalizeBaseUrl(baseUrl)?.let { "$it${CompanionProtocol.PATH_CLASSIFIER_AUDIT}" } ?: ""
 }

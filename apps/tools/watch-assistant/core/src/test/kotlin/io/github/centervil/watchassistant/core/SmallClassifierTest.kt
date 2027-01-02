@@ -40,4 +40,14 @@ class SmallClassifierTest {
     fun abstainsWhenParametersCannotBeParsed() {
         assertNull(SmallClassifier.executableDecision("タイマーかけて"))
     }
+
+    @Test
+    fun testNfkcNormalizationAndHalfWidthKatakana() {
+        // Full-width numbers / half-width kana normalization parity with Python NFKC
+        val norm1 = JapaneseTimeParser.normalize("３分タイマー")
+        assertEquals("3分タイマー", norm1)
+        val decision = SmallClassifier.executableDecision("３分タイマーかけて")
+        assertTrue(decision is RouteDecision.SetTimer)
+        assertEquals(180, (decision as RouteDecision.SetTimer).durationSeconds)
+    }
 }

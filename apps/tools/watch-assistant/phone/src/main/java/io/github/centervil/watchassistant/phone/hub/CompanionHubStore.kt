@@ -1,6 +1,8 @@
 package io.github.centervil.watchassistant.phone.hub
 
 import android.content.Context
+import io.github.centervil.watchassistant.core.ClassifierAuditCodec
+import io.github.centervil.watchassistant.core.ClassifierAuditRecord
 import io.github.centervil.watchassistant.core.DecisionQueueCodec
 import io.github.centervil.watchassistant.core.DecisionQueueItem
 import io.github.centervil.watchassistant.core.MuseQueueCodec
@@ -56,6 +58,21 @@ class CompanionHubStore(context: Context) {
         after
     }
 
+    fun loadAuditQueue(): List<ClassifierAuditRecord> = synchronized(LOCK) {
+        ClassifierAuditCodec.decode(prefs.getString(KEY_AUDIT_QUEUE, "").orEmpty())
+    }
+
+    fun updateAuditQueue(
+        transform: (List<ClassifierAuditRecord>) -> List<ClassifierAuditRecord>,
+    ): List<ClassifierAuditRecord> = synchronized(LOCK) {
+        val before = ClassifierAuditCodec.decode(prefs.getString(KEY_AUDIT_QUEUE, "").orEmpty())
+        val after = transform(before)
+        if (after != before) {
+            prefs.edit().putString(KEY_AUDIT_QUEUE, ClassifierAuditCodec.encode(after)).commit()
+        }
+        after
+    }
+
     fun recentRequestIds(): List<String> = synchronized(LOCK) {
         prefs.getString(KEY_RECENT_IDS, "").orEmpty().lines().filter { it.isNotBlank() }
     }
@@ -78,6 +95,7 @@ class CompanionHubStore(context: Context) {
         private const val KEY_OUTBOX = "outbox"
         private const val KEY_DECISION_QUEUE = "decision_queue"
         private const val KEY_RECENT_IDS = "recent_request_ids"
+        private const val KEY_AUDIT_QUEUE = "classifier_audit_queue"
         private val LOCK = Any()
     }
 }

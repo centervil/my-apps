@@ -21,6 +21,7 @@ existing data sources without becoming a source of truth itself:
 - GET  /api/agent-events   (sidebar agent action log, cursor-based diff)
 - GET  /api/muse-queue/item?id=<id>  (queue status/reply for companion)
 - POST /api/muse-queue/ack  (mark an answered queue item as read)
+- POST /api/classifier-audit/records (classifier improvement-loop records, #346)
 
 Data paths and the OpenCode Web API endpoint are configured via environment
 variables. Missing or corrupt data files never crash the server; they are
@@ -805,6 +806,7 @@ class Config:
     manga_read_state_path: Path = APP_DIR / "data" / "manga-read-state.json"
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
     health_path: Path = APP_DIR / "data" / "health.json"
+    classifier_audit_path: Path = APP_DIR / "data" / "classifier-audit.jsonl"
     decision_service_url: str = ""
     decision_service_token: str = field(default="", repr=False)
     decision_mode: str = DEFAULT_DECISION_MODE
@@ -891,6 +893,9 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
         screen_state_path=path_value("SCREEN_STATE_PATH", evidence_dir / "screen-state.json"),
         manga_read_log_path=path_value(
             "MANGA_READ_LOG_PATH", evidence_dir / "manga-read-log.jsonl"
+        ),
+        classifier_audit_path=path_value(
+            "CLASSIFIER_AUDIT_PATH", evidence_dir / "classifier-audit.jsonl"
         ),
         manga_read_state_path=path_value(
             "MANGA_READ_STATE_PATH", evidence_dir / "manga-read-state.json"
@@ -2307,6 +2312,90 @@ def append_activity(
             "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in merged),
         )
     return {"ok": True, "accepted": len(events), "stored": len(merged)}
+
+
+CLASSIFIER_AUDIT_LABELS = {"timer", "alarm", "stopwatch", "time", "date",
+                           "battery", "flashlight", "other"}
+CLASSIFIER_AUDIT_BATCH_MAX = 500
+CLASSIFIER_AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+CLASSIFIER_AUDIT_MAX_STORED = 5000
+
+
+def _sanitize_classifier_audit_record(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    rid = raw.get("requestId")
+    text = raw.get("text")
+    label = raw.get("classifierLabel")
+    conf = raw.get("confidence")
+    uttered = raw.get("utteredAtEpochMs")
+    if not isinstance(rid, str) or not rid.strip() or len(rid) > 128:
+        return None
+    if not isinstance(text, str) or not text.strip() or len(text) > 500:
+        return None
+    if label not in CLASSIFIER_AUDIT_LABELS:
+        return None
+    if not isinstance(conf, (int, float)) or isinstance(conf, bool) \
+            or not math.isfinite(conf) or not 0.0 <= conf <= 1.0:
+        return None
+    if not isinstance(uttered, int) or isinstance(uttered, bool) or uttered <= 0:
+        return None
+    executed = raw.get("executedAction")
+    if executed is not None and executed not in CLASSIFIER_AUDIT_LABELS:
+        return None
+    source = raw.get("source")
+    return {
+        "requestId": rid.strip(),
+        "source": source if isinstance(source, str) and len(source) <= 32 else "watch",
+        "text": text,
+        "classifierLabel": label,
+        "confidence": float(conf),
+        "executedAction": executed,
+        "utteredAtEpochMs": uttered,
+        "followupWithin60s": raw.get("followupWithin60s") is True,
+    }
+
+
+def append_classifier_audit(
+    config: Config, lock: threading.Lock, payload: dict[str, Any],
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Store classifier audit records (#346). Private data area only;
+    utterance text never reaches the server log (counts only)."""
+    raw_records = payload.get("records")
+    if not isinstance(raw_records, list) or not raw_records:
+        raise BadRequestError(400, "records array is required")
+    if len(raw_records) > CLASSIFIER_AUDIT_BATCH_MAX:
+        raise BadRequestError(400, "records batch too large")
+    records = [r for r in (_sanitize_classifier_audit_record(x) for x in raw_records)
+               if r is not None]
+    now = now_ms if now_ms is not None else int(datetime.now(JST).timestamp() * 1000)
+    with lock:
+        existing: list[dict[str, Any]] = []
+        path = config.classifier_audit_path
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict) and isinstance(item.get("requestId"), str):
+                    existing.append(item)
+        seen = {r["requestId"] for r in existing}
+        fresh = []
+        for r in records:
+            if r["requestId"] in seen:
+                continue
+            seen.add(r["requestId"])
+            fresh.append(r)
+        merged = [r for r in existing + fresh
+                  if now - int(r.get("utteredAtEpochMs") or 0)
+                  < CLASSIFIER_AUDIT_RETENTION_MS]
+        merged = merged[-CLASSIFIER_AUDIT_MAX_STORED:]
+        _atomic_write_text(
+            path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in merged))
+    print(f"classifier-audit accepted={len(fresh)} stored={len(merged)}", flush=True)
+    return {"ok": True, "accepted": len(fresh), "stored": len(merged)}
 
 
 def recent_activity(config: Config, limit: int = 100) -> list[dict[str, Any]]:
@@ -3998,6 +4087,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
                         self.unified_server.config, since=since, limit=limit
                     ),
                 )
+            elif path == "/api/classifier-audit/records":
+                payload = self._read_json_body()
+                result = append_classifier_audit(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
             elif path == "/api/screen-state":
                 self._send_json(
                     200,
@@ -4117,6 +4214,14 @@ class UnifiedRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/activity":
                 payload = self._read_json_body()
                 result = append_activity(
+                    self.unified_server.config,
+                    self.unified_server.queue_lock,
+                    payload,
+                )
+                self._send_json(200, result)
+            elif path == "/api/classifier-audit/records":
+                payload = self._read_json_body()
+                result = append_classifier_audit(
                     self.unified_server.config,
                     self.unified_server.queue_lock,
                     payload,

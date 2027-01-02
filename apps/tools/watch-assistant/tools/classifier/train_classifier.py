@@ -136,15 +136,37 @@ def features(text: str) -> list[str]:
     return feats
 
 
-def main() -> int:
-    train = expand()
+
+class Model:
+    """Trained char n-gram logistic regression (in-memory)."""
+
+    def __init__(self, vocab, weights, bias):
+        self.vocab = vocab
+        self.index = {f: i for i, f in enumerate(vocab)}
+        self.weights = weights
+        self.bias = bias
+
+    def predict(self, text: str) -> tuple[str, float]:
+        c = Counter(f for f in features(text) if f in self.index)
+        vec = [(self.index[f], float(v)) for f, v in c.items()]
+        scores = [self.bias[ci] + sum(self.weights[ci][i] * v for i, v in vec)
+                  for ci in range(len(CLASSES))]
+        mx = max(scores)
+        exps = [math.exp(x - mx) for x in scores]
+        total = sum(exps)
+        probs = [e / total for e in exps]
+        best = max(range(len(CLASSES)), key=lambda i: probs[i])
+        return CLASSES[best], probs[best]
+
+
+def train_model(train: list[tuple[str, str]]) -> Model:
+    rows = list(train)
     counts: Counter[str] = Counter()
-    for text, _ in train:
+    for text, _ in rows:
         counts.update(set(features(text)))
     vocab = sorted(f for f, c in counts.items() if c >= 2)
     index = {f: i for i, f in enumerate(vocab)}
     dim = len(vocab)
-    print(f"train={len(train)} vocab={dim}")
 
     def vector(text: str) -> list[tuple[int, float]]:
         c = Counter(f for f in features(text) if f in index)
@@ -155,16 +177,14 @@ def main() -> int:
     class_index = {c: i for i, c in enumerate(CLASSES)}
     rng = random.Random(42)
     lr, epochs, l2 = 0.5, 300, 1e-4
-    for epoch in range(epochs):
-        rng.shuffle(train)
-        for text, cls in train:
+    for _epoch in range(epochs):
+        rng.shuffle(rows)
+        for text, cls in rows:
             vec = vector(text)
-            scores = []
-            for ci in range(len(CLASSES)):
-                s = bias[ci] + sum(weights[ci][i] * v for i, v in vec)
-                scores.append(s)
+            scores = [bias[ci] + sum(weights[ci][i] * v for i, v in vec)
+                      for ci in range(len(CLASSES))]
             mx = max(scores)
-            exps = [math.exp(s - mx) for s in scores]
+            exps = [math.exp(x - mx) for x in scores]
             total = sum(exps)
             probs = [e / total for e in exps]
             gold = class_index[cls]
@@ -174,42 +194,37 @@ def main() -> int:
                 w = weights[ci]
                 for i, v in vec:
                     w[i] -= lr * (grad * v + l2 * w[i])
+    return Model(vocab, weights, bias)
 
-    def predict(text: str) -> tuple[str, float]:
-        vec = vector(text)
-        scores = [bias[ci] + sum(weights[ci][i] * v for i, v in vec) for ci in range(len(CLASSES))]
-        mx = max(scores)
-        exps = [math.exp(s - mx) for s in scores]
-        total = sum(exps)
-        probs = [e / total for e in exps]
-        best = max(range(len(CLASSES)), key=lambda i: probs[i])
-        return CLASSES[best], probs[best]
 
-    print("\nheld-out measurement (execute = non-other class at/above threshold):")
-    print("threshold  correct_exec  abstain  false_exec  wrong_class_exec")
-    for threshold in (0.70, 0.80, 0.85, 0.90, 0.95):
-        correct = abstain = false_exec = wrong = 0
-        for text, gold in HELDOUT:
-            pred, conf = predict(text)
-            if pred == "other" or conf < threshold:
-                abstain += 1
-            elif gold == "other":
-                false_exec += 1
-            elif pred == gold:
-                correct += 1
-            else:
-                wrong += 1
-        print(f"{threshold:.2f}       {correct:2d}/{len(HELDOUT)}        {abstain:2d}       {false_exec}           {wrong}")
+def evaluate(model: Model, rows: list[tuple[str, str]],
+             threshold: float = 0.90) -> dict[str, int]:
+    """Execution-oriented counts at the production threshold."""
+    correct = abstain = false_exec = wrong = 0
+    for text, gold in rows:
+        pred, conf = model.predict(text)
+        if pred == "other" or conf < threshold:
+            abstain += 1
+        elif gold == "other":
+            false_exec += 1
+        elif pred == gold:
+            correct += 1
+        else:
+            wrong += 1
+    return {"correct_exec": correct, "abstain": abstain,
+            "false_exec": false_exec, "wrong_class_exec": wrong,
+            "total": len(rows)}
 
-    print("\nheld-out detail:")
-    for text, gold in HELDOUT:
-        pred, conf = predict(text)
-        mark = "OK " if pred == gold else "NG "
-        print(f"{mark} gold={gold:10s} pred={pred:10s} conf={conf:.3f} {text}")
 
-    out = Path(__file__).resolve().parents[2] / (
-        "core/src/main/kotlin/io/github/centervil/watchassistant/core/SmallClassifierWeights.kt"
-    )
+def weights_path() -> Path:
+    return Path(__file__).resolve().parents[2] / (
+        "core/src/main/kotlin/io/github/centervil/watchassistant/core/"
+        "SmallClassifierWeights.kt")
+
+
+def render_weights(model: Model) -> str:
+    vocab, weights, bias = model.vocab, model.weights, model.bias
+    index = model.index
     entries = []
     for f in vocab:
         i = index[f]
@@ -217,7 +232,6 @@ def main() -> int:
         if all(abs(w) < 1e-4 for w in ws):
             continue
         entries.append(f + "\t" + " ".join(f"{w:.5f}" for w in ws))
-    # Chunked raw strings: a single map literal exceeds the JVM method size.
     chunks = []
     current: list[str] = []
     size = 0
@@ -260,7 +274,26 @@ def main() -> int:
         lines.append('        """' + chunk + '""",')
     lines.append("    )")
     lines.append("}")
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    train = expand()
+    model = train_model(train)
+    print(f"train={len(train)} vocab={len(model.vocab)}")
+    print("\nheld-out measurement (execute = non-other class at/above threshold):")
+    print("threshold  correct_exec  abstain  false_exec  wrong_class_exec")
+    for threshold in (0.70, 0.80, 0.85, 0.90, 0.95):
+        m = evaluate(model, HELDOUT, threshold)
+        print(f"{threshold:.2f}       {m['correct_exec']:2d}/{len(HELDOUT)}        "
+              f"{m['abstain']:2d}       {m['false_exec']}           {m['wrong_class_exec']}")
+    print("\nheld-out detail:")
+    for text, gold in HELDOUT:
+        pred, conf = model.predict(text)
+        mark = "OK " if pred == gold else "NG "
+        print(f"{mark} gold={gold:10s} pred={pred:10s} conf={conf:.3f} {text}")
+    out = weights_path()
+    out.write_text(render_weights(model), encoding="utf-8")
     print(f"\nwrote {out} ({out.stat().st_size} bytes)")
     return 0
 
