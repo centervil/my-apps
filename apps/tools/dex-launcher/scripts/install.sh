@@ -22,4 +22,15 @@ sed -e "s|@DEX_LAUNCHER_BIN@|$HOME_DIR/bin/dex-launcher|" \
     -e "s|@DEX_LAUNCHER_ICON@|$HOME/.local/share/icons/dex-xreal.png|" \
   "$HOME_DIR/current/dex-xreal.desktop" \
   > "$HOME/.local/share/applications/dex-xreal.desktop"
+# 統合アプリPWAから呼ぶ受け口（dex-launcher serve）を自動起動に登録する。
+# Crostini 起動時に localhost:8318 で待ち受ける。
+mkdir -p "$HOME/.config/autostart"
+cat > "$HOME/.config/autostart/dex-launcher-agent.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=dex-launcher agent
+Exec=$HOME_DIR/bin/dex-launcher serve
+X-GNOME-Autostart-enabled=true
+DESKTOP
 echo "installed: $("$HOME_DIR/bin/dex-launcher" version)"
+echo "受け口は次回 Crostini 起動時から有効。今すぐ始める場合は: $HOME_DIR/bin/dex-launcher serve &"

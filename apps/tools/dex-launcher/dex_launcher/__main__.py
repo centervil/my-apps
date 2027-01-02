@@ -1,4 +1,4 @@
-"""CLI: dex-launcher [run|setup|version|update|trace]"""
+"""CLI: dex-launcher [run|setup|version|update|trace|serve]"""
 from __future__ import annotations
 
 import os
@@ -111,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if command == "setup":
         return _setup()
+    if command == "serve":
+        from .agent import serve
+        return serve()
     if command == "run":
         _maybe_auto_update()
         return DexLauncher().run()
