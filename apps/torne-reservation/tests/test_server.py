@@ -624,6 +624,23 @@ class UiRegressionTest(unittest.TestCase):
             self.assertLess(body.index(marker),
                             body.index("await refreshState()"))
 
+    def test_epg_continuous_scroll_across_days(self):
+        html = self.read("index.html")
+        # No time-window switching buttons; scroll is the navigation.
+        self.assertNotIn('id="epg-prev"', html)
+        self.assertNotIn('id="epg-next"', html)
+        self.assertIn('id="epg-now"', html)
+        self.assertIn('id="day-chips"', html)
+        js = self.read("app.js")
+        # One timeline over the whole EPG range, virtualised rendering,
+        # day chips follow scroll, initial position is around now.
+        for marker in ("timelineRange", "RENDER_BUFFER_MIN",
+                       "renderEpgWindow", "updateDayChips",
+                       "onEpgScroll", "scrollToTime"):
+            self.assertIn(marker, js)
+        self.assertNotIn("WINDOW_HOURS", js)
+        self.assertNotIn("viewStartHour", js)
+
 
     def test_no_manual_refresh_button_auto_polling(self):
         html = self.read("index.html")

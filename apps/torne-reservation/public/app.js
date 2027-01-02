@@ -3,10 +3,14 @@
 let currentState = null;
 let selectedProgram = null;
 let selectedMode = "3倍";
-let viewDay = null;      // Date at local midnight of the day being shown
-let viewStartHour = null; // window start hour (may exceed 23 for late night)
-const WINDOW_HOURS = 6;
 const PX_PER_MIN = 1.7;
+// Continuous timeline: the whole EPG range is one tall grid and the
+// user scrolls through hours and days without switching windows.
+// Only programs near the viewport are rendered (virtualised).
+const RENDER_BUFFER_MIN = 12 * 60;
+let epgRange = null;      // {start: Date, end: Date} of the timeline
+let epgInitialised = false;
+let renderedWindow = null; // {fromMin, toMin} currently in the DOM
 
 function csrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)csrf=([^;]+)/);
@@ -167,17 +171,40 @@ function epgDays(epg) {
   });
   return Array.from(days.values()).sort((a, b) => a - b);
 }
-function ensureView(epg) {
-  const now = new Date();
-  if (!viewDay) {
-    viewDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    viewStartHour = Math.max(0, now.getHours() - 1);
-  }
-  const days = epgDays(epg);
-  if (days.length && !days.some((d) => d.getTime() === viewDay.getTime())) {
-    // Keep today selectable even if EPG starts later.
-    if (viewDay < days[0]) viewDay = days[0];
-  }
+function timelineRange(epg) {
+  let min = Infinity, max = -Infinity;
+  epg.forEach((p) => {
+    const a = new Date(p.start_at).getTime();
+    const b = new Date(p.end_at).getTime();
+    if (!isNaN(a)) min = Math.min(min, a);
+    if (!isNaN(b)) max = Math.max(max, b);
+  });
+  if (!isFinite(min)) return null;
+  const start = new Date(min); start.setMinutes(0, 0, 0);
+  const end = new Date(max); end.setMinutes(0, 0, 0);
+  end.setHours(end.getHours() + 1);
+  return { start, end };
+}
+function minutesFromStart(date) {
+  return (date - epgRange.start) / 60000;
+}
+function scrollToTime(date, align) {
+  const scroller = document.getElementById("epg-scroll");
+  if (!epgRange || !scroller) return;
+  const y = minutesFromStart(date) * PX_PER_MIN;
+  scroller.scrollTop = align === "center"
+    ? Math.max(0, y - scroller.clientHeight / 3)
+    : Math.max(0, y);
+  renderEpgWindow(true);
+  updateDayChips();
+}
+function visibleDay() {
+  const scroller = document.getElementById("epg-scroll");
+  if (!epgRange || !scroller) return null;
+  // The day at the top third of the viewport is the day being viewed.
+  const mins = (scroller.scrollTop + scroller.clientHeight / 3) / PX_PER_MIN;
+  const d = new Date(epgRange.start.getTime() + mins * 60000);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 function renderDayChips(epg) {
   const wrap = document.getElementById("day-chips");
@@ -190,78 +217,136 @@ function renderDayChips(epg) {
     const label = (d.getTime() === today.getTime() ? "今日 " : "") +
       (d.getMonth() + 1) + "/" + d.getDate() + "（" + dow[d.getDay()] + "）";
     const chip = el("button", label, "day-chip");
-    chip.setAttribute("aria-pressed",
-      String(viewDay && d.getTime() === viewDay.getTime()));
+    chip.dataset.day = String(d.getTime());
+    chip.setAttribute("aria-pressed", "false");
     chip.addEventListener("click", () => {
-      viewDay = d;
-      viewStartHour = d.getTime() === today.getTime()
-        ? Math.max(0, new Date().getHours() - 1) : 6;
-      render();
+      const target = d.getTime() === today.getTime()
+        ? new Date(Date.now() - 3600e3)
+        : new Date(d.getTime() + 6 * 3600e3);
+      scrollToTime(target, "top");
     });
     wrap.appendChild(chip);
   });
+  updateDayChips();
 }
+function updateDayChips() {
+  const day = visibleDay();
+  document.querySelectorAll("#day-chips .day-chip").forEach((chip) => {
+    chip.setAttribute("aria-pressed",
+      String(day && Number(chip.dataset.day) === day.getTime()));
+  });
+}
+let epgChannels = [];
+let epgByChannel = new Map();
+let epgReserved = new Set();
 function renderEpg(s) {
   const epg = s.epg || [];
-  ensureView(epg);
-  renderDayChips(epg);
   const grid = document.getElementById("epg-grid");
-  grid.replaceChildren();
+  const scroller = document.getElementById("epg-scroll");
   document.getElementById("epg-empty").hidden = epg.length > 0;
-  if (!epg.length) return;
+  if (!epg.length) { grid.replaceChildren(); epgRange = null; return; }
 
-  const winStart = new Date(viewDay.getTime() + viewStartHour * 3600e3);
-  const winEnd = new Date(winStart.getTime() + WINDOW_HOURS * 3600e3);
-  const reservedTitles = new Set((s.reservations || [])
+  const keepScroll = epgInitialised ? scroller.scrollTop : null;
+  const focusedId = document.activeElement &&
+    document.activeElement.dataset
+    ? document.activeElement.dataset.programId : null;
+  epgRange = timelineRange(epg);
+  renderDayChips(epg);
+  epgReserved = new Set((s.reservations || [])
     .filter((r) => r.status !== "failed")
     .map((r) => r.channel + "|" + r.title + "|" + r.start_at));
-
-  const channels = [];
-  const byChannel = new Map();
+  epgChannels = [];
+  epgByChannel = new Map();
   epg.forEach((p) => {
-    if (!byChannel.has(p.channel)) {
-      byChannel.set(p.channel, []);
-      channels.push(p.channel);
+    if (!epgByChannel.has(p.channel)) {
+      epgByChannel.set(p.channel, []);
+      epgChannels.push(p.channel);
     }
-    byChannel.get(p.channel).push(p);
+    epgByChannel.get(p.channel).push(p);
   });
 
+  grid.replaceChildren();
   const headRow = el("div", null, "chan-head-row");
   headRow.appendChild(el("div", null, "gutter-head"));
-  channels.forEach((ch) => headRow.appendChild(el("div", ch, "chan-head")));
+  epgChannels.forEach((ch) =>
+    headRow.appendChild(el("div", ch, "chan-head")));
   grid.appendChild(headRow);
-
   const body = el("div", null, "epg-body");
-  const heightPx = WINDOW_HOURS * 60 * PX_PER_MIN;
-  body.style.height = heightPx + "px";
+  body.id = "epg-body";
+  body.style.height =
+    (minutesFromStart(epgRange.end) * PX_PER_MIN) + "px";
+  grid.appendChild(body);
+  renderedWindow = null;
+
+  if (!epgInitialised) {
+    epgInitialised = true;
+    scrollToTime(new Date(Date.now() - 3600e3), "top");
+  } else {
+    scroller.scrollTop = keepScroll;
+    renderEpgWindow(true);
+    updateDayChips();
+    if (focusedId) {
+      const cell = grid.querySelector(
+        '[data-program-id="' + CSS.escape(focusedId) + '"]');
+      if (cell && document.activeElement !== cell) cell.focus();
+    }
+  }
+}
+function renderEpgWindow(force) {
+  const body = document.getElementById("epg-body");
+  const scroller = document.getElementById("epg-scroll");
+  if (!body || !epgRange) return;
+  const totalMin = minutesFromStart(epgRange.end);
+  const viewFrom = scroller.scrollTop / PX_PER_MIN;
+  const viewTo = (scroller.scrollTop + scroller.clientHeight) / PX_PER_MIN;
+  const fromMin = Math.max(0, viewFrom - RENDER_BUFFER_MIN);
+  const toMin = Math.min(totalMin, viewTo + RENDER_BUFFER_MIN);
+  if (!force && renderedWindow &&
+      fromMin >= renderedWindow.fromMin &&
+      toMin <= renderedWindow.toMin) return;
+  renderedWindow = { fromMin, toMin };
+  const winStart = new Date(epgRange.start.getTime() + fromMin * 60000);
+  const winEnd = new Date(epgRange.start.getTime() + toMin * 60000);
+  const focusedId = document.activeElement &&
+    document.activeElement.dataset
+    ? document.activeElement.dataset.programId : null;
+  body.replaceChildren();
 
   const gutter = el("div", null, "time-gutter");
-  for (let h = 0; h <= WINDOW_HOURS; h++) {
-    const t = new Date(winStart.getTime() + h * 3600e3);
-    const label = el("div", fmtTime(t), "time-label");
+  const firstHour = Math.ceil(fromMin / 60);
+  for (let h = firstHour; h * 60 <= toMin; h++) {
+    const t = new Date(epgRange.start.getTime() + h * 3600e3);
+    const label = el("div",
+      t.getHours() === 0
+        ? (t.getMonth() + 1) + "/" + t.getDate()
+        : fmtTime(t),
+      "time-label" + (t.getHours() === 0 ? " day-label" : ""));
     label.style.top = (h * 60 * PX_PER_MIN) + "px";
     gutter.appendChild(label);
   }
   body.appendChild(gutter);
 
   const now = new Date();
-  channels.forEach((ch) => {
+  epgChannels.forEach((ch) => {
     const col = el("div", null, "chan-col");
-    for (let h = 1; h < WINDOW_HOURS; h++) {
-      const line = el("div", null, "hour-line");
+    for (let h = firstHour; h * 60 <= toMin; h++) {
+      const t = new Date(epgRange.start.getTime() + h * 3600e3);
+      const line = el("div", null,
+        "hour-line" + (t.getHours() === 0 ? " day-line" : ""));
       line.style.top = (h * 60 * PX_PER_MIN) + "px";
       col.appendChild(line);
     }
-    byChannel.get(ch).forEach((p) => {
+    epgByChannel.get(ch).forEach((p) => {
       const start = new Date(p.start_at), end = new Date(p.end_at);
       if (isNaN(start) || isNaN(end) || end <= winStart || start >= winEnd) return;
-      const top = Math.max(0, (start - winStart) / 60000) * PX_PER_MIN;
-      const bottom = Math.min(WINDOW_HOURS * 60, (end - winStart) / 60000) * PX_PER_MIN;
+      const top = minutesFromStart(start) * PX_PER_MIN;
+      const bottom = minutesFromStart(end) * PX_PER_MIN;
       const cell = el("button", null,
         "program " + genreClass(p.title) + (p.ended ? " ended" : ""));
-      const isReserved = reservedTitles.has(
+      const isReserved = epgReserved.has(
         p.channel + "|" + p.title + "|" + p.start_at);
       if (isReserved) cell.classList.add("reserved");
+      cell.dataset.programId = String(p.program_id);
       cell.style.top = top + "px";
       cell.style.height = Math.max(26, bottom - top - 2) + "px";
       cell.appendChild(el("span", fmtTime(start), "p-time"));
@@ -278,10 +363,24 @@ function renderEpg(s) {
 
   if (now >= winStart && now < winEnd) {
     const line = el("div", null, "now-line");
-    line.style.top = ((now - winStart) / 60000) * PX_PER_MIN + "px";
+    line.style.top = (minutesFromStart(now) * PX_PER_MIN) + "px";
     body.appendChild(line);
   }
-  grid.appendChild(body);
+  if (focusedId) {
+    const cell = body.querySelector(
+      '[data-program-id="' + CSS.escape(focusedId) + '"]');
+    if (cell && document.activeElement !== cell &&
+        document.activeElement === document.body) cell.focus();
+  }
+}
+let scrollRaf = null;
+function onEpgScroll() {
+  if (scrollRaf) return;
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = null;
+    renderEpgWindow(false);
+    updateDayChips();
+  });
 }
 
 /* ---------- lists ---------- */
@@ -478,6 +577,33 @@ document.addEventListener("keydown", (event) => {
     best.focus();
     best.scrollIntoView({ block: "nearest", inline: "nearest" });
     event.preventDefault();
+    return;
+  }
+  // No rendered candidate in that direction: if focus is in the EPG,
+  // scroll the timeline (crossing into the next/previous day as
+  // needed), render the new window, and focus the nearest program.
+  if (dir[1] !== 0 && cur.classList.contains("program")) {
+    const scroller = document.getElementById("epg-scroll");
+    const before = scroller.scrollTop;
+    scroller.scrollTop += dir[1] * scroller.clientHeight * 0.8;
+    if (scroller.scrollTop !== before) {
+      renderEpgWindow(true);
+      updateDayChips();
+      const cells = Array.from(
+        document.querySelectorAll("#epg-body .program:not([disabled])"));
+      const r2 = cur.getBoundingClientRect();
+      const cx2 = r2.left + r2.width / 2;
+      let pick = null, pickScore = Infinity;
+      cells.forEach((n) => {
+        const b = n.getBoundingClientRect();
+        const dy = (b.top + b.height / 2) - (r2.top + r2.height / 2);
+        if (dy * dir[1] <= 4) return;
+        const score = Math.abs(dy) +
+          Math.abs((b.left + b.width / 2) - cx2) * 2.5;
+        if (score < pickScore) { pickScore = score; pick = n; }
+      });
+      if (pick) { pick.focus(); event.preventDefault(); }
+    }
   }
 });
 
@@ -491,18 +617,11 @@ document.getElementById("mode-3x").addEventListener(
   "click", () => setMode("3倍"));
 document.getElementById("mode-dr").addEventListener(
   "click", () => setMode("DR"));
-document.getElementById("epg-prev").addEventListener("click", () => {
-  viewStartHour = Math.max(0, viewStartHour - WINDOW_HOURS); render();
-});
-document.getElementById("epg-next").addEventListener("click", () => {
-  viewStartHour = Math.min(24 - 1, viewStartHour + WINDOW_HOURS); render();
-});
 document.getElementById("epg-now").addEventListener("click", () => {
-  const now = new Date();
-  viewDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  viewStartHour = Math.max(0, now.getHours() - 1);
-  render();
+  scrollToTime(new Date(Date.now() - 3600e3), "top");
 });
+document.getElementById("epg-scroll").addEventListener(
+  "scroll", onEpgScroll, { passive: true });
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
