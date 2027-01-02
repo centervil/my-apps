@@ -172,6 +172,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             manga_read_log_path=self.root / "manga-read-log.jsonl",
             manga_read_state_path=self.root / "manga-read-state.json",
             health_path=self.root / "health.json",
+            classifier_audit_path=self.root / "classifier-audit.jsonl",
         )
 
     def start_server(self, config: server.Config | None = None):
@@ -207,6 +208,40 @@ class UnifiedPwaServerTest(unittest.TestCase):
                 return response.status, json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_classifier_audit_records_dedupe_and_retention(self) -> None:
+        httpd, thread, base = self.start_server()
+        try:
+            now_ms = 1_800_000_000_000
+            rec = {"requestId": "r1", "source": "watch", "text": "3分タイマー",
+                   "classifierLabel": "timer", "confidence": 0.95,
+                   "executedAction": "timer", "utteredAtEpochMs": now_ms,
+                   "followupWithin60s": False}
+            bad = {"requestId": "bad", "text": "x", "classifierLabel": "nope",
+                   "confidence": 0.5, "utteredAtEpochMs": now_ms}
+            status, body = self.post_json(
+                f"{base}/api/classifier-audit/records",
+                {"records": [rec, rec, bad]})
+            self.assertEqual(200, status)
+            self.assertEqual(1, body["accepted"])
+            self.assertEqual(1, body["stored"])
+            # Re-post is deduped by requestId.
+            status, body = self.post_json(
+                f"{base}/api/classifier-audit/records", {"records": [rec]})
+            self.assertEqual(0, body["accepted"])
+            stored = (self.root / "classifier-audit.jsonl").read_text(encoding="utf-8")
+            self.assertEqual(1, len(stored.strip().splitlines()))
+        finally:
+            self.stop_server(httpd, thread)
+        # Retention: records older than 90 days are pruned on append.
+        cfg = self.make_config()
+        old = {"requestId": "old", "source": "watch", "text": "古い",
+               "classifierLabel": "other", "confidence": 0.5,
+               "executedAction": None,
+               "utteredAtEpochMs": now_ms - 91 * 24 * 60 * 60 * 1000}
+        result = server.append_classifier_audit(
+            cfg, threading.Lock(), {"records": [old]}, now_ms=now_ms)
+        self.assertEqual(1, result["stored"])  # only r1 remains
 
     def test_healthz(self) -> None:
         httpd, thread, base = self.start_server()

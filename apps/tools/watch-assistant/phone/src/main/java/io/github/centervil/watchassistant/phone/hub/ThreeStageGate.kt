@@ -1,7 +1,11 @@
 package io.github.centervil.watchassistant.phone.hub
 
 import android.content.Context
+import io.github.centervil.watchassistant.core.ClassifierAuditQueuePolicy
+import io.github.centervil.watchassistant.core.ClassifierAuditRecord
 import io.github.centervil.watchassistant.core.CompanionEvents
+import io.github.centervil.watchassistant.core.auditActionLabel
+import io.github.centervil.watchassistant.phone.backend.HttpBackendClient
 import io.github.centervil.watchassistant.core.DecisionQueueItem
 import io.github.centervil.watchassistant.core.DecisionQueuePolicy
 import io.github.centervil.watchassistant.core.RouteDecision
@@ -38,6 +42,21 @@ object ThreeStageGate {
     ): ThreeStageOutcome {
         val classified = SmallClassifier.classify(text)
         val executable = SmallClassifier.executableDecision(text)
+        // Improvement-loop record (#346): input + classifier output + action.
+        // Background only; upload failure keeps the local queue for retry.
+        store.updateAuditQueue { items ->
+            ClassifierAuditQueuePolicy.addRecord(
+                items,
+                ClassifierAuditRecord(
+                    requestId = requestId, source = source, text = text,
+                    classifierLabel = classified.label, confidence = classified.confidence,
+                    executedAction = executable?.auditActionLabel(),
+                    utteredAtEpochMs = utteredAtEpochMs,
+                ),
+                System.currentTimeMillis(),
+            )
+        }
+        AuditUploader.tryUpload(context, store, settings)
         if (executable != null) {
             logger.log(
                 CompanionEvents.CLASSIFIER_EXECUTED,

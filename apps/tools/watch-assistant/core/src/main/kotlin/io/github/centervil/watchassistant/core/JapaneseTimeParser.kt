@@ -22,8 +22,10 @@ object JapaneseTimeParser {
     data class AlarmTime(val hour: Int, val minute: Int)
 
     fun normalize(input: String): String {
-        val builder = StringBuilder(input.length)
-        for (ch in input) {
+        // Apply NFKC normalization equivalent to Python's unicodedata.normalize("NFKC", text)
+        val nfkc = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFKC)
+        val builder = StringBuilder(nfkc.length)
+        for (ch in nfkc) {
             builder.append(fullWidthDigits[ch] ?: if (ch == '　') ' ' else ch)
         }
         return builder.toString()

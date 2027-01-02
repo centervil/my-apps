@@ -4,8 +4,10 @@ import io.github.centervil.watchassistant.core.ActionIntentParser
 import io.github.centervil.watchassistant.core.BackendEndpoint
 import io.github.centervil.watchassistant.core.ChatOutcome
 import io.github.centervil.watchassistant.core.ChatOutcomeClassifier
+import io.github.centervil.watchassistant.core.ClassifierAuditRecord
 import io.github.centervil.watchassistant.core.CompanionProtocol
 import io.github.centervil.watchassistant.core.ErrorCodes
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
@@ -237,6 +239,36 @@ class HttpBackendClient(
             return QueueAckResult.Failure(ErrorCodes.NETWORK_ERROR, "ack で通信エラーが発生しました")
         } catch (t: Throwable) {
             return QueueAckResult.Failure(ErrorCodes.NETWORK_ERROR, "通信処理でエラー: ${t.javaClass.simpleName}")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /** Upload classifier audit records; true only on server acceptance. */
+    fun postClassifierAudit(records: List<ClassifierAuditRecord>): Boolean {
+        val endpoint = BackendEndpoint.classifierAuditUrl(baseUrl)
+        if (endpoint.isEmpty() || records.isEmpty()) return false
+        var connection: HttpURLConnection? = null
+        return try {
+            val arr = JSONArray()
+            for (r in records) {
+                arr.put(JSONObject().apply {
+                    put("requestId", r.requestId); put("source", r.source)
+                    put("text", r.text); put("classifierLabel", r.classifierLabel)
+                    put("confidence", r.confidence)
+                    put("executedAction", r.executedAction ?: JSONObject.NULL)
+                    put("utteredAtEpochMs", r.utteredAtEpochMs)
+                    put("followupWithin60s", r.followupWithin60s)
+                })
+            }
+            val body = JSONObject().put("records", arr).toString()
+            connection = openConnection(endpoint, "POST", apiToken).apply { doOutput = true }
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val parsed = parseJson(readBody(connection, code))
+            code in 200..299 && parsed?.optBoolean("ok", false) == true
+        } catch (_: Throwable) {
+            false
         } finally {
             connection?.disconnect()
         }
