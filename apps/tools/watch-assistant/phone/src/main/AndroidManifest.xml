@@ -124,6 +124,10 @@
                     android:scheme="wear"
                     android:host="*"
                     android:pathPrefix="/assistant/version_report" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/assistant/update_request" />
             </intent-filter>
         </service>
 

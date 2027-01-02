@@ -149,6 +149,26 @@
             </intent-filter>
         </service>
 
+
+        <service
+            android:name=".update.WearUpdateListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/assistant/update_meta" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/assistant/update_apk" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".timer.FallbackTimerReceiver"
             android:exported="false" />

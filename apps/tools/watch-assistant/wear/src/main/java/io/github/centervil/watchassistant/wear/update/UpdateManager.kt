@@ -10,33 +10,35 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.wearable.Wearable
 import io.github.centervil.watchassistant.core.AssistantEvents
-import io.github.centervil.watchassistant.core.AssistantProtocol
 import io.github.centervil.watchassistant.core.CertificatePin
-import io.github.centervil.watchassistant.core.GitHubRelease
-import io.github.centervil.watchassistant.core.ReleaseAsset
-import io.github.centervil.watchassistant.core.UpdateAssetSelector
 import io.github.centervil.watchassistant.core.UpdateCheckOutcome
 import io.github.centervil.watchassistant.core.UpdatePolicy
-import io.github.centervil.watchassistant.core.UpdateSelectionStatus
-import io.github.centervil.watchassistant.core.UpdateTarget
+import io.github.centervil.watchassistant.core.WearUpdateOffer
+import io.github.centervil.watchassistant.core.WearUpdateOfferPolicy
+import io.github.centervil.watchassistant.core.WearUpdateRelayProtocol
 import io.github.centervil.watchassistant.wear.logging.EventLogger
 import io.github.centervil.watchassistant.wear.logging.WearSettings
-import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class AvailableUpdate(
-    val versionName: String,
-    val tag: String,
-    val assetName: String,
-    val apkUrl: String,
-)
-
+/**
+ * Watch updates arrive via the phone (#298).
+ *
+ * Direct HTTPS from the watch does not pass while it is
+ * Bluetooth-connected to the phone (Wi-Fi is off then), which is the
+ * normal state, so a check here only asks the phone over the Data
+ * Layer. The phone downloads the signed wear APK and sends it back
+ * over a Data Layer channel; [verifyAndInstallReceived] re-verifies
+ * SHA-256 and the signing-certificate pin on the watch before
+ * installing, so the phone is transport, not a trust root.
+ */
 class UpdateManager(context: Context, private val logger: EventLogger) {
     private val appContext = context.applicationContext
     private val settings = WearSettings(appContext)
@@ -45,7 +47,6 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
 
     fun checkOnLaunch(
         trigger: String = "launch",
-        onUpdateAvailable: (AvailableUpdate) -> Unit = {},
         onStatus: (String) -> Unit = {},
     ) {
         executor.execute {
@@ -53,7 +54,6 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
                 trigger = trigger,
                 isForeground = true,
                 force = trigger == "launch",
-                onUpdateAvailable = onUpdateAvailable,
                 onStatus = onStatus,
             )
             if (outcome == UpdateCheckOutcome.FAILED) {
@@ -66,7 +66,6 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
         trigger: String,
         isForeground: Boolean,
         force: Boolean = false,
-        onUpdateAvailable: (AvailableUpdate) -> Unit = {},
         onStatus: (String) -> Unit = {},
     ): UpdateCheckOutcome {
         if (!checkInProgress.compareAndSet(false, true)) {
@@ -95,249 +94,164 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
                 return UpdateCheckOutcome.SKIPPED_THROTTLED
             }
             logger.log(AssistantEvents.UPDATE_CHECK, meta = mapOf("trigger" to trigger))
-            try {
-                if (settings.updatePermissionPrompted && canInstallPackages()) {
-                    settings.updatePermissionPrompted = false
-                    logger.log(
-                        AssistantEvents.UPDATE_PERMISSION_GRANTED,
-                        meta = mapOf("result" to "resumed"),
-                    )
-                }
-                val currentVersion = currentVersionName()
-                val url = URL(
-                    "https://api.github.com/repos/${AssistantProtocol.UPDATE_REPOSITORY}/releases?per_page=30",
-                )
-                val connection = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 10000
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "watch-assistant-wear")
-                }
-                val body = try {
-                    val code = connection.responseCode
-                    if (code != 200) {
-                        settings.lastUpdateFailureMillis = System.currentTimeMillis()
-                        logger.log(
-                            AssistantEvents.UPDATE_CHECK_FAILED,
-                            meta = mapOf("reason" to "http_$code"),
-                        )
-                        postStatus("更新確認に失敗しました", onStatus)
-                        return UpdateCheckOutcome.FAILED
-                    }
-                    connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                } finally {
-                    connection.disconnect()
-                }
-                val selection = UpdateAssetSelector.select(
-                    releases = parseReleases(body),
-                    currentVersionName = currentVersion,
-                    target = UpdateTarget.WEAR,
-                )
-                return when (selection.status) {
-                    UpdateSelectionStatus.UP_TO_DATE -> {
-                        settings.lastUpdateSuccessMillis = System.currentTimeMillis()
-                        logger.log(
-                            AssistantEvents.UPDATE_NONE,
-                            meta = mapOf("reason" to "up_to_date"),
-                        )
-                        postStatus("最新です", onStatus)
-                        UpdateCheckOutcome.UP_TO_DATE
-                    }
-                    UpdateSelectionStatus.NO_SIGNED_ASSET -> {
-                        settings.lastUpdateSuccessMillis = System.currentTimeMillis()
-                        logger.log(
-                            AssistantEvents.UPDATE_NONE,
-                            meta = mapOf("reason" to "no_signed_asset"),
-                        )
-                        postStatus("最新です", onStatus)
-                        UpdateCheckOutcome.NO_SIGNED_ASSET
-                    }
-                    UpdateSelectionStatus.UPDATE_AVAILABLE -> {
-                        val selected = selection.update ?: return UpdateCheckOutcome.UP_TO_DATE
-                        val update = AvailableUpdate(
-                            versionName = selected.versionName,
-                            tag = selected.tag,
-                            assetName = selected.assetName,
-                            apkUrl = selected.downloadUrl,
-                        )
-                        logger.log(
-                            AssistantEvents.UPDATE_AVAILABLE,
-                            meta = mapOf("version" to update.versionName, "tag" to update.tag),
-                        )
-                        logger.log(
-                            AssistantEvents.UPDATE_ASSET_SELECTED,
-                            meta = mapOf(
-                                "target" to "wear",
-                                "asset" to update.assetName,
-                                "version" to update.versionName,
-                            ),
-                        )
-                        mainHandler.post { onUpdateAvailable(update) }
-                        if (canInstallPackages()) {
-                            val installed = downloadAndInstallInternal(
-                                update = update,
-                                automatic = true,
-                                onStatus = onStatus,
-                            )
-                            if (installed) {
-                                UpdateCheckOutcome.UPDATE_INSTALLED
-                            } else {
-                                UpdateCheckOutcome.FAILED
-                            }
-                        } else {
-                            handleMissingInstallPermission(
-                                automatic = true,
-                                allowOpenSettings = isForeground,
-                                onStatus = onStatus,
-                            )
-                            UpdateCheckOutcome.PERMISSION_REQUIRED
-                        }
-                    }
-                }
-            } catch (t: Throwable) {
-                settings.lastUpdateFailureMillis = System.currentTimeMillis()
+            if (settings.updatePermissionPrompted && canInstallPackages()) {
+                settings.updatePermissionPrompted = false
                 logger.log(
-                    AssistantEvents.UPDATE_CHECK_FAILED,
-                    meta = mapOf("reason" to t.javaClass.simpleName),
+                    AssistantEvents.UPDATE_PERMISSION_GRANTED,
+                    meta = mapOf("result" to "resumed"),
                 )
-                postStatus("更新確認に失敗しました", onStatus)
-                return UpdateCheckOutcome.FAILED
             }
+            if (!canInstallPackages()) {
+                handleMissingInstallPermission(
+                    automatic = true,
+                    allowOpenSettings = isForeground,
+                    onStatus = onStatus,
+                )
+                return UpdateCheckOutcome.PERMISSION_REQUIRED
+            }
+            return requestRelayUpdate(trigger, onStatus)
         } finally {
             checkInProgress.set(false)
         }
     }
 
-    fun downloadAndInstall(
-        update: AvailableUpdate,
-        automatic: Boolean = true,
-        onStatus: (String) -> Unit = {},
-    ) {
-        if (!canInstallPackages()) {
-            handleMissingInstallPermission(
-                automatic = automatic,
-                allowOpenSettings = true,
-                onStatus = onStatus,
+    private fun requestRelayUpdate(
+        trigger: String,
+        onStatus: (String) -> Unit,
+    ): UpdateCheckOutcome {
+        return try {
+            val nodes = Tasks.await(
+                Wearable.getNodeClient(appContext).connectedNodes,
+                10,
+                TimeUnit.SECONDS,
             )
-            return
+            val node = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull()
+            if (node == null) {
+                settings.lastUpdateFailureMillis = System.currentTimeMillis()
+                logger.log(
+                    AssistantEvents.UPDATE_RELAY_REQUEST,
+                    meta = mapOf("trigger" to trigger, "result" to "no_phone"),
+                )
+                postStatus("スマホと接続されていません", onStatus)
+                return UpdateCheckOutcome.FAILED
+            }
+            val payload = JSONObject().apply {
+                put("version", currentVersionName())
+                put("trigger", trigger)
+            }.toString().toByteArray(Charsets.UTF_8)
+            Tasks.await(
+                Wearable.getMessageClient(appContext).sendMessage(
+                    node.id,
+                    WearUpdateRelayProtocol.PATH_UPDATE_REQUEST,
+                    payload,
+                ),
+                10,
+                TimeUnit.SECONDS,
+            )
+            settings.lastUpdateSuccessMillis = System.currentTimeMillis()
+            logger.log(
+                AssistantEvents.UPDATE_RELAY_REQUEST,
+                meta = mapOf(
+                    "trigger" to trigger,
+                    "result" to "sent",
+                    "version" to currentVersionName(),
+                ),
+            )
+            postStatus("スマホ経由で更新を確認しています", onStatus)
+            UpdateCheckOutcome.RELAY_REQUESTED
+        } catch (t: Throwable) {
+            settings.lastUpdateFailureMillis = System.currentTimeMillis()
+            logger.log(
+                AssistantEvents.UPDATE_RELAY_REQUEST,
+                meta = mapOf(
+                    "trigger" to trigger,
+                    "result" to "failed",
+                    "reason" to t.javaClass.simpleName,
+                ),
+            )
+            postStatus("更新確認に失敗しました", onStatus)
+            UpdateCheckOutcome.FAILED
         }
+    }
+
+    /**
+     * Installs an APK received from the phone over the Data Layer
+     * channel, after re-verifying offer freshness, size, SHA-256 and
+     * the signing-certificate pin on the watch itself.
+     */
+    fun verifyAndInstallReceived(file: File, offer: WearUpdateOffer) {
         executor.execute {
-            if (!checkInProgress.compareAndSet(false, true)) return@execute
+            if (!checkInProgress.compareAndSet(false, true)) {
+                logger.log(
+                    AssistantEvents.UPDATE_RELAY_REJECTED,
+                    meta = mapOf("version" to offer.versionName, "reason" to "in_progress"),
+                )
+                return@execute
+            }
             try {
-                downloadAndInstallInternal(update, automatic, onStatus)
+                val rejection = WearUpdateOfferPolicy.rejectionReason(offer, currentVersionName())
+                    ?: when {
+                        !file.exists() || file.length() <= 0L -> "empty"
+                        file.length() != offer.sizeBytes -> "size_mismatch"
+                        !WearUpdateOfferPolicy.sha256Matches(offer.sha256Hex, sha256Hex(file)) ->
+                            "sha256_mismatch"
+                        else -> verifyDownloadedApk(file)
+                    }
+                if (rejection != null) {
+                    settings.lastUpdateFailureMillis = System.currentTimeMillis()
+                    logger.log(
+                        AssistantEvents.UPDATE_RELAY_REJECTED,
+                        meta = mapOf("version" to offer.versionName, "reason" to rejection),
+                    )
+                    file.delete()
+                    return@execute
+                }
+                if (!canInstallPackages()) {
+                    logger.log(
+                        AssistantEvents.UPDATE_PERMISSION_REQUIRED,
+                        meta = mapOf("trigger" to "relay", "result" to "notified"),
+                    )
+                    notifyInstallPermissionRequired()
+                    return@execute
+                }
+                logger.log(
+                    AssistantEvents.UPDATE_RELAY_RECEIVED,
+                    meta = mapOf(
+                        "version" to offer.versionName,
+                        "bytes" to file.length().toString(),
+                        "result" to "verified",
+                    ),
+                )
+                val committed = installApk(file, offer.versionName)
+                if (!committed) {
+                    settings.lastUpdateFailureMillis = System.currentTimeMillis()
+                }
+            } catch (t: Throwable) {
+                settings.lastUpdateFailureMillis = System.currentTimeMillis()
+                logger.log(
+                    AssistantEvents.UPDATE_RELAY_REJECTED,
+                    meta = mapOf(
+                        "version" to offer.versionName,
+                        "reason" to t.javaClass.simpleName,
+                    ),
+                )
             } finally {
                 checkInProgress.set(false)
             }
         }
     }
 
-    private fun downloadAndInstallInternal(
-        update: AvailableUpdate,
-        automatic: Boolean,
-        onStatus: (String) -> Unit,
-    ): Boolean {
-        val file = File(appContext.cacheDir, "updates/watch-assistant-wear.apk")
-        try {
-            file.parentFile?.mkdirs()
-            if (file.exists()) file.delete()
-            logger.log(
-                AssistantEvents.UPDATE_DOWNLOAD,
-                meta = mapOf(
-                    "version" to update.versionName,
-                    "asset" to update.assetName,
-                    "result" to "start",
-                    "mode" to if (automatic) "auto" else "manual",
-                ),
-            )
-            postStatus("更新 v${update.versionName} をダウンロード中", onStatus)
-            val connection = (URL(update.apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 30000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "watch-assistant-wear")
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
             }
-            try {
-                val code = connection.responseCode
-                if (code != 200) {
-                    settings.lastUpdateFailureMillis = System.currentTimeMillis()
-                    logger.log(
-                        AssistantEvents.UPDATE_DOWNLOAD,
-                        meta = mapOf(
-                            "version" to update.versionName,
-                            "result" to "http_$code",
-                        ),
-                    )
-                    postStatus("更新のダウンロードに失敗しました (HTTP $code)", onStatus)
-                    return false
-                }
-                connection.inputStream.use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
-                }
-            } finally {
-                connection.disconnect()
-            }
-            if (!file.exists() || file.length() <= 0L) {
-                settings.lastUpdateFailureMillis = System.currentTimeMillis()
-                logger.log(
-                    AssistantEvents.UPDATE_DOWNLOAD,
-                    meta = mapOf("version" to update.versionName, "result" to "empty"),
-                )
-                postStatus("更新ファイルが空でした", onStatus)
-                return false
-            }
-            logger.log(
-                AssistantEvents.UPDATE_DOWNLOAD,
-                meta = mapOf(
-                    "version" to update.versionName,
-                    "asset" to update.assetName,
-                    "result" to "downloaded",
-                    "bytes" to file.length().toString(),
-                ),
-            )
-            val verificationError = verifyDownloadedApk(file)
-            if (verificationError != null) {
-                settings.lastUpdateFailureMillis = System.currentTimeMillis()
-                logger.log(
-                    AssistantEvents.UPDATE_INSTALL,
-                    meta = mapOf(
-                        "version" to update.versionName,
-                        "asset" to update.assetName,
-                        "result" to verificationError,
-                    ),
-                )
-                file.delete()
-                postStatus("更新APKの検証に失敗しました: $verificationError", onStatus)
-                return false
-            }
-            logger.log(
-                AssistantEvents.UPDATE_INSTALL,
-                meta = mapOf(
-                    "version" to update.versionName,
-                    "asset" to update.assetName,
-                    "result" to "verified",
-                ),
-            )
-            postStatus("更新 v${update.versionName} をインストール中", onStatus)
-            val committed = installApk(file, update, onStatus)
-            if (!committed) {
-                settings.lastUpdateFailureMillis = System.currentTimeMillis()
-            }
-            return committed
-        } catch (t: Throwable) {
-            settings.lastUpdateFailureMillis = System.currentTimeMillis()
-            logger.log(
-                AssistantEvents.UPDATE_INSTALL,
-                meta = mapOf(
-                    "version" to update.versionName,
-                    "result" to "download_error",
-                    "reason" to t.javaClass.simpleName,
-                ),
-            )
-            postStatus("更新のダウンロードに失敗しました: ${t.javaClass.simpleName}", onStatus)
-            return false
         }
+        return digest.digest().joinToString("") { String.format("%02x", it) }
     }
 
     private fun handleMissingInstallPermission(
@@ -445,7 +359,7 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
         }
     }
 
-    private fun installApk(file: File, update: AvailableUpdate, onStatus: (String) -> Unit): Boolean {
+    private fun installApk(file: File, versionName: String): Boolean {
         var sessionId: Int? = null
         return try {
             val installer = appContext.packageManager.packageInstaller
@@ -498,14 +412,12 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
                 logger.log(
                     AssistantEvents.UPDATE_INSTALL,
                     meta = mapOf(
-                        "version" to update.versionName,
-                        "asset" to update.assetName,
+                        "version" to versionName,
                         "result" to "session_committed",
                         "userActionNotRequired" to userActionNotRequired.toString(),
                         "updateOwnershipRequested" to updateOwnershipRequested.toString(),
                     ),
                 )
-                postStatus("更新 v${update.versionName} を適用しています", onStatus)
                 true
             } finally {
                 session.close()
@@ -520,12 +432,11 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
             logger.log(
                 AssistantEvents.UPDATE_INSTALL,
                 meta = mapOf(
-                    "version" to update.versionName,
+                    "version" to versionName,
                     "result" to "install_error",
                     "reason" to t.javaClass.simpleName,
                 ),
             )
-            postStatus("更新のインストールを開始できませんでした: ${t.javaClass.simpleName}", onStatus)
             false
         }
     }
@@ -548,32 +459,6 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
         } catch (_: Throwable) {
             "0.0.0"
         }
-    }
-
-    private fun parseReleases(json: String): List<GitHubRelease> {
-        val array = JSONArray(json)
-        val releases = mutableListOf<GitHubRelease>()
-        for (index in 0 until array.length()) {
-            val obj = array.optJSONObject(index) ?: continue
-            val assetArray = obj.optJSONArray("assets") ?: JSONArray()
-            val assets = mutableListOf<ReleaseAsset>()
-            for (assetIndex in 0 until assetArray.length()) {
-                val assetObj = assetArray.optJSONObject(assetIndex) ?: continue
-                val name = assetObj.optString("name", "")
-                if (name.isEmpty()) continue
-                assets += ReleaseAsset(
-                    name = name,
-                    downloadUrl = assetObj.optString("browser_download_url", ""),
-                )
-            }
-            releases += GitHubRelease(
-                tagName = obj.optString("tag_name", ""),
-                draft = obj.optBoolean("draft", false),
-                prerelease = obj.optBoolean("prerelease", false),
-                assets = assets,
-            )
-        }
-        return releases
     }
 
     companion object {

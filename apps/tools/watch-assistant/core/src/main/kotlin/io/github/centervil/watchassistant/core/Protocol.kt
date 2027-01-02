@@ -78,6 +78,7 @@ enum class UpdateCheckOutcome {
     NO_SIGNED_ASSET,
     UPDATE_INSTALLED,
     PERMISSION_REQUIRED,
+    RELAY_REQUESTED,
     FAILED,
 }
 
@@ -171,6 +172,10 @@ object AssistantEvents {
     const val UPDATE_PACKAGE_REPLACED = "update_package_replaced"
     const val UPDATE_NOTIFICATION = "update_notification"
     const val VERSION_REPORT = "version_report"
+    const val UPDATE_RELAY_REQUEST = "update_relay_request"
+    const val UPDATE_RELAY_OFFER = "update_relay_offer"
+    const val UPDATE_RELAY_RECEIVED = "update_relay_received"
+    const val UPDATE_RELAY_REJECTED = "update_relay_rejected"
     const val PROVISIONING_CODE_ISSUED = "provisioning_code_issued"
     const val PROVISIONING_BROADCAST_RECEIVED = "provisioning_broadcast_received"
     const val PROVISIONING_RESULT = "provisioning_result"
