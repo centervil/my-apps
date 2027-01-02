@@ -122,6 +122,8 @@ class MainActivity : Activity() {
     private var listenSessionStartedAt = 0L
     private var lastSpeechActivityAt = 0L
     private var readySignaled = false
+    private var speechInProgress = false
+    private var recognizerBusyRetries = 0
     private var finalizeRunnable: Runnable? = null
     private var source = "launcher"
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -922,6 +924,8 @@ class MainActivity : Activity() {
         listenSessionStartedAt = SystemClock.elapsedRealtime()
         lastSpeechActivityAt = listenSessionStartedAt
         readySignaled = false
+        speechInProgress = false
+        recognizerBusyRetries = 0
         retryButton.visibility = View.GONE
         centerView.text = ""
         hintView.text = "聞き取り準備中…"
@@ -1043,6 +1047,9 @@ class MainActivity : Activity() {
     private fun onRecognizerSegmentEnded() {
         val now = SystemClock.elapsedRealtime()
         val meaningful = hasMeaningfulText()
+        speechInProgress = false
+        // 区切りを確定し、次の区切りの発話が前区切りとの接頭辞比較で落ちないようにする。
+        utteranceAccumulator.beginNewSegment()
         if (!SilencePolicy.shouldContinue(now, listenSessionStartedAt, lastSpeechActivityAt, meaningful)) {
             finalizeUtterance()
             return
@@ -1059,6 +1066,13 @@ class MainActivity : Activity() {
 
     private fun finalizeUtterance() {
         cancelFinalize()
+        if (speechInProgress) {
+            // 話している最中に切らない。少し待って再判定する。
+            val runnable = Runnable { finalizeUtterance() }
+            finalizeRunnable = runnable
+            mainHandler.postDelayed(runnable, 1_000L)
+            return
+        }
         if (!listeningActive && !hasMeaningfulText()) return
         listeningActive = false
         try {
@@ -1155,6 +1169,8 @@ class MainActivity : Activity() {
 
         override fun onBeginningOfSpeech() {
             if (!listeningActive) return
+            speechInProgress = true
+            recognizerBusyRetries = 0
             lastSpeechActivityAt = SystemClock.elapsedRealtime()
             cancelFinalize()
             hintView.text = "聞き取り中…"
@@ -1166,6 +1182,7 @@ class MainActivity : Activity() {
 
         override fun onEndOfSpeech() {
             if (!listeningActive) return
+            speechInProgress = false
             speechEndedAt = SystemClock.elapsedRealtime()
             lastSpeechActivityAt = speechEndedAt!!
             hintView.text = "聞き取り中…"
@@ -1178,6 +1195,26 @@ class MainActivity : Activity() {
                 error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
             ) {
                 // 無音・フィラーで区切られただけ。沈黙許容の間は聞き続ける。
+                onRecognizerSegmentEnded()
+                return
+            }
+            if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_CLIENT) && recognizerBusyRetries < 3
+            ) {
+                // 区切り直後の再起動競合。発話を捨てず、作り直して聞き直す。
+                recognizerBusyRetries++
+                logger.log(
+                    AssistantEvents.LISTEN_ERROR,
+                    meta = mapOf(
+                        "code" to if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                            "ERROR_RECOGNIZER_BUSY_RETRY"
+                        } else {
+                            "ERROR_CLIENT_RETRY"
+                        },
+                        "retry" to recognizerBusyRetries.toString(),
+                    ),
+                )
+                resetRecognizer()
                 onRecognizerSegmentEnded()
                 return
             }
@@ -1439,18 +1476,10 @@ class MainActivity : Activity() {
                         "input" to activeInputSource,
                     ),
                 )
-                setUiState(AssistantUiState.RESULT)
-                centerView.text = decision.confirmation
-                hintView.text = "タイマー開始"
-                retryButton.visibility = View.GONE
-                speaker.speak(decision.confirmation)
+                // 純正タイマーへ直接切り替える。自作の結果画面は出さず即座に閉じる。
                 Haptics.vibrate(this)
-                logger.log(
-                    AssistantEvents.RESPONSE_SPOKEN,
-                    meta = mapOf("input" to activeInputSource),
-                )
                 clearKeepScreenFlag()
-                showTimerScreen(decision.durationSeconds)
+                finish()
             }
             TimerLaunchResult.FallbackTimer -> {
                 logger.log(
@@ -1493,11 +1522,10 @@ class MainActivity : Activity() {
                     "input" to activeInputSource,
                 ),
             )
-            finishWithReply(
-                decision.confirmation,
-                statusText = "アラーム設定",
-                state = AssistantUiState.RESULT,
-            )
+            // 純正アラームへ直接切り替える。自作画面は残さない。
+            Haptics.vibrate(this)
+            clearKeepScreenFlag()
+            finish()
         } else {
             logger.log(
                 AssistantEvents.ALARM_SET,
