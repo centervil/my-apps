@@ -88,6 +88,11 @@ describe("BookshelfScreen", () => {
     // 外す・追加もこのビューにある
     expect(screen.getAllByText("外す").length).toBe(2);
     expect(screen.getByText("お気に入りに追加")).toBeTruthy();
+    // スマホカード（2027-01-02 本人指摘）: ボタンは「読む」だけにして
+    // 話数は情報側へ。長いボタンでタイトル・情報が潰れない形。
+    expect(screen.queryByText(/読む（/)).toBeNull();
+    expect(screen.getAllByText("読む").length).toBe(2);
+    expect(screen.getByText(/未読1話（次は#331）/)).toBeTruthy();
   });
 
   describe("range mark on return", () => {
