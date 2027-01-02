@@ -46,6 +46,7 @@ import io.github.centervil.watchassistant.core.StopwatchFormatter
 import io.github.centervil.watchassistant.core.StopwatchState
 import io.github.centervil.watchassistant.core.TimerCountdown
 import io.github.centervil.watchassistant.core.TransportResult
+import io.github.centervil.watchassistant.core.SilencePolicy
 import io.github.centervil.watchassistant.core.UtteranceAccumulator
 import io.github.centervil.watchassistant.core.WearUiPolicy
 import io.github.centervil.watchassistant.wear.debug.DebugUtterance
@@ -118,6 +119,10 @@ class MainActivity : Activity() {
     private var autoFinishRunnable: Runnable? = null
     private var speechTimeoutRunnable: Runnable? = null
     private val utteranceAccumulator = UtteranceAccumulator()
+    private var listenSessionStartedAt = 0L
+    private var lastSpeechActivityAt = 0L
+    private var readySignaled = false
+    private var finalizeRunnable: Runnable? = null
     private var source = "launcher"
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -913,8 +918,12 @@ class MainActivity : Activity() {
 
     private fun startListening() {
         cancelAutoFinish()
+        cancelFinalize()
         hideOverlayScreens()
         utteranceAccumulator.reset()
+        listenSessionStartedAt = SystemClock.elapsedRealtime()
+        lastSpeechActivityAt = listenSessionStartedAt
+        readySignaled = false
         retryButton.visibility = View.GONE
         centerView.text = ""
         hintView.text = "聞き取り準備中…"
@@ -924,7 +933,11 @@ class MainActivity : Activity() {
         activeInputSource = "speech"
         cancelPendingBackend()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        startRecognizer(firstStart = true)
+    }
 
+    /** 認識サービスを開始する。沈黙許容の継続時は firstStart=false で聞き直す。 */
+    private fun startRecognizer(firstStart: Boolean) {
         val selection = RecognitionServiceResolver.resolve(this)
         val componentName = selection.component?.let { ComponentName.unflattenFromString(it) }
         if (componentName == null) {
@@ -949,6 +962,15 @@ class MainActivity : Activity() {
             recognizerComponent = selection.component
         }
         listeningActive = true
+        if (!firstStart) {
+            try {
+                speechRecognizer?.startListening(recognizeIntent())
+            } catch (t: Throwable) {
+                listeningActive = false
+                onSpeechFailure("start_error", t.javaClass.simpleName)
+            }
+            return
+        }
         listeningStartRequestedAt = SystemClock.elapsedRealtime()
         val readyAt = if (permissionReadyAt > 0L) permissionReadyAt else launchStartedAt
         val latency = ListenLatencyMetrics.listenStart(
@@ -976,22 +998,81 @@ class MainActivity : Activity() {
                 "recognizerReason" to selection.reason,
             ),
         )
-        val recognizeIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        try {
+            speechRecognizer?.startListening(recognizeIntent())
+        } catch (t: Throwable) {
+            listeningActive = false
+            onSpeechFailure("start_error", t.javaClass.simpleName)
+        }
+    }
+
+    private fun recognizeIntent(): Intent =
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ja-JP")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
+            // ヒントに過ぎない。沈黙許容の本体は SilencePolicy でこちら側が測る。
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                SilencePolicy.TOLERANCE_MILLIS,
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                SilencePolicy.TOLERANCE_MILLIS,
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                SilencePolicy.TOLERANCE_MILLIS,
+            )
         }
+
+    private fun cancelFinalize() {
+        finalizeRunnable?.let { mainHandler.removeCallbacks(it) }
+        finalizeRunnable = null
+    }
+
+    private fun hasMeaningfulText(): Boolean {
+        val text = utteranceAccumulator.currentText
+        return text.isNotEmpty() && !FillerFilter.isFillerOnly(text)
+    }
+
+    /**
+     * 認識サービスが区切った。沈黙5秒をこちら側で測り、
+     * その間は聞き直して続きを拾い、沈黙が満ちて初めて送信する。
+     */
+    private fun onRecognizerSegmentEnded() {
+        val now = SystemClock.elapsedRealtime()
+        val meaningful = hasMeaningfulText()
+        if (!SilencePolicy.shouldContinue(now, listenSessionStartedAt, lastSpeechActivityAt, meaningful)) {
+            finalizeUtterance()
+            return
+        }
+        cancelFinalize()
+        if (meaningful) {
+            val remaining = SilencePolicy.remainingSilenceMillis(now, lastSpeechActivityAt)
+            val runnable = Runnable { finalizeUtterance() }
+            finalizeRunnable = runnable
+            mainHandler.postDelayed(runnable, remaining)
+        }
+        startRecognizer(firstStart = false)
+    }
+
+    private fun finalizeUtterance() {
+        cancelFinalize()
+        if (!listeningActive && !hasMeaningfulText()) return
+        listeningActive = false
         try {
-            speechRecognizer?.startListening(recognizeIntent)
-        } catch (t: Throwable) {
-            listeningActive = false
-            onSpeechFailure("start_error", t.javaClass.simpleName)
+            speechRecognizer?.cancel()
+        } catch (_: Throwable) {
         }
+        val accumulated = utteranceAccumulator.currentText
+        if (accumulated.isEmpty() || FillerFilter.isFillerOnly(accumulated)) {
+            onSpeechFailure("empty_result", "empty_or_filler")
+            return
+        }
+        beginRouting(accumulated, "speech", logSpeechResult = true)
     }
 
     private fun resetRecognizer() {
@@ -1062,6 +1143,11 @@ class MainActivity : Activity() {
             if (!listeningActive) return
             val now = SystemClock.elapsedRealtime()
             hintView.text = "どうぞ話してください"
+            // 話せる瞬間の合図: 緑のアークへの変化に加え、短い振動で知らせる。
+            if (!readySignaled) {
+                readySignaled = true
+                Haptics.vibrate(this@MainActivity, 40L)
+            }
             setUiState(AssistantUiState.LISTENING)
             logger.log(
                 AssistantEvents.LISTEN_READY,
@@ -1071,6 +1157,8 @@ class MainActivity : Activity() {
 
         override fun onBeginningOfSpeech() {
             if (!listeningActive) return
+            lastSpeechActivityAt = SystemClock.elapsedRealtime()
+            cancelFinalize()
             hintView.text = "聞き取り中…"
         }
 
@@ -1081,19 +1169,27 @@ class MainActivity : Activity() {
         override fun onEndOfSpeech() {
             if (!listeningActive) return
             speechEndedAt = SystemClock.elapsedRealtime()
-            hintView.text = "認識中…"
+            lastSpeechActivityAt = speechEndedAt!!
+            hintView.text = "聞き取り中…"
             logger.log(AssistantEvents.SPEECH_END)
         }
 
         override fun onError(error: Int) {
             if (!listeningActive) return
+            if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            ) {
+                // 無音・フィラーで区切られただけ。沈黙許容の間は聞き続ける。
+                onRecognizerSegmentEnded()
+                return
+            }
             listeningActive = false
+            cancelFinalize()
             onSpeechError(error)
         }
 
         override fun onResults(results: Bundle?) {
             if (!listeningActive) return
-            listeningActive = false
             val now = SystemClock.elapsedRealtime()
             speechEndedAt?.let { ended ->
                 logger.log(
@@ -1107,11 +1203,11 @@ class MainActivity : Activity() {
                 ?.trim()
                 .orEmpty()
             val accumulated = utteranceAccumulator.onFinal(text)
-            if (accumulated.isEmpty() || FillerFilter.isFillerOnly(accumulated)) {
-                onSpeechFailure("empty_result", "empty_or_filler")
-                return
+            if (accumulated.isNotEmpty()) {
+                centerView.text = accumulated
             }
-            beginRouting(accumulated, "speech", logSpeechResult = true)
+            // 即送信しない。沈黙5秒を測ってから送信し、その間は続きを拾う。
+            onRecognizerSegmentEnded()
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -1121,6 +1217,8 @@ class MainActivity : Activity() {
                 ?.firstOrNull()
                 .orEmpty()
             if (partial.isNotEmpty()) {
+                lastSpeechActivityAt = SystemClock.elapsedRealtime()
+                cancelFinalize()
                 val accumulated = utteranceAccumulator.onPartial(partial)
                 centerView.text = accumulated
                 hintView.text = "聞き取り中…"
