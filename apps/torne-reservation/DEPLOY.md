@@ -136,3 +136,7 @@ TH80がPS3のLANへ未接続の間は `PS3_TRANSPORT=ssh`＋`PS3_SSH_TARGET` 等
 - 日次サマリーに「認証失敗 n件・予約 n件・異常なし/あり」を含める
 - 脆弱性スキャン: `.github/workflows/torne-security-scan.yml`（週次＋PR時）、
   Dependabot有効化済み
+
+## QAゲートの画面証拠
+- 本アプリは中央QAゲートのTier2撮影対象（`.qa/apps.yaml`宣言）。
+  PRでは全画面撮影＋目視判定が入り、撮影に失敗した場合は判定不能で止まる。
