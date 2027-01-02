@@ -138,6 +138,26 @@ describe("BookshelfScreen", () => {
       expect(outbox[0]).toMatchObject({ type: "read-position", series: "GIANT KILLING", episode: "#332" });
     });
 
+    it("records beyond the shown episodes (point advance reading)", async () => {
+      localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
+        series: "川柳少女",
+        episodes: [{ episode: "第151句／第152句" }],
+        prevEpisode: "第150句",
+        openedAt: Date.now() - 5 * 60_000,
+      }));
+      renderShelf();
+      fireEvent.click(screen.getByText("さらに先まで読んだ"));
+      // 合併話の先は単話で数える
+      expect(screen.getByText("第153句まで読んだ")).toBeTruthy();
+      fireEvent.click(screen.getByText("第154句まで読んだ"));
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+        "/api/manga/read-position",
+        expect.objectContaining({
+          body: JSON.stringify({ series: "川柳少女", episode: "第154句" }),
+        })));
+      expect(screen.queryByText(/どこまで読みましたか/)).toBeNull();
+    });
+
     it("does not show the band when returning immediately", () => {
       localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
         series: "GIANT KILLING",

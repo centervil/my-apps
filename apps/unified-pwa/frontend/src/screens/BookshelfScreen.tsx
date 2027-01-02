@@ -58,6 +58,29 @@ function loadPendingRead(): PendingRead | null {
   }
 }
 
+// 表示されていた未読話の先まで読んだ場合（ポイント先読み等）の
+// 選択肢を、最後の話ラベルから生成する（2027-01-02 本人指摘）。
+// 合併話（第151句／第152句）は大きい方を起点に単話で数える。
+// それ以外は最後の数字を増やす（#332→#333、第40回(2)→第40回(3)）。
+// 数字が無いラベルは生成できないので空を返し、自由入力に任せる。
+export function nextEpisodeLabels(lastEpisode: string, count = 5): string[] {
+  const merged = lastEpisode.match(/^(.*?)(\d+)([^\d／/]*?)[／/](?:[^\d]*?)(\d+)(.*)$/);
+  if (merged) {
+    const [, prefix, , , max, suffix] = merged;
+    const base = Number(max);
+    return Array.from({ length: count }, (_, i) =>
+      `${prefix}${base + i + 1}${suffix}`);
+  }
+  const numbers = [...lastEpisode.matchAll(/\d+/g)];
+  if (!numbers.length) return [];
+  const last = numbers[numbers.length - 1];
+  const start = last.index ?? 0;
+  const base = Number(last[0]);
+  return Array.from({ length: count }, (_, i) =>
+    lastEpisode.slice(0, start) + String(base + i + 1) +
+    lastEpisode.slice(start + last[0].length));
+}
+
 function savePendingRead(pending: PendingRead | null) {
   try {
     if (pending) localStorage.setItem(PENDING_READ_KEY, JSON.stringify(pending));
@@ -164,6 +187,8 @@ export default function BookshelfScreen({
   };
 
   const [pendingRead, setPendingRead] = useState<PendingRead | null>(null);
+  const [showFurther, setShowFurther] = useState(false);
+  const [furtherText, setFurtherText] = useState("");
   const [rangeUndo, setRangeUndo] = useState<PendingRead | null>(null);
 
   // 戻ってきたら帯を出す。開いてから60秒未満で戻ったものは捨てる。
@@ -226,6 +251,8 @@ export default function BookshelfScreen({
     });
     setLocalHidden((prev) => new Set([...prev, ...hideIds]));
     setPendingRead(null);
+    setShowFurther(false);
+    setFurtherText("");
     savePendingRead(null);
     setRangeUndo({ ...pending, episodes: pending.episodes.slice(0, hideIds.length) });
     setNotice(`${pending.series}は${episode}まで読んだことにしました`);
@@ -313,11 +340,42 @@ export default function BookshelfScreen({
                 {rangeSending ? "記録中…" : `${episode}まで読んだ`}
               </Button>
             ))}
+            <Button size="small" variant="outlined" disabled={rangeSending}
+                    aria-expanded={showFurther}
+                    onClick={() => setShowFurther((v) => !v)}>
+              さらに先まで読んだ
+            </Button>
             <Button size="small" color="inherit" disabled={rangeSending}
                     onClick={() => { setPendingRead(null); savePendingRead(null); }}>
               読んでない
             </Button>
           </Box>
+          {showFurther && (
+            <Box sx={{ mt: 1 }}>
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+                {nextEpisodeLabels(
+                  pendingRead.episodes[pendingRead.episodes.length - 1].episode,
+                ).map((episode) => (
+                  <Button key={episode} size="small" variant="contained"
+                          disabled={rangeSending}
+                          onClick={() => applyRangeMark(episode)}>
+                    {episode}まで読んだ
+                  </Button>
+                ))}
+              </Box>
+              <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center" }}>
+                <TextField size="small" label="話数を直接入力（例：第160句）"
+                           value={furtherText}
+                           onChange={(e) => setFurtherText(e.target.value)}
+                           sx={{ flex: 1, maxWidth: 280 }} />
+                <Button size="small" variant="contained"
+                        disabled={rangeSending || !furtherText.trim()}
+                        onClick={() => applyRangeMark(furtherText.trim())}>
+                  記録する
+                </Button>
+              </Stack>
+            </Box>
+          )}
         </Alert>
       )}
       <ToggleButtonGroup
