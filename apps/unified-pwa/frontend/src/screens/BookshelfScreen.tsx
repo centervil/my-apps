@@ -451,6 +451,19 @@ export default function BookshelfScreen({
                   <Typography color="text.secondary" variant="body2" noWrap>
                     読んだ最新：{positionLabel(group)}
                   </Typography>
+                  {group.favorite?.next_episode && group.unread.length === 0 && (
+                    <Typography color="text.secondary" variant="body2" noWrap>
+                      次は{group.favorite.next_episode}
+                      {group.favorite.next_kind === "ticket"
+                        ? "（チケットで読める）"
+                        : group.favorite.next_kind === "point"
+                          ? `（ポイント${group.favorite.next_point ?? ""}）`
+                          : ""}
+                      {group.favorite.free_update_text
+                        ? `・無料話更新：${group.favorite.free_update_text}`
+                        : ""}
+                    </Typography>
+                  )}
                 </Box>
                 {/* 「読む」は作品に1つ。未読→読んだ最新話→作品ページの順。 */}
                 <Button size="small" variant="contained"

@@ -1924,6 +1924,237 @@ def _source_freshness(path: Path, stamp: str | None = None) -> dict[str, Any]:
     }
 
 
+# Magapoke episode-URL resolution via the series' public RSS feed.
+# Scan/declared latest-read positions carry only an episode label, so
+# without a URL the shelf's read button fell back to the series page,
+# which starts at episode 1 (2027-01-02 user report: most works).
+# The per-series feed lists every episode as 【label】subtitle + link,
+# newest first. Resolution is best-effort: any failure leaves the
+# position URL empty and never breaks /api/state.
+_MAGAPOKE_RSS_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
+_MAGAPOKE_RSS_LOCK = threading.Lock()
+_MAGAPOKE_RSS_TTL_SECONDS = 6 * 3600
+_MAGAPOKE_RSS_FAIL_TTL_SECONDS = 600
+_MAGAPOKE_AVAIL_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+
+def _parse_magapoke_rss_items(raw: bytes) -> list[dict[str, str]]:
+    """Ordered (newest first) episodes from a Magapoke RSS feed."""
+    import xml.etree.ElementTree as ET
+
+    out: list[dict[str, str]] = []
+    try:
+        root_el = ET.fromstring(raw)
+    except ET.ParseError:
+        return out
+    for item in root_el.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        match = re.match(r"【([^】]+)】(.*)", title)
+        if match and link:
+            out.append({
+                "label": match.group(1).strip(),
+                "subtitle": match.group(2).strip(),
+                "url": link,
+                "pub_date": (item.findtext("pubDate") or "").strip(),
+            })
+    return out
+
+
+def _parse_magapoke_rss(raw: bytes) -> dict[str, str]:
+    """Episode label -> episode page URL from a Magapoke RSS feed.
+
+    Feed order is newest first; when one label covers two episodes
+    (e.g. 前編/後編 under the same 第370話), the newest wins, matching
+    a latest-read position recorded under that label.
+    """
+    out: dict[str, str] = {}
+    for item in _parse_magapoke_rss_items(raw):
+        out.setdefault(item["label"], item["url"])
+    return out
+
+
+def _magapoke_title_id(series_url: str) -> str | None:
+    match = re.match(
+        r"https://pocket\.shonenmagazine\.com/title/(\d+)(?:[/?#]|$)",
+        series_url or "",
+    )
+    return str(int(match.group(1))) if match else None
+
+
+def _magapoke_items(series_url: str) -> list[dict[str, str]]:
+    """Cached ordered episode list for one Magapoke series (best effort)."""
+    title_id = _magapoke_title_id(series_url)
+    if not title_id:
+        return []
+    now = time.time()
+    with _MAGAPOKE_RSS_LOCK:
+        cached = _MAGAPOKE_RSS_CACHE.get(title_id)
+    if cached and cached[0] > now:
+        return cached[1]
+    feed_url = (
+        f"https://mgpk-cdn.magazinepocket.com/static/rss/{title_id}/feed.xml"
+    )
+    try:
+        req = Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=5) as response:  # noqa: S310 - fixed CDN host
+            raw = response.read(2 * 1024 * 1024)
+        items = _parse_magapoke_rss_items(raw)
+        ttl = _MAGAPOKE_RSS_TTL_SECONDS if items else _MAGAPOKE_RSS_FAIL_TTL_SECONDS
+    except Exception:  # noqa: BLE001 - best effort, state must not break
+        items = []
+        ttl = _MAGAPOKE_RSS_FAIL_TTL_SECONDS
+    with _MAGAPOKE_RSS_LOCK:
+        _MAGAPOKE_RSS_CACHE[title_id] = (now + ttl, items)
+    return items
+
+
+def _magapoke_episode_url(series_url: str, episode_label: str) -> str | None:
+    if not episode_label:
+        return None
+    for item in _magapoke_items(series_url):
+        if item["label"] == episode_label:
+            return item["url"]
+    return None
+
+
+def _parse_episode_availability(html: str) -> dict[str, Any] | None:
+    """Charge class of one Magapoke episode page (2027-01-02 measured).
+
+    The Nuxt payload carries the episode object: point price,
+    is_page_visible (free to read now), ticket_rental_enabled
+    (作品チケットで読める). The RSS feed has none of this, and the
+    zones shift per series and over time (free -> ticket -> point),
+    so availability must be read from the episode page itself.
+    Returns {kind: free|ticket|point, point, free_update_text}.
+    """
+    match = re.search(
+        r'id="__NUXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+
+    def resolve(value: Any) -> Any:
+        if isinstance(value, int) and 0 <= value < len(data):
+            value = data[value]
+        if isinstance(value, dict):
+            return {k: resolve(v) for k, v in value.items()}
+        return value
+
+    episode = None
+    free_update = ""
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        if "ticket_rental_enabled" in entry:
+            episode = resolve(entry)
+        if "free_episode_update_cycle_text" in entry:
+            title = resolve(entry)
+            if isinstance(title, dict):
+                free_update = str(
+                    title.get("free_episode_update_cycle_text") or "")
+    if not isinstance(episode, dict):
+        return None
+    point = episode.get("point")
+    point = point if isinstance(point, int) else None
+    if episode.get("is_page_visible") or point == 0:
+        kind = "free"
+    elif episode.get("ticket_rental_enabled"):
+        kind = "ticket"
+    else:
+        kind = "point"
+    return {"kind": kind, "point": point, "free_update_text": free_update}
+
+
+def _magapoke_episode_availability(url: str) -> dict[str, Any] | None:
+    """Cached availability of one episode page (best effort)."""
+    if not url.startswith("https://pocket.shonenmagazine.com/"):
+        return None
+    now = time.time()
+    with _MAGAPOKE_RSS_LOCK:
+        cached = _MAGAPOKE_AVAIL_CACHE.get(url)
+    if cached and cached[0] > now:
+        return cached[1]
+    try:
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=5) as response:  # noqa: S310 - fixed host
+            html = response.read(1024 * 1024).decode("utf-8", "ignore")
+        result = _parse_episode_availability(html)
+        ttl = (_MAGAPOKE_RSS_TTL_SECONDS if result
+               else _MAGAPOKE_RSS_FAIL_TTL_SECONDS)
+    except Exception:  # noqa: BLE001 - best effort, state must not break
+        result = None
+        ttl = _MAGAPOKE_RSS_FAIL_TTL_SECONDS
+    with _MAGAPOKE_RSS_LOCK:
+        _MAGAPOKE_AVAIL_CACHE[url] = (now + ttl, result)
+    return result
+
+
+def _magapoke_availability(fav: dict[str, Any]) -> dict[str, Any] | None:
+    """What can be read next in one series, from the home position.
+
+    「いま読める」 definition (2027-01-02): free episodes after the
+    position are readable now; a ticket episode is readable only
+    after the morning routine rents it (existing shelf card); a
+    point-only episode is not readable yet. Without this check a
+    series whose next episode turned free never appears on the
+    shelf, because no ticket consumption creates a card for it.
+    """
+    position = fav.get("position_episode")
+    if not position:
+        return None
+    items = _magapoke_items(fav.get("url") or "")
+    if not items:
+        return None
+    occurrences = [i for i, x in enumerate(items) if x["label"] == position]
+    if not occurrences:
+        return None
+    index = next(
+        (i for i in occurrences if items[i]["url"] == fav.get("position_url")),
+        occurrences[-1],
+    )
+    following = [
+        x for x in reversed(items[:index])
+        if "宣伝" not in x["label"] and "お知らせ" not in x["label"]
+    ]
+    if not following:
+        return {"next_episode": None, "next_kind": None, "next_point": None,
+                "free_update_text": "", "free_episodes": []}
+    free_episodes: list[dict[str, str]] = []
+    next_kind = None
+    next_point = None
+    free_update = ""
+    for item in following[:12]:
+        avail = _magapoke_episode_availability(item["url"])
+        if avail is None:
+            next_kind = next_kind or "unknown"
+            break
+        free_update = free_update or avail.get("free_update_text") or ""
+        if avail["kind"] == "free":
+            free_episodes.append(item)
+            continue
+        if not free_episodes:
+            next_kind = avail["kind"]
+            next_point = avail.get("point")
+        break
+    if free_episodes:
+        next_kind = "free"
+        next_point = 0
+    return {
+        "next_episode": following[0]["label"],
+        "next_url": following[0]["url"],
+        "next_kind": next_kind,
+        "next_point": next_point,
+        "free_update_text": free_update,
+        "free_episodes": free_episodes,
+    }
+
+
 def build_state(config: Config) -> dict[str, Any]:
     warnings: list[str] = []
     checks = load_checks(config.checks_path)
@@ -1954,8 +2185,55 @@ def build_state(config: Config) -> dict[str, Any]:
     }
     for fav in manga_read["favorites"]:
         if not fav.get("position_url") and fav.get("position_episode"):
+            # Shelf card first, then the Magapoke RSS feed, so a known
+            # latest-read label never falls back to the series page
+            # (episode 1) just because no URL was recorded with it.
             fav["position_url"] = card_urls.get(
-                (fav["series"], fav["position_episode"]))
+                (fav["series"], fav["position_episode"])
+            ) or _magapoke_episode_url(
+                fav.get("url") or "", fav["position_episode"])
+    # Availability of the next episode (free / ticket / point), read
+    # from the episode pages themselves. Free episodes after the
+    # position become derived unread cards so they reach 「いま読める」
+    # without ticket consumption creating a card first. Derived cards
+    # are not stored: when the position passes them they disappear,
+    # and a manual check is kept in the checks bucket by card id.
+    existing_cards = {(c.get("series"), c.get("episode")) for c in manga}
+    for fav in manga_read["favorites"]:
+        avail = _magapoke_availability(fav)
+        if not avail:
+            continue
+        fav["next_episode"] = avail["next_episode"]
+        fav["next_kind"] = avail["next_kind"]
+        fav["next_point"] = avail["next_point"]
+        fav["free_update_text"] = avail["free_update_text"]
+        title_id = _magapoke_title_id(fav.get("url") or "")
+        for item in avail["free_episodes"]:
+            if (fav["series"], item["label"]) in existing_cards:
+                continue
+            episode_id = re.search(r"/episode/(\d+)", item["url"])
+            card_id = (
+                f"magapoke-{title_id}-{episode_id.group(1)}"
+                if title_id and episode_id
+                else f"magapoke-free-{fav['series']}-{item['label']}"
+            )
+            manga.append({
+                "id": card_id,
+                "title": f"{fav['series']} {item['label']}",
+                "series": fav["series"],
+                "episode": item["label"],
+                "subtitle": item.get("subtitle") or "",
+                "app": fav.get("site") or "マガポケ",
+                "url": item["url"],
+                "thumb": fav.get("thumb") or "",
+                "note": "",
+                "status_label": "無料話・未読",
+                "added_at": None,
+                "checked": bool(checks["manga"].get(card_id)),
+                "read_at": None,
+                "read_source": None,
+            })
+            existing_cards.add((fav["series"], item["label"]))
     health = _load_health(config.health_path)
     warnings.extend(health["anomalies"].values())
     return {
