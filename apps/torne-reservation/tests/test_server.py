@@ -591,6 +591,154 @@ class FetchSnapshotSchemaTest(unittest.TestCase):
         self.assertEqual(snapshot["recordings"][0]["mode"], "3倍")
 
 
+
+class AribGaijiTest(unittest.TestCase):
+    """ARIB STD-B24 private-use characters must not reach the display."""
+
+    EXPECTED = {
+        "\ue085": "崎",
+        "\ue0f8": "【HV】", "\ue0f9": "【SD】", "\ue0fa": "【P】",
+        "\ue0fb": "【W】", "\ue0fc": "【MV】", "\ue0fd": "【手】",
+        "\ue0fe": "【字】", "\ue0ff": "【双】",
+        "\ue180": "【デ】", "\ue181": "【S】", "\ue182": "【二】",
+        "\ue183": "【多】", "\ue184": "【解】", "\ue185": "【SS】",
+        "\ue186": "【B】", "\ue187": "【N】",
+        "\ue18a": "【天】", "\ue18b": "【交】", "\ue18c": "【映】",
+        "\ue18d": "【無】", "\ue18e": "【有】",
+        "\ue190": "【前】", "\ue191": "【後】", "\ue192": "【再】",
+        "\ue193": "【新】", "\ue194": "【初】", "\ue195": "【終】",
+        "\ue196": "【生】", "\ue197": "【販】", "\ue198": "【声】",
+        "\ue199": "【吹】", "\ue19a": "【PPV】", "\ue19b": "【秘】",
+        "\ue19c": "【他】",
+        "\ue2f0": "！",
+    }
+
+    def test_full_mapping_table(self):
+        for source, expected in self.EXPECTED.items():
+            with self.subTest(source=source.encode("unicode_escape")):
+                self.assertEqual(server.convert_arib_gaiji(source), expected)
+        joined = "".join(self.EXPECTED)
+        self.assertEqual(server.convert_arib_gaiji(joined),
+                         "".join(self.EXPECTED.values()))
+
+    def test_real_laputa_title(self):
+        raw = "宮\ue085駿★ノーカット\ue184\ue0fe\ue180"
+        self.assertEqual(server.convert_arib_gaiji(raw),
+                         "宮崎駿★ノーカット【解】【字】【デ】")
+
+    def test_unknown_private_use_and_replacement_char_dropped(self):
+        self.assertEqual(
+            server.convert_arib_gaiji("a\ue000b\uf8ffc\ufffdd\ue188e"),
+            "abcde")
+
+    def test_normal_titles_unchanged_and_idempotent(self):
+        for title in ("金曜ロードショー「天空の城ラピュタ」",
+                      "ニュース【字】【デ】★新春SP！",
+                      "Snow Manにやらせて下さい☆",
+                      "番組名!?(2027)〜第2部〜",
+                      ""):
+            self.assertEqual(server.convert_arib_gaiji(title), title)
+        once = server.convert_arib_gaiji("宮\ue085駿\ue184\ue0fe\ue180")
+        self.assertEqual(server.convert_arib_gaiji(once), once)
+
+    def test_non_string_input(self):
+        self.assertEqual(server.convert_arib_gaiji(None), "")
+        self.assertEqual(server.convert_arib_gaiji(123), "")
+
+    def _state_with_gaiji_files(self, data_dir):
+        config = server.Config({})
+        state = server.PublicState(data_dir, config)
+        program = future_program(title="宮\ue085駿\ue184\ue0fe\ue180")
+        server.atomic_write_json(state.cache_path, {
+            "updated_at": server.now_iso(), "epg": [program],
+            "recordings": [{"title": "録画\ue196\ue000", "channel": "総合",
+                            "recorded_at": server.now_iso(), "mode": "3倍"}],
+            "relay_connected": False, "ps3_power": "off",
+        })
+        server.atomic_write_json(state.queue_path, [{
+            "id": "q1", "program_id": "c9",
+            "title": "予約\ue193\ufffd", "channel": "総合",
+            "start_at": program["start_at"], "end_at": program["end_at"],
+            "mode": "3倍", "status": "armed", "error": None,
+            "actor": "google:sub1", "created_at": server.now_iso(),
+        }])
+        return config, state
+
+    def test_public_state_converts_epg_reservations_recordings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _config, state = self._state_with_gaiji_files(Path(tmp))
+            payload = state.public_state()
+            self.assertEqual(payload["epg"][0]["title"],
+                             "宮崎駿【解】【字】【デ】")
+            self.assertEqual(payload["reservations"][0]["title"], "予約【新】")
+            self.assertEqual(payload["recordings"][0]["title"], "録画【生】")
+            for section in ("epg", "reservations", "recordings"):
+                for item in payload[section]:
+                    self.assertFalse(any(
+                        "\ue000" <= ch <= "\uf8ff" or ch == "\ufffd"
+                        for ch in item["title"]))
+
+    def test_startup_normalizes_stored_cache_and_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _state = self._state_with_gaiji_files(Path(tmp))
+            again = server.PublicState(Path(tmp), config)
+            self.assertEqual(again.cache()["epg"][0]["title"],
+                             "宮崎駿【解】【字】【デ】")
+            self.assertEqual(again.cache()["recordings"][0]["title"],
+                             "録画【生】")
+            self.assertEqual(again.queue()[0]["title"], "予約【新】")
+
+    def test_create_reservation_stores_converted_title(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _config, state = self._state_with_gaiji_files(Path(tmp))
+            item = state.create_reservation("google:sub1", "c1", "3倍")
+            self.assertEqual(item["title"], "宮崎駿【解】【字】【デ】")
+
+    def test_sync_from_relay_converts_before_caching(self):
+        class StubRelay:
+            configured = True
+
+            def call(self, method, path, payload=None):
+                return 200, {
+                    "epg_updated_at": server.now_iso(),
+                    "epg": [future_program(title="番組\ue0fe\ue180")],
+                    "recordings": [{"title": "録画\ue195", "channel": "総合",
+                                    "recorded_at": server.now_iso(),
+                                    "mode": "DR"}],
+                    "reservations": [], "ps3_power": "off",
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = server.PublicState(Path(tmp), server.Config({}),
+                                       relay=StubRelay())
+            state.sync_from_relay(force=True)
+            self.assertEqual(state.cache()["epg"][0]["title"], "番組【字】【デ】")
+            self.assertEqual(state.cache()["recordings"][0]["title"], "録画【終】")
+
+    def test_relay_snapshot_state_and_job_titles_converted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            adapter = relay_module.MockPS3Adapter(snapshot={
+                "epg": [future_program(title="宮\ue085駿\ue184")],
+                "recordings": [{"title": "録画\ue196", "channel": "総合",
+                                "recorded_at": server.now_iso(),
+                                "mode": "3倍"}],
+                "epg_updated_at": server.now_iso(),
+            })
+            core = relay_module.RelayCore(data_dir, adapter,
+                                          auto_start_worker=False)
+            core.refresh_snapshot()
+            self.assertEqual(core.snapshot()["epg"][0]["title"], "宮崎駿【解】")
+            self.assertEqual(core.state()["recordings"][0]["title"], "録画【生】")
+            job = core.accept("req-gaiji", "c1", "3倍", "google:sub1")
+            self.assertEqual(job["title"], "宮崎駿【解】")
+            # A snapshot stored before this change is fixed on delivery.
+            server.atomic_write_json(core.snapshot_path, {
+                "epg": [future_program(title="旧\ue0fe")],
+                "recordings": [], "epg_updated_at": server.now_iso(),
+            })
+            self.assertEqual(core.state()["epg"][0]["title"], "旧【字】")
+
 class UiRegressionTest(unittest.TestCase):
     """Static guards for QA blockers on the torne-reservation UI."""
 

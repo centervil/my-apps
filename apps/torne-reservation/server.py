@@ -66,6 +66,68 @@ STATUS_TEXT = {
     "accepted_unarmed": "受付のみ（タイマー未セット：中継に届いていません）",
 }
 
+# ARIB STD-B24 additional symbols arrive from the torne EPG as Unicode
+# private-use characters (for example U+E0FE for 【字】). Convert them to
+# readable text for display; unknown private-use characters and U+FFFD
+# are dropped so they never render as tofu. The conversion is idempotent
+# (converted text holds no private-use characters), so applying it at the
+# relay, on ingest, and again on delivery cannot corrupt titles.
+ARIB_GAIJI = {
+    "\ue085": "崎",
+    "\ue0f8": "【HV】", "\ue0f9": "【SD】", "\ue0fa": "【P】",
+    "\ue0fb": "【W】", "\ue0fc": "【MV】", "\ue0fd": "【手】",
+    "\ue0fe": "【字】", "\ue0ff": "【双】",
+    "\ue180": "【デ】", "\ue181": "【S】", "\ue182": "【二】",
+    "\ue183": "【多】", "\ue184": "【解】", "\ue185": "【SS】",
+    "\ue186": "【B】", "\ue187": "【N】",
+    "\ue18a": "【天】", "\ue18b": "【交】", "\ue18c": "【映】",
+    "\ue18d": "【無】", "\ue18e": "【有】",
+    "\ue190": "【前】", "\ue191": "【後】", "\ue192": "【再】",
+    "\ue193": "【新】", "\ue194": "【初】", "\ue195": "【終】",
+    "\ue196": "【生】", "\ue197": "【販】", "\ue198": "【声】",
+    "\ue199": "【吹】", "\ue19a": "【PPV】", "\ue19b": "【秘】",
+    "\ue19c": "【他】",
+    "\ue2f0": "！",
+}
+
+
+def convert_arib_gaiji(text: Any) -> str:
+    """Convert ARIB private-use characters in display text (idempotent)."""
+    if not isinstance(text, str):
+        return ""
+    out = []
+    for ch in text:
+        replacement = ARIB_GAIJI.get(ch)
+        if replacement is not None:
+            out.append(replacement)
+        elif "\ue000" <= ch <= "\uf8ff" or ch == "\ufffd":
+            continue  # unknown private-use / replacement char: drop
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def normalize_display_titles(items: Any) -> bool:
+    """Convert title/channel of each dict in items in place.
+
+    Returns True when anything changed. Non-list input and non-dict
+    entries are ignored so malformed cache data cannot break delivery.
+    """
+    changed = False
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for field in ("title", "channel"):
+            value = item.get(field)
+            if isinstance(value, str):
+                converted = convert_arib_gaiji(value)
+                if converted != value:
+                    item[field] = converted
+                    changed = True
+    return changed
+
 
 def now_jst() -> datetime:
     return datetime.now(JST)
@@ -397,6 +459,24 @@ class PublicState:
             })
         if not self.queue_path.exists():
             atomic_write_json(self.queue_path, [])
+        self._normalize_stored_titles()
+
+    def _normalize_stored_titles(self) -> None:
+        """Fix ARIB gaiji already stored in the cache / reservation queue.
+
+        Titles are display-only (reservations are keyed by program_id),
+        so rewriting them in place is safe and idempotent.
+        """
+        cache = self.cache()
+        if isinstance(cache, dict):
+            changed = normalize_display_titles(cache.get("epg"))
+            changed = normalize_display_titles(
+                cache.get("recordings")) or changed
+            if changed:
+                atomic_write_json(self.cache_path, cache)
+        queue = self.queue()
+        if normalize_display_titles(queue):
+            atomic_write_json(self.queue_path, queue)
 
     # -- sessions ----------------------------------------------------------
     def create_session(self, actor: str) -> tuple[str, str]:
@@ -452,10 +532,14 @@ class PublicState:
         with self.lock:
             cache = self.cache()
             if status == 200:
+                epg = payload.get("epg", [])
+                recordings = payload.get("recordings", [])
+                normalize_display_titles(epg)
+                normalize_display_titles(recordings)
                 cache = {
                     "updated_at": payload.get("epg_updated_at") or now_iso(),
-                    "epg": payload.get("epg", []),
-                    "recordings": payload.get("recordings", []),
+                    "epg": epg,
+                    "recordings": recordings,
                     "relay_connected": True,
                     "ps3_power": payload.get("ps3_power", "unknown"),
                 }
@@ -500,8 +584,8 @@ class PublicState:
         item = {
             "id": uuid.uuid4().hex,
             "program_id": program_id,
-            "title": program.get("title", ""),
-            "channel": program.get("channel", ""),
+            "title": convert_arib_gaiji(program.get("title", "")),
+            "channel": convert_arib_gaiji(program.get("channel", "")),
             "start_at": program.get("start_at"),
             "end_at": program.get("end_at"),
             "mode": mode,
@@ -598,20 +682,22 @@ class PublicState:
             end_at = parse_iso(program.get("end_at", ""))
             epg.append({
                 "program_id": program.get("program_id"),
-                "channel": program.get("channel", ""),
-                "title": program.get("title", ""),
+                "channel": convert_arib_gaiji(program.get("channel", "")),
+                "title": convert_arib_gaiji(program.get("title", "")),
                 "start_at": program.get("start_at"),
                 "end_at": program.get("end_at"),
                 "ended": bool(end_at and end_at <= now_jst()),
             })
         reservations = [{
-            "id": q["id"], "title": q["title"], "channel": q["channel"],
+            "id": q["id"], "title": convert_arib_gaiji(q.get("title", "")),
+            "channel": convert_arib_gaiji(q.get("channel", "")),
             "start_at": q["start_at"], "end_at": q["end_at"], "mode": q["mode"],
             "status": q["status"], "status_text": STATUS_TEXT[q["status"]],
             "error": q.get("error"),
         } for q in self.queue()]
         recordings = [{
-            "title": r.get("title", ""), "channel": r.get("channel", ""),
+            "title": convert_arib_gaiji(r.get("title", "")),
+            "channel": convert_arib_gaiji(r.get("channel", "")),
             "recorded_at": r.get("recorded_at"), "mode": r.get("mode", ""),
             "storage": "外付けHDD",
         } for r in cache.get("recordings", [])]
@@ -834,7 +920,8 @@ class TorneHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=422)
             return
         self._send_json({"status": "accepted", "reservation": {
-            "id": item["id"], "title": item["title"], "mode": item["mode"],
+            "id": item["id"], "title": convert_arib_gaiji(item.get("title", "")),
+            "mode": item["mode"],
             "status": item["status"], "status_text": STATUS_TEXT[item["status"]],
             "error": item.get("error"),
         }}, status=201)
