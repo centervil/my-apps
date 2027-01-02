@@ -31,6 +31,7 @@ import hmac
 import io
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import threading
@@ -136,18 +137,27 @@ class MockPS3Adapter(PS3Adapter):
 
 
 class RealPS3Adapter(PS3Adapter):
-    """Real PS3 access over the home LAN from TH80.
+    """Real PS3 access from TH80, direct over the home LAN by default.
 
     Configuration (environment): PS3_HOST, PS3_FTP_USER, PS3_FTP_PASSWORD,
     PS3_MANAGE_DIR (default /dev_hdd0/game/BCJB95006DATA/USRDIR/Manage),
     PS3_WAKE_COMMAND (JSON array; Bluetooth-spoof wake helper on TH80),
     PS3_TORNE_PAD_SEQUENCE (comma list for /pad.ps3, default circle|hold),
-    PS3_TORNE_DWELL_SECONDS (default 120), PS3_EXIT_WAIT_SECONDS (default 90).
-    Nothing here runs until the relay is deployed on TH80 with these set.
+    PS3_TORNE_DWELL_SECONDS (default 120), PS3_EXIT_WAIT_SECONDS (default 90),
+    PS3_LAUNCH_VERIFY_SECONDS (default 30).
+
+    Transport: PS3_TRANSPORT=direct (default) talks HTTP/FTP straight to
+    PS3_HOST, which needs TH80 on the PS3 LAN. PS3_TRANSPORT=ssh instead runs
+    curl on a jump host that can reach the PS3 (PS3_SSH_TARGET, e.g.
+    user@host; PS3_SSH_PORT; PS3_SSH_IDENTITY key file; PS3_SSH_CURL curl
+    path on the jump host, default "curl"), carrying binaries over the ssh
+    stdin/stdout. This is the interim route until TH80 joins the PS3 LAN;
+    switching back is just PS3_TRANSPORT=direct.
     """
 
     def __init__(self, env: dict[str, str] | None = None,
-                 work_dir: Path | None = None) -> None:
+                 work_dir: Path | None = None,
+                 runner: Any = None) -> None:
         env = os.environ if env is None else env
         self.host = env.get("PS3_HOST", "")
         self.ftp_user = env.get("PS3_FTP_USER", "")
@@ -160,18 +170,77 @@ class RealPS3Adapter(PS3Adapter):
                              if s.strip()]
         self.dwell_seconds = float(env.get("PS3_TORNE_DWELL_SECONDS", "120"))
         self.exit_wait_seconds = float(env.get("PS3_EXIT_WAIT_SECONDS", "90"))
+        self.launch_verify_seconds = float(
+            env.get("PS3_LAUNCH_VERIFY_SECONDS", "30"))
+        self.transport = env.get("PS3_TRANSPORT", "direct").strip().lower()
+        if self.transport not in ("direct", "ssh"):
+            raise ValueError(f"PS3_TRANSPORT が不正です: {self.transport!r}")
+        self.ssh_target = env.get("PS3_SSH_TARGET", "")
+        self.ssh_port = env.get("PS3_SSH_PORT", "")
+        self.ssh_identity = env.get("PS3_SSH_IDENTITY", "")
+        self.ssh_curl = env.get("PS3_SSH_CURL", "curl")
+        if self.transport == "ssh" and not self.ssh_target:
+            raise ValueError("PS3_TRANSPORT=ssh には PS3_SSH_TARGET が必要です")
+        self._runner = runner or subprocess.run
         self.work_dir = work_dir or (APP_DIR / "data" / "ps3")
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     # -- transport helpers ---------------------------------------------------
-    def _http_get(self, path: str, timeout: float = 25.0) -> int:
+    def _ssh_curl(self, curl_args: list[str], timeout: float,
+                  input_bytes: bytes | None = None) -> bytes:
+        """Run curl on the jump host over ssh; return its stdout bytes."""
+        remote = shlex.join([self.ssh_curl, *curl_args])
+        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "ServerAliveInterval=15"]
+        if self.ssh_port:
+            argv += ["-p", self.ssh_port]
+        if self.ssh_identity:
+            argv += ["-i", self.ssh_identity, "-o", "IdentitiesOnly=yes"]
+        argv += [self.ssh_target, remote]
+        try:
+            proc = self._runner(argv, input=input_bytes,
+                                capture_output=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RelayError(f"中継先へのssh接続に失敗しました: {exc}",
+                             status=502) from exc
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip()[-200:]
+            raise RelayError(f"中継先のcurlが失敗しました: {detail}",
+                             status=502)
+        return proc.stdout
+
+    def _ftp_url(self, remote: str) -> str:
+        return f"ftp://{self.host}{remote}"
+
+    def _ftp_auth_args(self) -> list[str]:
+        # Proven route is anonymous FTP; only send credentials if configured.
+        if self.ftp_user:
+            return ["--user", f"{self.ftp_user}:{self.ftp_password}"]
+        return []
+
+    def _http_get_bytes(self, path: str,
+                        timeout: float = 25.0) -> tuple[int, bytes]:
+        if self.transport == "ssh":
+            out = self._ssh_curl(
+                ["-s", "-m", str(int(timeout)), "-w", "\n__HTTP__%{http_code}",
+                 f"http://{self.host}{path}"],
+                timeout=timeout + 30)
+            body, _, code = out.rpartition(b"\n__HTTP__")
+            try:
+                return int(code), body
+            except ValueError as exc:
+                raise RelayError("PS3のHTTP応答を解釈できませんでした",
+                                 status=502) from exc
         req = urllib.request.Request(f"http://{self.host}{path}")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                resp.read()
-                return resp.status
+                return resp.status, resp.read()
         except urllib.error.HTTPError as exc:
-            return exc.code
+            return exc.code, exc.read()
+
+    def _http_get(self, path: str, timeout: float = 25.0) -> int:
+        return self._http_get_bytes(path, timeout=timeout)[0]
 
     def _ftp(self) -> ftplib.FTP:
         ftp = ftplib.FTP(timeout=30)
@@ -180,14 +249,25 @@ class RealPS3Adapter(PS3Adapter):
         return ftp
 
     def _download(self, remote: str) -> bytes:
+        if self.transport == "ssh":
+            return self._ssh_curl(
+                ["-s", "-f", "-m", "120", *self._ftp_auth_args(),
+                 self._ftp_url(remote)],
+                timeout=180)
         buf = io.BytesIO()
         with self._ftp() as ftp:
             ftp.retrbinary(f"RETR {remote}", buf.write)
         return buf.getvalue()
 
     def _upload(self, remote: str, data: bytes) -> None:
-        with self._ftp() as ftp:
-            ftp.storbinary(f"STOR {remote}", io.BytesIO(data))
+        if self.transport == "ssh":
+            self._ssh_curl(
+                ["-s", "-f", "-m", "120", *self._ftp_auth_args(),
+                 "-T", "-", self._ftp_url(remote)],
+                timeout=180, input_bytes=data)
+        else:
+            with self._ftp() as ftp:
+                ftp.storbinary(f"STOR {remote}", io.BytesIO(data))
         # Verify by re-download hash, as in the proven procedure.
         if hashlib.sha256(self._download(remote)).hexdigest() != \
                 hashlib.sha256(data).hexdigest():
@@ -293,10 +373,29 @@ class RealPS3Adapter(PS3Adapter):
 
     def launch_torne_and_exit(self) -> None:
         # Normal launch via virtual pad (direct launch does not set the timer).
+        # The pad sequence assumes torne is the selected XMB item (cursor
+        # returns there after a torne exit); PS3_TORNE_PAD_SEQUENCE adjusts it.
         for step in self.pad_sequence:
             self._http_get(f"/pad.ps3?{step}", timeout=25)
             time.sleep(2)
-        time.sleep(self.dwell_seconds)  # EPG refresh + timer registration
+        # Verify the launch actually left the XMB: the fast screenshot is a
+        # full-size bitmap (~1 MB) in XMB and a tiny "Not in XMB" reply once
+        # an app is running (proven 2027-01-01). No reply also happens while
+        # torne is starting, so only a full-size screenshot is a failure.
+        # Whether the timer was set is still judged by rtcalarm afterwards.
+        time.sleep(min(self.launch_verify_seconds, self.dwell_seconds))
+        try:
+            _, shot = self._http_get_bytes(
+                "/xmb.ps3$screenshot?show?fast", timeout=25)
+        except Exception:
+            shot = b""
+        if len(shot) >= 10000:
+            raise RelayError(
+                "トルネが起動したか確認できませんでした（XMBのままです）",
+                status=502)
+        remaining = self.dwell_seconds - self.launch_verify_seconds
+        if remaining > 0:
+            time.sleep(remaining)  # EPG refresh + timer registration
         self._http_get("/xmb.ps3$exit", timeout=25)
         time.sleep(self.exit_wait_seconds)  # no requests while torne exits
 
