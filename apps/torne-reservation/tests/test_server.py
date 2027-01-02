@@ -739,6 +739,27 @@ class AribGaijiTest(unittest.TestCase):
             })
             self.assertEqual(core.state()["epg"][0]["title"], "旧【字】")
 
+class MockSeedTest(unittest.TestCase):
+    """QA capture (MOCK_AUTH_BYPASS) must see a filled program grid."""
+
+    def test_mock_bypass_seeds_synthetic_epg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = server.Config({"MOCK_AUTH_BYPASS": "1"})
+            state = server.PublicState(Path(tmp), config)
+            public = state.public_state()
+            self.assertGreater(len(public["epg"]), 100)
+            channels = {p["channel"] for p in public["epg"]}
+            self.assertGreaterEqual(len(channels), 8)
+            self.assertTrue(public["relay_connected"])
+            self.assertFalse(public["epg_stale"])
+
+    def test_without_mock_bypass_no_seed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = server.Config({})
+            state = server.PublicState(Path(tmp), config)
+            self.assertEqual(state.public_state()["epg"], [])
+
+
 class UiRegressionTest(unittest.TestCase):
     """Static guards for QA blockers on the torne-reservation UI."""
 

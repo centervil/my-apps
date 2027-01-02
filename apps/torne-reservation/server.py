@@ -438,6 +438,53 @@ class Config:
         return bool(self.google_client_id)
 
 
+def synthetic_epg_cache() -> dict[str, Any]:
+    """Filled EPG for MOCK_AUTH_BYPASS runs (local dev / QA capture).
+
+    Without this the QA Tier2 capture only ever sees the empty state,
+    so grid layout regressions cannot be judged from screenshots.
+    Never used unless the explicit mock bypass is enabled; production
+    configuration does not set it.
+    """
+    channels = ["NHK総合", "NHK Eテレ", "日本テレビ", "テレビ朝日",
+                "TBSテレビ", "テレビ東京", "フジテレビ", "TOKYO MX",
+                "BS11", "放送大学"]
+    titles = ["ニュース7 天気予報と各地の話題", "連続テレビ小説 あさの光",
+              "バラエティ特番 笑って学ぶ日本の地理クイズ大会",
+              "ドラマ 港町の探偵 第3話", "映画 劇場版 星空鉄道の旅",
+              "アニメ 魔法少女ミルキィ 第12話", "スポーツ中継 プロ野球",
+              "料理番組 きょうの健康レシピ",
+              "ドキュメンタリー 深海の生き物たち",
+              "情報番組 朝のワイドショー"]
+    day0 = now_jst().replace(hour=0, minute=0, second=0, microsecond=0)
+    epg = []
+    program_id = 1
+    for day in range(8):
+        for index, channel in enumerate(channels):
+            for hour in range(0, 24, 2):
+                start = day0 + timedelta(
+                    days=day, hours=hour, minutes=(index % 3) * 10)
+                end = start + timedelta(hours=2)
+                epg.append({
+                    "program_id": program_id, "channel": channel,
+                    "title": titles[(index + hour // 2 + day) % len(titles)],
+                    "start_at": start.isoformat(timespec="seconds"),
+                    "end_at": end.isoformat(timespec="seconds"),
+                })
+                program_id += 1
+    return {
+        "updated_at": now_iso(), "epg": epg,
+        "recordings": [{
+            "title": "ドキュメンタリー 深海の生き物たち",
+            "channel": "NHK総合",
+            "recorded_at": (day0 - timedelta(days=1, hours=-21))
+                .isoformat(timespec="seconds"),
+            "mode": "3倍",
+        }],
+        "relay_connected": True, "ps3_power": "off",
+    }
+
+
 class PublicState:
     def __init__(self, data_dir: Path, config: Config,
                  relay: RelayClient | None = None) -> None:
@@ -459,6 +506,8 @@ class PublicState:
             })
         if not self.queue_path.exists():
             atomic_write_json(self.queue_path, [])
+        if config.mock_auth_bypass and not self.cache().get("epg"):
+            atomic_write_json(self.cache_path, synthetic_epg_cache())
         self._normalize_stored_titles()
 
     def _normalize_stored_titles(self) -> None:
