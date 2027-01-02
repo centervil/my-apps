@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
@@ -11,7 +12,7 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { logEvent } from "../activity";
-import { postFavorite } from "../api";
+import { postClearReadPosition, postFavorite, postReadPosition } from "../api";
 import type { ApiState, MangaItem, MangaReadFavorite } from "../types";
 
 // 本棚タブは2つのビュー（2027-01-01 本人要望で情報設計を一体で見直し）。
@@ -25,6 +26,46 @@ import type { ApiState, MangaItem, MangaReadFavorite } from "../types";
 // リンクは target=_blank にしない。インストール済みPWAで同一ウィンドウ
 // 遷移すると、ChromeがPWAの上にCustom Tab的なブラウザバーを出して開き、
 // ✕でアプリへ戻れる（Gmailでリンクを開いたときの体験）。
+// 「読む」で開いて戻ったときの範囲マーク（2027-01-02 本人決定）。
+// リンクはホームの既読記録から作るので、記録が進まなければリンクも
+// 進まない。開いた時刻と未読話の一覧を端末に残し、戻ってきたら
+// 「△話まで読んだ」を1タップで記録できる帯を出す。複数話読んでも
+// 1回で済む。すぐ戻った場合（誤タップ等）は帯を出さない。
+// 将来のアプリ版では、WebViewの遷移観測がこの記録を自動で進める
+// （差し替え点は話ページの開き方だけ）。
+const PENDING_READ_KEY = "unified-pwa-pending-read";
+const PENDING_READ_MIN_MS = 60_000;
+
+interface PendingRead {
+  series: string;
+  episodes: { episode: string; url?: string }[];
+  prevEpisode: string | null;
+  openedAt: number;
+}
+
+function loadPendingRead(): PendingRead | null {
+  try {
+    const raw = localStorage.getItem(PENDING_READ_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingRead;
+    if (!parsed.series || !Array.isArray(parsed.episodes) || !parsed.episodes.length) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingRead(pending: PendingRead | null) {
+  try {
+    if (pending) localStorage.setItem(PENDING_READ_KEY, JSON.stringify(pending));
+    else localStorage.removeItem(PENDING_READ_KEY);
+  } catch {
+    // 端末に残せなくても読書自体は妨げない
+  }
+}
+
 interface SeriesGroup {
   series: string;
   site: string;
@@ -119,6 +160,87 @@ export default function BookshelfScreen({
     setUndoItem(item);
   };
 
+  const [pendingRead, setPendingRead] = useState<PendingRead | null>(null);
+  const [rangeUndo, setRangeUndo] = useState<PendingRead | null>(null);
+
+  // 戻ってきたら帯を出す。開いてから60秒未満で戻ったものは捨てる。
+  const checkPendingRead = useCallback(() => {
+    const pending = loadPendingRead();
+    if (!pending) return;
+    if (Date.now() - pending.openedAt < PENDING_READ_MIN_MS) {
+      savePendingRead(null);
+      return;
+    }
+    setPendingRead(pending);
+  }, []);
+
+  useEffect(() => {
+    checkPendingRead();
+    const onVisibility = () => {
+      if (!document.hidden) checkPendingRead();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", checkPendingRead);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", checkPendingRead);
+    };
+  }, [checkPendingRead]);
+
+  const openEpisode = (group: SeriesGroup, href: string) => {
+    logEvent("link_open", { href: href.slice(0, 300) });
+    const episodes = group.unread
+      .filter((item) => item.episode)
+      .map((item) => ({ episode: item.episode as string, url: item.url }));
+    if (episodes.length) {
+      savePendingRead({
+        series: group.series,
+        episodes,
+        prevEpisode: group.favorite?.position_episode ?? null,
+        openedAt: Date.now(),
+      });
+    }
+  };
+
+  const [rangeSending, setRangeSending] = useState(false);
+
+  const applyRangeMark = async (episode: string, url?: string) => {
+    if (!pendingRead || rangeSending) return;
+    const pending = pendingRead;
+    setRangeSending(true);
+    try {
+      await postReadPosition(pending.series, episode, url);
+      // 送信が成功してから帯と端末保存を消す。失敗時は残して再試行できる。
+      setPendingRead(null);
+      savePendingRead(null);
+      setRangeUndo(pending);
+      setNotice(`${pending.series}は${episode}まで読んだことにしました`);
+      onRefresh();
+    } catch {
+      setNotice("記録できませんでした。もう一度押してください");
+    } finally {
+      setRangeSending(false);
+    }
+  };
+
+  const undoRangeMark = async () => {
+    if (!rangeUndo) return;
+    const pending = rangeUndo;
+    setRangeUndo(null);
+    try {
+      // 初回記録（prevEpisodeなし）は未特定へ戻す。
+      if (pending.prevEpisode) {
+        await postReadPosition(pending.series, pending.prevEpisode);
+      } else {
+        await postClearReadPosition(pending.series);
+      }
+      setNotice("記録を戻しました");
+      onRefresh();
+    } catch {
+      setNotice("戻せませんでした");
+    }
+  };
+
   const addFavorite = async () => {
     const series = newSeries.trim();
     if (!series) return;
@@ -158,6 +280,27 @@ export default function BookshelfScreen({
         本棚（{groups.length}作品・未読{unreadTotal}話
         {unknownTotal ? `・申告待ち${unknownTotal}作品` : ""}）
       </Typography>
+      {pendingRead && (
+        <Alert severity="info" sx={{ mb: 2 }}
+               onClose={() => { setPendingRead(null); savePendingRead(null); }}>
+          <Typography variant="body2" sx={{ mb: 1 }}>
+            {pendingRead.series}はどこまで読みましたか
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+            {pendingRead.episodes.map(({ episode, url }) => (
+              <Button key={episode} size="small" variant="contained"
+                      disabled={rangeSending}
+                      onClick={() => applyRangeMark(episode, url)}>
+                {rangeSending ? "記録中…" : `${episode}まで読んだ`}
+              </Button>
+            ))}
+            <Button size="small" color="inherit" disabled={rangeSending}
+                    onClick={() => { setPendingRead(null); savePendingRead(null); }}>
+              読んでない
+            </Button>
+          </Stack>
+        </Alert>
+      )}
       <ToggleButtonGroup
         size="small" exclusive value={view} sx={{ mb: 2 }}
         onChange={(_, next) => { if (next) setView(next); }}
@@ -218,10 +361,7 @@ export default function BookshelfScreen({
                       <Button size="small" variant="contained"
                               disabled={!item.url}
                               href={item.url || undefined}
-                              onClick={() =>
-                                logEvent("link_open", {
-                                  href: (item.url ?? "").slice(0, 300),
-                                })}>
+                              onClick={() => openEpisode(group, item.url ?? "")}>
                         読む
                       </Button>
                       <Button size="small" variant="outlined"
@@ -316,10 +456,7 @@ export default function BookshelfScreen({
                 <Button size="small" variant="contained"
                         disabled={!group.readUrl}
                         href={group.readUrl || undefined}
-                        onClick={() =>
-                          logEvent("link_open", {
-                            href: group.readUrl.slice(0, 300),
-                          })}>
+                        onClick={() => openEpisode(group, group.readUrl)}>
                   {group.readLabel}
                 </Button>
                 <Button size="small" color="inherit"
@@ -399,9 +536,14 @@ export default function BookshelfScreen({
       />
       <Snackbar
         open={!!notice}
-        autoHideDuration={6000}
-        onClose={() => setNotice("")}
+        autoHideDuration={8000}
+        onClose={() => { setNotice(""); setRangeUndo(null); }}
         message={notice}
+        action={rangeUndo ? (
+          <Button color="inherit" size="small" onClick={undoRangeMark}>
+            取り消す
+          </Button>
+        ) : undefined}
       />
     </Box>
   );

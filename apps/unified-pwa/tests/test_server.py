@@ -1864,6 +1864,30 @@ class UnifiedPwaServerTest(unittest.TestCase):
         cards = {c["id"]: c for c in state["manga"]}
         self.assertFalse(cards["gk-331"]["checked"])
 
+    def test_clear_read_position_returns_to_unidentified(self) -> None:
+        config = self.make_config()
+        config.manga_read_log_path = self.root / "manga-read-log.jsonl"
+        config.manga_read_state_path = self.root / "manga-read-state.json"
+        self.write_json(
+            self.manga_path,
+            {"items": [
+                {"id": "gk-331", "series": "GIANT KILLING", "episode": "#331",
+                 "url": "https://example.test/ep/331"},
+            ]},
+        )
+        lock = threading.Lock()
+        server.declare_read_position(
+            config, lock, {"series": "GIANT KILLING", "episode": "#331"})
+        state = server.build_state(config)
+        self.assertTrue(state["manga"][0]["checked"])
+        # Undo of a first-time range mark.
+        server.declare_read_position(
+            config, lock, {"series": "GIANT KILLING", "clear": True})
+        state = server.build_state(config)
+        fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
+        self.assertFalse(fav["GIANT KILLING"]["identified"])
+        self.assertFalse(state["manga"][0]["checked"])
+
     def test_favorites_unknown_list_and_kanji_episode(self) -> None:
         config = self.make_config()
         config.manga_read_log_path = self.root / "manga-read-log.jsonl"

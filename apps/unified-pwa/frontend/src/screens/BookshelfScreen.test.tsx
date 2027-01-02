@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, vi } from "vitest";
 import { ThemeProvider } from "@mui/material/styles";
 import BookshelfScreen from "./BookshelfScreen";
 import { theme } from "../theme";
@@ -87,5 +88,75 @@ describe("BookshelfScreen", () => {
     // 外す・追加もこのビューにある
     expect(screen.getAllByText("外す").length).toBe(2);
     expect(screen.getByText("お気に入りに追加")).toBeTruthy();
+  });
+
+  describe("range mark on return", () => {
+    beforeEach(() => {
+      localStorage.clear();
+      vi.stubGlobal("fetch", vi.fn(async () => ({
+        ok: true, json: async () => ({ ok: true }),
+      })));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("shows the band after returning and records the chosen episode", async () => {
+      localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
+        series: "GIANT KILLING",
+        episodes: [{ episode: "#331", url: "https://example.com/331" },
+                   { episode: "#332", url: "https://example.com/332" }],
+        prevEpisode: "#330",
+        openedAt: Date.now() - 5 * 60_000,
+      }));
+      renderShelf();
+      expect(screen.getByText(/どこまで読みましたか/)).toBeTruthy();
+      fireEvent.click(screen.getByText("#332まで読んだ"));
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+        "/api/manga/read-position",
+        expect.objectContaining({
+          body: JSON.stringify({ series: "GIANT KILLING", episode: "#332",
+                                 url: "https://example.com/332" }),
+        })));
+      expect(localStorage.getItem("unified-pwa-pending-read")).toBeNull();
+    });
+
+    it("keeps the band and saved data on failure so it can be retried", async () => {
+      localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
+        series: "GIANT KILLING",
+        episodes: [{ episode: "#331", url: "https://example.com/331" },
+                   { episode: "#332", url: "https://example.com/332" }],
+        prevEpisode: "#330",
+        openedAt: Date.now() - 5 * 60_000,
+      }));
+      vi.stubGlobal("fetch", vi.fn(async () => ({
+        ok: false, json: async () => ({ error: "boom" }),
+      })));
+      renderShelf();
+      fireEvent.click(screen.getByText("#332まで読んだ"));
+      await waitFor(() => expect(screen.getByText(/記録できませんでした/)).toBeTruthy());
+      expect(screen.getByText(/どこまで読みましたか/)).toBeTruthy();
+      expect(localStorage.getItem("unified-pwa-pending-read")).not.toBeNull();
+      expect(screen.getByText("#332まで読んだ")).toBeTruthy();
+
+      const okFetch = vi.fn(async () => ({
+        ok: true, json: async () => ({ ok: true }),
+      }));
+      vi.stubGlobal("fetch", okFetch);
+      fireEvent.click(screen.getByText("#332まで読んだ"));
+      await waitFor(() => expect(localStorage.getItem("unified-pwa-pending-read")).toBeNull());
+      expect(screen.queryByText(/どこまで読みましたか/)).toBeNull();
+      expect(okFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not show the band when returning immediately", () => {
+      localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
+        series: "GIANT KILLING",
+        episodes: [{ episode: "#331" }],
+        prevEpisode: "#330",
+        openedAt: Date.now() - 5_000,
+      }));
+      renderShelf();
+      expect(screen.queryByText(/どこまで読みましたか/)).toBeNull();
+      expect(localStorage.getItem("unified-pwa-pending-read")).toBeNull();
+    });
   });
 });
