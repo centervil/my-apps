@@ -45,7 +45,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from server import (MAX_BODY_BYTES, MAX_SLOTS, STORAGE_ID_EXTERNAL, AuditLog,
-                    RateLimiter, atomic_write_json, generate_reservation_binary,
+                    RateLimiter, atomic_write_json, convert_arib_gaiji,
+                    generate_reservation_binary, normalize_display_titles,
                     now_iso, now_jst, parse_iso, read_json, relay_signature)
 
 APP_DIR = Path(__file__).resolve().parent
@@ -485,14 +486,26 @@ class RelayCore:
 
     def refresh_snapshot(self) -> None:
         snapshot = self.adapter.fetch_snapshot()
+        if isinstance(snapshot, dict):
+            normalize_display_titles(snapshot.get("epg"))
+            normalize_display_titles(snapshot.get("recordings"))
         with self.lock:
             atomic_write_json(self.snapshot_path, snapshot)
 
     def state(self) -> dict[str, Any]:
         snapshot = self.snapshot()
+        raw_epg = snapshot.get("epg", [])
+        raw_recordings = snapshot.get("recordings", [])
+        epg = [dict(p) if isinstance(p, dict) else p
+               for p in raw_epg] if isinstance(raw_epg, list) else []
+        recordings = [dict(r) if isinstance(r, dict) else r
+                      for r in raw_recordings] \
+            if isinstance(raw_recordings, list) else []
+        normalize_display_titles(epg)
+        normalize_display_titles(recordings)
         return {
-            "epg": snapshot.get("epg", []),
-            "recordings": snapshot.get("recordings", []),
+            "epg": epg,
+            "recordings": recordings,
             "epg_updated_at": snapshot.get("epg_updated_at"),
             "ps3_power": "on" if self.adapter.is_on() else "off",
             "reservations": [{
@@ -558,7 +571,7 @@ class RelayCore:
             job = {
                 "request_id": request_id, "program_id": program_id, "mode": mode,
                 "actor": actor, "status": "accepted", "error": None,
-                "title": program.get("title", ""),
+                "title": convert_arib_gaiji(program.get("title", "")),
                 "start_at": program.get("start_at"), "end_at": program.get("end_at"),
                 "created_at": now_iso(),
             }
