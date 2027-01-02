@@ -195,7 +195,7 @@ class WearUiInvariantTest {
         val main = wearFile("src/main/java/io/github/centervil/watchassistant/wear/MainActivity.kt").readText()
         val readyIdx = main.indexOf("AssistantEvents.LISTEN_READY")
         assertTrue(readyIdx >= 0)
-        assertTrue(main.substring(0, readyIdx).takeLast(400).contains("Haptics.vibrate(this, 40L)"))
+        assertTrue(main.substring(0, readyIdx).takeLast(400).contains("Haptics.vibrate(this@MainActivity, 40L)"))
     }
 
     @Test

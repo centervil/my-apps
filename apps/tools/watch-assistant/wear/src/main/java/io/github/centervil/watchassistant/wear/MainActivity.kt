@@ -1063,7 +1063,7 @@ class MainActivity : Activity() {
             val now = SystemClock.elapsedRealtime()
             hintView.text = "どうぞ話してください"
             // 話せる瞬間の合図: 緑のアークへの変化に加え、短い振動で知らせる。
-            Haptics.vibrate(this, 40L)
+            Haptics.vibrate(this@MainActivity, 40L)
             setUiState(AssistantUiState.LISTENING)
             logger.log(
                 AssistantEvents.LISTEN_READY,
