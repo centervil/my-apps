@@ -47,8 +47,8 @@ export default function DexButton() {
     logEvent("dex_launch", { running: status.running });
     const next = await launchDexLauncher();
     if (!next) {
-      setError("DeX接続の受け口に届きませんでした");
-      setStatus(null);
+      // 状態は残す。消すとエラー理由ごと画面から消えてしまう。
+      setError("受け口に届きませんでした");
       return;
     }
     setStatus(next);
@@ -59,11 +59,11 @@ export default function DexButton() {
   return (
     <Stack direction="row" spacing={1.5} useFlexGap sx={{ alignItems: "center" }}>
       <Button variant="outlined" size="small" onClick={() => void onClick()}>
-        {status.running ? "DeX接続（もう一度押すと終了／開き直し）" : "DeX接続"}
+        {status.running ? "DeX接続中" : "DeX接続"}
       </Button>
       {status.running && (
         <Typography variant="body2" color="text.secondary" role="status">
-          {status.label}
+          {status.label}（もう一度押すと終了／開き直し）
         </Typography>
       )}
       {!status.configured && !status.running && (

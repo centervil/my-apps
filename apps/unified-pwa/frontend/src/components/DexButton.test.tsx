@@ -45,6 +45,27 @@ describe("DexButton", () => {
     );
   });
 
+  it("起動失敗時はエラー理由が残る", async () => {
+    let first = true;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (first) {
+        first = false;
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            ok: true, running: false, label: "停止中", configured: true,
+          }),
+        };
+      }
+      throw new Error("unreachable");
+    }));
+    renderButton();
+    const button = await screen.findByRole("button", { name: "DeX接続" });
+    fireEvent.click(button);
+    expect(await screen.findByText(/受け口に届きませんでした/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "DeX接続" })).toBeTruthy();
+  });
+
   it("起動中は状態を表示する", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({
       ok: true,
