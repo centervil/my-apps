@@ -313,38 +313,56 @@ class RealPS3Adapter(PS3Adapter):
         return path
 
     def fetch_snapshot(self) -> dict[str, Any]:
+        # Real PvrContent.db schema (verified on device 2027-01-02):
+        # Content.StartTime is float days since 1899-12-30 (JST wall clock),
+        # Duration is seconds; AbsoluteChannel and the channel name live in
+        # Service; recordings are RecordedContents joined to Content
+        # (State 5 = locked). RecordingState 0 = EPG, 1 = reserved,
+        # 2 = recorded.
         db_path = self._fetch_db()
         db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
+        epoch = datetime(1899, 12, 30)
+        now_days = (now_jst().replace(tzinfo=None) - epoch).total_seconds() / 86400
+
+        def to_iso(days: float) -> str:
+            return (epoch + timedelta(days=days)).replace(tzinfo=JST).isoformat()
+
         try:
             epg = []
             for row in db.execute(
-                    "SELECT ContentId, EventId, ServiceId, AbsoluteChannel, Name, "
-                    "StartTime, EndTime, ChannelName FROM Content "
-                    "WHERE RecordingState = 0 AND EndTime > ? ORDER BY StartTime",
-                    (wall_clock_epoch(now_jst()),)):
-                start = datetime.fromtimestamp(row["StartTime"], tz=timezone.utc)
-                end = datetime.fromtimestamp(row["EndTime"], tz=timezone.utc)
+                    "SELECT c.ContentId, c.EventId, c.ServiceId, "
+                    "s.AbsoluteChannel, s.Name AS ChannelName, c.Name, "
+                    "c.StartTime, c.Duration FROM Content c "
+                    "LEFT JOIN Service s ON s.ServiceId = c.ServiceId "
+                    "WHERE c.RecordingState = 0 "
+                    "AND c.StartTime + c.Duration / 86400.0 > ? "
+                    "ORDER BY c.StartTime",
+                    (now_days,)):
                 epg.append({
                     "program_id": f"c{row['ContentId']}",
                     "content_id": row["ContentId"],
                     "event_id": row["EventId"], "service_id": row["ServiceId"],
-                    "absolute_channel": row["AbsoluteChannel"],
+                    "absolute_channel": row["AbsoluteChannel"] or 0,
                     "channel": row["ChannelName"] or "",
                     "title": row["Name"] or "",
-                    "start_at": start.replace(tzinfo=JST).isoformat(),
-                    "end_at": end.replace(tzinfo=JST).isoformat(),
+                    "start_at": to_iso(row["StartTime"]),
+                    "end_at": to_iso(row["StartTime"] + row["Duration"] / 86400),
                 })
             recordings = []
             for row in db.execute(
-                    "SELECT Name, ChannelName, StartTime, RecordingOption FROM Content "
-                    "WHERE RecordingState IN (2, 3, 5) ORDER BY StartTime DESC"):
+                    "SELECT c.Name, s.Name AS ChannelName, c.StartTime, "
+                    "r.RecordingOption FROM RecordedContents r "
+                    "JOIN Content c ON c.ContentId = r.ContentId "
+                    "LEFT JOIN Service s ON s.ServiceId = c.ServiceId "
+                    "ORDER BY c.StartTime DESC"):
                 recordings.append({
                     "title": row["Name"] or "",
                     "channel": row["ChannelName"] or "",
-                    "recorded_at": datetime.fromtimestamp(
-                        row["StartTime"], tz=timezone.utc).replace(tzinfo=JST).isoformat(),
-                    "mode": "DR" if (row["RecordingOption"] or 0) & 0x00100000 else "3倍",
+                    "recorded_at": to_iso(row["StartTime"]),
+                    # 3倍 sets bit 0x00010000 on top of the DR option value.
+                    "mode": "3倍" if (row["RecordingOption"] or 0) & 0x00010000
+                            else "DR",
                 })
         finally:
             db.close()

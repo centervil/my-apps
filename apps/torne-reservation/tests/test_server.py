@@ -455,5 +455,54 @@ class SshTransportTest(unittest.TestCase):
                                         work_dir=Path(tmp.name))
 
 
+class FetchSnapshotSchemaTest(unittest.TestCase):
+    """Real PvrContent.db schema: StartTime is days since 1899-12-30."""
+
+    def test_snapshot_parses_real_schema(self):
+        import sqlite3
+        from datetime import datetime, timedelta
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "src.db"
+        db = sqlite3.connect(db_path)
+        db.executescript("""
+            CREATE TABLE Content (ContentId INTEGER, SerialNumber INTEGER,
+                ServiceId INTEGER, EventId INTEGER, StartTime REAL,
+                Duration INTEGER, Name TEXT, RecordingState INTEGER);
+            CREATE TABLE Service (ServiceId INTEGER, AbsoluteChannel INTEGER,
+                Name TEXT);
+            CREATE TABLE RecordedContents (ContentId INTEGER,
+                RecordingOption INTEGER, State INTEGER);
+        """)
+        epoch = datetime(1899, 12, 30)
+        start = server.now_jst().replace(tzinfo=None) + timedelta(hours=3)
+        days = (start - epoch).total_seconds() / 86400
+        db.execute("INSERT INTO Service VALUES (1024, 55, 'NHK総合1・東京')")
+        db.execute("INSERT INTO Content VALUES (111, 0, 1024, 501, ?, 1800,"
+                   " '未来の番組', 0)", (days,))
+        db.execute("INSERT INTO Content VALUES (112, 0, 1024, 502, ?, 1800,"
+                   " '過去の番組', 0)", (days - 1,))
+        db.execute("INSERT INTO Content VALUES (113, 999, 1024, 503, ?, 3600,"
+                   " '録画済み', 2)", (days - 30,))
+        db.execute("INSERT INTO RecordedContents VALUES (113, 0x30110000, 5)")
+        db.commit()
+        db.close()
+
+        adapter = relay_module.RealPS3Adapter({}, work_dir=Path(tmp.name))
+        adapter._download = lambda remote: db_path.read_bytes()
+        snapshot = adapter.fetch_snapshot()
+        self.assertEqual(len(snapshot["epg"]), 1)
+        program = snapshot["epg"][0]
+        self.assertEqual(program["title"], "未来の番組")
+        self.assertEqual(program["channel"], "NHK総合1・東京")
+        self.assertEqual(program["absolute_channel"], 55)
+        self.assertEqual(program["start_at"],
+                         start.replace(tzinfo=server.JST
+                                       if hasattr(server, "JST")
+                                       else relay_module.JST).isoformat())
+        self.assertEqual(len(snapshot["recordings"]), 1)
+        self.assertEqual(snapshot["recordings"][0]["mode"], "3倍")
+
+
 if __name__ == "__main__":
     unittest.main()
