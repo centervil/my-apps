@@ -23,3 +23,4 @@ data/health.json
 data/manga-read-log.jsonl
 data/manga-read-state.json
 data/manga-cards.json
+data/classifier-audit.jsonl

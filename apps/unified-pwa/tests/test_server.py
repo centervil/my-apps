@@ -1747,7 +1747,12 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertIn("failure=TimeoutError", output)
         self.assertNotIn("本文を複製しない確認", output)
 
-    def test_read_marks_record_log_and_check_shelf_card(self) -> None:
+    def test_scan_mark_on_shelf_card_does_not_advance_read_state(self) -> None:
+        # Regression (2027-01-02): ticket consumption marks the rented
+        # episode read in the app, so the evening scan had advanced
+        # GIANT KILLING to #332 / 頭文字D to Vol.325 while the user had
+        # only read #330 / Vol.324. A scan mark matching a shelf card
+        # (rented, unread) must be an observation only.
         config = self.make_config()
         config.manga_read_log_path = self.root / "manga-read-log.jsonl"
         config.manga_read_state_path = self.root / "manga-read-state.json"
@@ -1766,7 +1771,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             ]},
         )
         self.assertEqual(result["recorded"], 2)
-        self.assertEqual(result["cards_checked"], 1)
+        self.assertEqual(result["cards_checked"], 0)
         # Idempotent: same marks again record nothing new.
         again = server.record_read_marks(
             config, lock,
@@ -1780,15 +1785,17 @@ class UnifiedPwaServerTest(unittest.TestCase):
         self.assertEqual(len(log_lines), 2)
         state = server.build_state(config)
         card = state["manga"][0]
-        self.assertTrue(card["checked"])
+        # The shelf card stays unread and no position is identified from
+        # its ticket-consumption mark; the observation is still recorded.
+        self.assertFalse(card["checked"])
         self.assertEqual(card["read_source"], "app-read-mark")
         self.assertIsNotNone(card["read_at"])
         fav = {f["series"]: f for f in state["manga_read"]["favorites"]}
-        self.assertEqual(fav["GIANT KILLING"]["position_episode"], "#328")
-        self.assertEqual(fav["GIANT KILLING"]["position_source"], "scan")
-        # Latest-read episode URL is derived from the shelf card.
-        self.assertEqual(
-            fav["GIANT KILLING"]["position_url"], "https://example.test/ep/1")
+        self.assertIsNone(fav["GIANT KILLING"]["position_episode"])
+        self.assertFalse(fav["GIANT KILLING"]["identified"])
+        # A mark with no shelf card still complements the position.
+        self.assertEqual(fav["別作品"]["position_episode"], "#10")
+        self.assertEqual(fav["別作品"]["position_source"], "scan")
         self.assertEqual(fav["別作品"]["read_count"], 1)
 
     def test_manual_check_logs_manual_read(self) -> None:
@@ -1834,7 +1841,7 @@ class UnifiedPwaServerTest(unittest.TestCase):
             ]},
         )
         lock = threading.Lock()
-        # Scan identifies up to #331 first (provisional).
+        # Scan sees the ticket-consumption mark on #331 (observation only).
         server.record_read_marks(config, lock, {"source": "app-read-mark", "marks": [
             {"series": "GIANT KILLING", "episode": "#331", "card_id": "gk-331"}]})
         # User declares #330: declaration is the truth, card #331 unread again.
