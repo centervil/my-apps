@@ -103,8 +103,35 @@ interface SeriesGroup {
   readUrl: string;
   seriesUrl: string;
   positionUrl: string;
-  readLabel: string;
 }
+
+// 作品カード（2027-01-02 本人指摘でスマホ表示を作り替え）。
+// Material Design のリスト／カード型に沿い、横方向へ細かく分割しない。
+// 上段はサムネイル＋作品名・情報（折り返して全部読める）、
+// 下段は操作ボタンだけの行にする。「読む（第二百四十話）」のような
+// 長いボタンは場所を取るので、ボタンは「読む」だけにして話数は
+// 情報側に出す。
+function SeriesThumb({ group }: { group: SeriesGroup }) {
+  const sx = { width: 72, height: 54, borderRadius: 1.5, flexShrink: 0 } as const;
+  return group.thumb ? (
+    <Box component="img" src={group.thumb} alt=""
+         sx={{ ...sx, objectFit: "cover" }} />
+  ) : (
+    <Box sx={{ ...sx, display: "flex", alignItems: "center",
+               justifyContent: "center", bgcolor: "action.hover",
+               color: "text.secondary", fontWeight: 600 }}>
+      {group.series.slice(0, 1)}
+    </Box>
+  );
+}
+
+const cardTitleSx = {
+  fontWeight: 600, lineHeight: 1.35, overflowWrap: "anywhere",
+} as const;
+const cardMetaSx = { lineHeight: 1.45, overflowWrap: "anywhere" } as const;
+const cardActionsSx = {
+  display: "flex", alignItems: "center", gap: 1, mt: 0.75,
+} as const;
 
 export default function BookshelfScreen({
   data,
@@ -133,7 +160,7 @@ export default function BookshelfScreen({
       let group = bySeries.get(series);
       if (!group) {
         group = { series, site: "", favorite: null, unread: [], read: [],
-                  thumb: "", readUrl: "", readLabel: "読む",
+                  thumb: "", readUrl: "",
                   seriesUrl: "", positionUrl: "" };
         bySeries.set(series, group);
       }
@@ -157,14 +184,9 @@ export default function BookshelfScreen({
       const first = group.unread[0];
       if (first?.url) {
         group.readUrl = first.url;
-        group.readLabel = first.episode ? `読む（${first.episode}）` : "読む";
       } else {
         const latest = group.read[group.read.length - 1];
         group.readUrl = group.positionUrl || latest?.url || group.seriesUrl;
-        const posEpisode = group.favorite?.position_episode;
-        if (posEpisode && group.readUrl && group.readUrl !== group.seriesUrl) {
-          group.readLabel = `読む（${posEpisode}）`;
-        }
       }
     }
     const all = [...bySeries.values()];
@@ -406,49 +428,48 @@ export default function BookshelfScreen({
                   disableGutters
                   data-screen-title={group.series}
                   sx={{ flexDirection: "column", alignItems: "stretch",
-                        py: 0.75, borderBottom: 1, borderColor: "divider" }}
+                        py: 1, borderBottom: 1, borderColor: "divider" }}
                 >
                   {shown.map((item) => (
-                    <Stack key={item.id} direction="row" spacing={1.25}
-                           sx={{ alignItems: "center", py: 0.25 }}
-                           data-screen-title={item.title || item.id}>
-                      {group.thumb ? (
-                        <Box component="img" src={group.thumb} alt=""
-                             sx={{ width: 72, height: 44, objectFit: "cover",
-                                   borderRadius: 1, flexShrink: 0 }} />
-                      ) : (
-                        <Box sx={{ width: 72, height: 44, borderRadius: 1,
-                                   flexShrink: 0, display: "flex",
-                                   alignItems: "center", justifyContent: "center",
-                                   bgcolor: "action.hover",
-                                   color: "text.secondary", fontWeight: 600 }}>
-                          {group.series.slice(0, 1)}
+                    <Box key={item.id} sx={{ py: 0.5 }}
+                         data-screen-title={item.title || item.id}>
+                      <Stack direction="row" spacing={1.5}
+                             sx={{ alignItems: "flex-start" }}>
+                        <SeriesThumb group={group} />
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                          <Typography variant="body1" sx={cardTitleSx}>
+                            {group.series}
+                          </Typography>
+                          <Typography color="text.secondary" variant="body2"
+                                      sx={cardMetaSx}>
+                            {item.episode}
+                            {item.subtitle ? ` ${item.subtitle}` : ""}
+                          </Typography>
+                          {group.site && (
+                            <Typography color="text.secondary" variant="body2"
+                                        sx={cardMetaSx}>
+                              {group.site}
+                            </Typography>
+                          )}
                         </Box>
-                      )}
-                      <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography variant="body1" sx={{ fontWeight: 600 }} noWrap>
-                          {group.series}
-                        </Typography>
-                        <Typography color="text.secondary" variant="body2" noWrap>
-                          {item.episode}
-                          {item.subtitle ? ` ${item.subtitle}` : ""}
-                          {group.site ? ` ・ ${group.site}` : ""}
-                        </Typography>
+                      </Stack>
+                      <Box sx={cardActionsSx}>
+                        <Button size="small" variant="outlined"
+                                onClick={() => markRead(item)}>
+                          読んだ
+                        </Button>
+                        <Box sx={{ flex: 1 }} />
+                        <Button size="small" variant="contained"
+                                disabled={!item.url}
+                                href={item.url || undefined}
+                                onClick={() => openEpisode(group, item.url ?? "")}>
+                          読む
+                        </Button>
                       </Box>
-                      <Button size="small" variant="contained"
-                              disabled={!item.url}
-                              href={item.url || undefined}
-                              onClick={() => openEpisode(group, item.url ?? "")}>
-                        読む
-                      </Button>
-                      <Button size="small" variant="outlined"
-                              onClick={() => markRead(item)}>
-                        読んだ
-                      </Button>
-                    </Stack>
+                    </Box>
                   ))}
                   {group.unread.length > 1 && (
-                    <Box sx={{ ml: "84px" }}>
+                    <Box>
                       <Button size="small" color="inherit"
                               aria-expanded={isOpen}
                               onClick={() => setExpanded((prev) => {
@@ -492,44 +513,31 @@ export default function BookshelfScreen({
               disableGutters
               alignItems="flex-start"
               data-screen-title={group.series}
-              sx={{ flexDirection: "column", alignItems: "stretch", py: 0.75,
+              sx={{ flexDirection: "column", alignItems: "stretch", py: 1,
                     borderBottom: 1, borderColor: "divider" }}
             >
-              <Stack direction="row" spacing={1.25}
-                     sx={{ alignItems: "center" }}>
-                {group.thumb ? (
-                  <Box component="img" src={group.thumb} alt=""
-                       sx={{ width: 72, height: 44, objectFit: "cover",
-                             borderRadius: 1, flexShrink: 0 }} />
-                ) : (
-                  <Box sx={{ width: 72, height: 44, borderRadius: 1,
-                             flexShrink: 0, display: "flex",
-                             alignItems: "center", justifyContent: "center",
-                             bgcolor: "action.hover",
-                             color: "text.secondary", fontWeight: 600 }}>
-                    {group.series.slice(0, 1)}
-                  </Box>
-                )}
+              <Stack direction="row" spacing={1.5}
+                     sx={{ alignItems: "flex-start" }}>
+                <SeriesThumb group={group} />
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Stack direction="row" spacing={0.75} useFlexGap
-                         sx={{ flexWrap: "wrap", alignItems: "center" }}>
-                    <Typography variant="body1" sx={{ fontWeight: 600 }}>
-                      {group.series}
-                    </Typography>
-                    {group.site && <Chip label={group.site} size="small" />}
-                    {group.unread.length > 0 && (
-                      <Chip label={`未読${group.unread.length}話`} size="small"
-                            color="primary" />
-                    )}
-                    {group.favorite && !group.favorite.identified && (
-                      <Chip label="申告待ち" size="small" color="warning" />
-                    )}
-                  </Stack>
-                  <Typography color="text.secondary" variant="body2" noWrap>
-                    読んだ最新：{positionLabel(group)}
+                  <Typography variant="body1" sx={cardTitleSx}>
+                    {group.series}
                   </Typography>
-                  {group.favorite?.next_episode && group.unread.length === 0 && (
-                    <Typography color="text.secondary" variant="body2" noWrap>
+                  <Typography color="text.secondary" variant="body2"
+                              sx={cardMetaSx}>
+                    読んだ最新：{positionLabel(group)}
+                    {group.site ? ` ・ ${group.site}` : ""}
+                  </Typography>
+                  {group.unread.length > 0 ? (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
+                      未読{group.unread.length}話
+                      {group.unread[0].episode
+                        ? `（次は${group.unread[0].episode}）` : ""}
+                    </Typography>
+                  ) : group.favorite?.next_episode ? (
+                    <Typography color="text.secondary" variant="body2"
+                                sx={cardMetaSx}>
                       次は{group.favorite.next_episode}
                       {group.favorite.next_kind === "ticket"
                         ? "（チケットで読める）"
@@ -540,22 +548,30 @@ export default function BookshelfScreen({
                         ? `・無料話更新：${group.favorite.free_update_text}`
                         : ""}
                     </Typography>
+                  ) : null}
+                  {group.favorite && !group.favorite.identified && (
+                    <Chip label="申告待ち" size="small" color="warning"
+                          sx={{ mt: 0.5 }} />
                   )}
                 </Box>
-                {/* 「読む」は作品に1つ。未読→読んだ最新話→作品ページの順。 */}
-                <Button size="small" variant="contained"
-                        disabled={!group.readUrl}
-                        href={group.readUrl || undefined}
-                        onClick={() => openEpisode(group, group.readUrl)}>
-                  {group.readLabel}
-                </Button>
+              </Stack>
+              {/* 操作は下段に分ける。「読む」は作品に1つ。
+                  未読→読んだ最新話→作品ページの順。話数は情報側に出す。 */}
+              <Box sx={cardActionsSx}>
                 <Button size="small" color="inherit"
                         onClick={() => removeFavorite(group.series)}>
                   外す
                 </Button>
-              </Stack>
+                <Box sx={{ flex: 1 }} />
+                <Button size="small" variant="contained"
+                        disabled={!group.readUrl}
+                        href={group.readUrl || undefined}
+                        onClick={() => openEpisode(group, group.readUrl)}>
+                  読む
+                </Button>
+              </Box>
               {group.unread.length > 0 && (
-                <Box sx={{ ml: "84px" }}>
+                <Box>
                   <Button size="small" color="inherit"
                           aria-expanded={isOpen}
                           onClick={() => setExpanded((prev) => {
