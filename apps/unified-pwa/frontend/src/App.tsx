@@ -266,7 +266,7 @@ export default function App() {
           mx: "auto",
           px: { xs: 2, md: 5 },
           pt: 2.5,
-          pb: { xs: "120px", md: 5 },
+          pb: { xs: "160px", md: 5 },
         }}
       >
         <Stack
@@ -312,7 +312,7 @@ export default function App() {
           value={tab}
           onChange={(_, value: TabKey) => changeTab(value)}
           aria-label="メイン画面"
-          variant="scrollable"
+          variant={narrow ? "fullWidth" : "scrollable"}
           scrollButtons="auto"
           sx={{
             position: { md: "sticky" },
@@ -322,6 +322,7 @@ export default function App() {
             borderBottom: 1,
             borderColor: "divider",
             mb: 2.5,
+            "& .MuiTab-root": { minWidth: 0, px: { xs: 0.5, md: 2 } },
           }}
         >
           {TAB_KEYS.map((key) => (
