@@ -52,6 +52,7 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
             val outcome = runCheckSynchronous(
                 trigger = trigger,
                 isForeground = true,
+                force = trigger == "launch",
                 onUpdateAvailable = onUpdateAvailable,
                 onStatus = onStatus,
             )
@@ -64,6 +65,7 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
     fun runCheckSynchronous(
         trigger: String,
         isForeground: Boolean,
+        force: Boolean = false,
         onUpdateAvailable: (AvailableUpdate) -> Unit = {},
         onStatus: (String) -> Unit = {},
     ): UpdateCheckOutcome {
@@ -82,8 +84,14 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
                     nowMillis = now,
                     lastSuccessMillis = settings.lastUpdateSuccessMillis,
                     lastFailureMillis = settings.lastUpdateFailureMillis,
+                    force = force,
                 )
             ) {
+                logger.log(
+                    AssistantEvents.UPDATE_CHECK,
+                    meta = mapOf("trigger" to trigger, "result" to "throttled"),
+                )
+                postStatus("更新確認は間隔を空けて実行します", onStatus)
                 return UpdateCheckOutcome.SKIPPED_THROTTLED
             }
             logger.log(AssistantEvents.UPDATE_CHECK, meta = mapOf("trigger" to trigger))
@@ -126,9 +134,9 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
                     currentVersionName = currentVersion,
                     target = UpdateTarget.WEAR,
                 )
-                settings.lastUpdateSuccessMillis = System.currentTimeMillis()
                 return when (selection.status) {
                     UpdateSelectionStatus.UP_TO_DATE -> {
+                        settings.lastUpdateSuccessMillis = System.currentTimeMillis()
                         logger.log(
                             AssistantEvents.UPDATE_NONE,
                             meta = mapOf("reason" to "up_to_date"),
@@ -137,6 +145,7 @@ class UpdateManager(context: Context, private val logger: EventLogger) {
                         UpdateCheckOutcome.UP_TO_DATE
                     }
                     UpdateSelectionStatus.NO_SIGNED_ASSET -> {
+                        settings.lastUpdateSuccessMillis = System.currentTimeMillis()
                         logger.log(
                             AssistantEvents.UPDATE_NONE,
                             meta = mapOf("reason" to "no_signed_asset"),
