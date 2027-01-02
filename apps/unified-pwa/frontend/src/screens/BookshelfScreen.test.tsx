@@ -229,6 +229,41 @@ describe("BookshelfScreen", () => {
       expect(screen.queryByText(/どこまで読みましたか/)).toBeNull();
     });
 
+    it("saves a pending read for a point-only next episode opened from subscribed", () => {
+      // 未読カードが無く次の話がポイント消費の作品（川柳少女型）でも、
+      // 購読中から開けば戻ったときの帯で記録できる（2027-01-03 本人指摘）。
+      const pointOnly: ApiState = {
+        ...data,
+        manga: [],
+        manga_read: {
+          updated_at: "2027-01-03T00:00:00+09:00",
+          unknown: [],
+          favorites: [{
+            series: "川柳少女", site: "マガポケ",
+            url: "https://pocket.shonenmagazine.com/title/00198",
+            thumb: "", position_episode: "第154句",
+            position_url: "https://pocket.shonenmagazine.com/title/00198/episode/302753",
+            position_source: "declared", position_updated_at: null,
+            identified: true, read_count: 27,
+            next_episode: "第155句", next_kind: "point", next_point: 30,
+          }],
+        },
+      };
+      render(
+        <ThemeProvider theme={theme}>
+          <BookshelfScreen data={pointOnly} onCheck={() => {}} onRefresh={() => {}} />
+        </ThemeProvider>,
+      );
+      fireEvent.click(screen.getByText("読む"));
+      const pending = JSON.parse(
+        localStorage.getItem("unified-pwa-pending-read") || "null");
+      expect(pending).toMatchObject({
+        series: "川柳少女",
+        episodes: [{ episode: "第155句" }],
+        prevEpisode: "第154句",
+      });
+    });
+
     it("does not show the band when returning immediately", () => {
       localStorage.setItem("unified-pwa-pending-read", JSON.stringify({
         series: "GIANT KILLING",
