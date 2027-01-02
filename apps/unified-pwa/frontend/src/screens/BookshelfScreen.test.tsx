@@ -63,7 +63,11 @@ describe("BookshelfScreen", () => {
   it("shows readable episodes first, without the read-episode list", () => {
     const { container } = renderShelf();
     expect(screen.getByText(/^いま読める/)).toBeTruthy();
-    expect(screen.getByText(/#331/)).toBeTruthy();
+    // 話数はカードに出さない（既読追従の確認用は詳細へ）。
+    expect(screen.queryByText(/#331/)).toBeNull();
+    expect(screen.getByText("未読1")).toBeTruthy();
+    // サイト名もカードに出さない
+    expect(screen.queryByText(/マガポケ/)).toBeNull();
     // 読んだ話の一覧は出さない
     expect(screen.queryByText(/読んだ話：/)).toBeNull();
     // サムネイルが出る
@@ -83,23 +87,44 @@ describe("BookshelfScreen", () => {
     const wb = screen.getByText("WIND BREAKER").closest("li");
     expect(wb?.querySelector("a")?.getAttribute("href"))
       .toBe("https://pocket.shonenmagazine.com/title/01310/episode/449000");
+    // 既読位置はカードに出さず、詳細を開いたときだけ出る
+    expect(screen.queryByText(/第二百四十話/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("WIND BREAKERの詳細"));
     expect(screen.getByText(/読んだ最新：第二百四十話まで/)).toBeTruthy();
     expect(screen.queryByText(/走査で特定|ホームで読んだ/)).toBeNull();
-    // 外す・追加もこのビューにある
+    // 外すはスワイプ操作と詳細内の代替ボタン。追加もこのビューにある
     expect(screen.getAllByText("外す").length).toBe(2);
+    expect(screen.getByText("お気に入りから外す")).toBeTruthy();
     expect(screen.getByText("お気に入りに追加")).toBeTruthy();
     // スマホカード（2027-01-02 本人指摘）: ボタンは「読む」だけにして
     // 話数は情報側へ。長いボタンでタイトル・情報が潰れない形。
     expect(screen.queryByText(/読む（/)).toBeNull();
     expect(screen.getAllByText("読む").length).toBe(2);
-    // 情報はカテゴリごとに行を分ける（2027-01-02 本人指摘）。
-    // 「・」等の区切りで別カテゴリを1文に混ぜない。
-    expect(screen.getAllByText("未読1話").length).toBeGreaterThan(0);
-    expect(screen.getByText("次は#331")).toBeTruthy();
-    expect(screen.getAllByText("サイト：マガポケ").length).toBe(2);
+    // 情報は文ではなくチップで示す。サイト名・話数の文表示は出さない。
+    // カテゴリ混在の型にも戻らない（2027-01-02 本人指摘）。
+    expect(screen.getAllByText("未読1").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/次は/)).toBeNull();
+    // 詳細を開いたWIND BREAKER分だけサイト名が出る
+    expect(screen.getAllByText("サイト：マガポケ").length).toBe(1);
     for (const li of document.querySelectorAll("li")) {
       expect(li.textContent).not.toContain("・");
     }
+  });
+
+  it("swipe left reveals read/remove actions", () => {
+    const onCheck = vi.fn();
+    render(
+      <ThemeProvider theme={theme}>
+        <BookshelfScreen data={data} onCheck={onCheck} onRefresh={() => {}} />
+      </ThemeProvider>,
+    );
+    const title = screen.getByText("GIANT KILLING");
+    const surface = title.parentElement!.parentElement!.parentElement!;
+    fireEvent.pointerDown(surface, { clientX: 300 });
+    fireEvent.pointerMove(surface, { clientX: 150 });
+    fireEvent.pointerUp(surface);
+    fireEvent.click(screen.getByLabelText("読んだ"));
+    expect(onCheck).toHaveBeenCalledWith("manga", "gk-331", true);
   });
 
   describe("range mark on return", () => {
