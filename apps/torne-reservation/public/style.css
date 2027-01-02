@@ -147,6 +147,8 @@ main {
   font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .chan-col { flex: 1 0 150px; position: relative; border-left: 1px solid var(--line); }
+.day-line { border-top: 2px solid var(--accent) !important; }
+.day-label { color: var(--accent); font-weight: 700; }
 .hour-line {
   position: absolute; left: 0; right: 0; border-top: 1px solid rgba(255,255,255,.08);
   pointer-events: none;
