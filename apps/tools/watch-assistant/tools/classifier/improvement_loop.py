@@ -18,6 +18,18 @@ Usage:
       [--apply] [--min-examples 20]
   improvement_loop.py --synthetic-demo   # offline end-to-end proof
 
+Triggering is count-driven, not time-driven (2027-01-02): a
+lightweight hook polls only record IDs and wakes the agent when at
+least ``--min-examples`` records have accumulated since the last
+gate evaluation (state ``consumed_ids``). Below that, nothing runs
+and nothing is reported. If an audit round adopts fewer than the
+minimum (ambiguous audits dropped), the records stay unconsumed and
+``next_trigger_pending`` is pushed out by the deficit, so the next
+wake happens only after enough new records arrive to plausibly
+reach the minimum. Training always rebuilds from the synthetic base
+plus every adopted record in the file (intake dedups by requestId),
+so a record is never double-counted inside one model.
+
 Audit endpoint/token come from DECISION_SERVICE_URL /
 DECISION_SERVICE_TOKEN and are never printed.
 """
@@ -112,8 +124,47 @@ def gate(old: tc.Model, new: tc.Model) -> tuple[bool, dict, dict]:
     return passed, old_m, new_m
 
 
+def pending_ids(record_ids, state: dict) -> list:
+    """Record IDs not yet included in a gate evaluation."""
+    consumed = set(state.get("consumed_ids") or [])
+    return [rid for rid in record_ids if rid not in consumed]
+
+
+def should_wake(record_ids, state: dict, min_examples: int = 20) -> bool:
+    """Count-driven trigger: wake only when enough new records have
+    accumulated since the last gate evaluation (and past any deficit
+    push-out from an under-adopted audit round)."""
+    threshold = max(min_examples,
+                    int(state.get("next_trigger_pending") or 0))
+    return len(pending_ids(record_ids, state)) >= threshold
+
+
+def update_trigger_state(state: dict, records, report: dict,
+                         min_examples: int) -> dict:
+    """Advance the trigger bookkeeping after one loop run.
+
+    Gate evaluated (passed or rejected): every current record is
+    consumed; the next wake needs ``min_examples`` fresh records.
+    Not enough adopted: nothing is consumed (ambiguous-dropped and
+    under-adopted records carry over), and the next wake is pushed
+    out by the adoption deficit so the agent does not wake again
+    until enough new records have arrived."""
+    record_ids = [r["requestId"] for r in records]
+    if report["result"] in ("gate_passed", "gate_rejected"):
+        state["consumed_ids"] = record_ids
+        state["next_trigger_pending"] = min_examples
+    else:
+        deficit = max(1, min_examples - report["adopted"])
+        state["next_trigger_pending"] = (
+            len(pending_ids(record_ids, state)) + deficit)
+    report["pending"] = len(pending_ids(record_ids, state))
+    report["next_trigger_pending"] = state["next_trigger_pending"]
+    return state
+
+
 def run(records, audits, min_examples: int, apply: bool) -> dict:
     rows, stats = select_training_examples(records, audits)
+    stats["unaudited"] = len(records) - stats["audited"]
     report = {"records": len(records), **stats,
               "training_rows": len(rows), "min_examples": min_examples,
               "result": "no_change", "applied": False}
@@ -213,9 +264,12 @@ def main() -> int:
         if result is not None:
             audits[rec["requestId"]] = result
     report = run(records, audits, args.min_examples, args.apply)
+    state = update_trigger_state(state, records, report, args.min_examples)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(
         {"audits": {k: list(v) for k, v in audits.items()},
+         "consumed_ids": state.get("consumed_ids") or [],
+         "next_trigger_pending": state.get("next_trigger_pending"),
          "last_report": report}, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

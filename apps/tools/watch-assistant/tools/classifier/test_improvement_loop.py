@@ -33,6 +33,45 @@ class ImprovementLoopTest(unittest.TestCase):
         self.assertEqual(report["result"], "no_change")
         self.assertFalse(report["applied"])
 
+    def test_count_driven_trigger_19_silent_20_wakes(self):
+        ids19 = [f"r{i}" for i in range(19)]
+        ids20 = ids19 + ["r19"]
+        self.assertFalse(loop.should_wake(ids19, {}))
+        self.assertTrue(loop.should_wake(ids20, {}))
+
+    def test_consumed_records_do_not_retrigger(self):
+        records = [rec(f"r{i}", "3分タイマー") for i in range(20)]
+        report = {"result": "gate_passed", "adopted": 20}
+        state = loop.update_trigger_state({}, records, report, 20)
+        ids = [r["requestId"] for r in records]
+        self.assertFalse(loop.should_wake(ids, state))
+        self.assertFalse(loop.should_wake(ids + [f"n{i}" for i in range(19)],
+                                          state))
+        self.assertTrue(loop.should_wake(ids + [f"n{i}" for i in range(20)],
+                                         state))
+
+    def test_under_adopted_carries_over_with_deficit_pushout(self):
+        # 20 pending, only 15 adopted (5 ambiguous): nothing consumed,
+        # next wake needs 5 more records, not the next poll.
+        records = [rec(f"r{i}", "3分タイマー") for i in range(20)]
+        report = {"result": "no_change", "adopted": 15}
+        state = loop.update_trigger_state({}, records, report, 20)
+        ids = [r["requestId"] for r in records]
+        self.assertEqual(state.get("consumed_ids") or [], [])
+        self.assertFalse(loop.should_wake(ids, state))
+        self.assertFalse(loop.should_wake(ids + [f"n{i}" for i in range(4)],
+                                          state))
+        self.assertTrue(loop.should_wake(ids + [f"n{i}" for i in range(5)],
+                                         state))
+
+    def test_gate_rejected_consumes_and_resets_threshold(self):
+        records = [rec(f"r{i}", "3分タイマー") for i in range(25)]
+        report = {"result": "gate_rejected", "adopted": 25}
+        state = loop.update_trigger_state({}, records, report, 20)
+        ids = [r["requestId"] for r in records]
+        self.assertFalse(loop.should_wake(ids, state))
+        self.assertEqual(report["pending"], 0)
+
     def test_synthetic_demo_full_loop_and_no_text_in_report(self):
         report = loop.synthetic_demo()
         self.assertEqual(report["result"], "gate_passed")
