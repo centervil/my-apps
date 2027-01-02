@@ -16,6 +16,7 @@ import BookshelfScreen from "./screens/BookshelfScreen";
 import StatusScreen, { type OpsFilter } from "./screens/StatusScreen";
 import TodayScreen from "./screens/TodayScreen";
 import WaitingScreen from "./screens/WaitingScreen";
+import AppsScreen from "./screens/AppsScreen";
 import { fetchState } from "./api";
 import { applyOutbox, enqueueOutbox, flushOutbox } from "./outbox";
 import {
@@ -28,7 +29,7 @@ import {
 import type { ApiState, TabKey } from "./types";
 import { TAB_LABELS } from "./types";
 
-const TAB_KEYS: TabKey[] = ["morning", "manga", "waiting", "ops"];
+const TAB_KEYS: TabKey[] = ["morning", "manga", "waiting", "ops", "apps"];
 
 function rowKey(kind: "waiting" | "manga", row: { number?: number; id?: string }): string | number {
   return kind === "waiting" ? (row.number as number) : (row.id as string);
@@ -196,8 +197,10 @@ export default function App() {
     // The waiting ledger syncs every 6 hours by design.
     waiting: { key: "waiting", label: "要対応", staleAfter: 60 * 7 },
     ops: { key: "status", label: "運用データ", staleAfter: 120 },
+    apps: { key: "status", label: "運用データ", staleAfter: 120 },
   };
   const freshness = (() => {
+    if (tab === "apps") return null;
     if (!data?.sources) return null;
     const { key, label, staleAfter } = SOURCE_BY_TAB[tab];
     const source = data.sources[key];
@@ -361,6 +364,9 @@ export default function App() {
             </Box>
             <Box role="tabpanel" id="panel-waiting" aria-labelledby="tab-waiting" hidden={tab !== "waiting"}>
               <WaitingScreen data={data} onCheck={handleCheck} />
+            </Box>
+            <Box role="tabpanel" id="panel-apps" aria-labelledby="tab-apps" hidden={tab !== "apps"}>
+              <AppsScreen onOpenTab={changeTab} />
             </Box>
             <Box role="tabpanel" id="panel-ops" aria-labelledby="tab-ops" hidden={tab !== "ops"}>
               <StatusScreen

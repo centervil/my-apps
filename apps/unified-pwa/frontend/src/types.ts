@@ -1,13 +1,14 @@
 // Shapes returned by the existing backend API (server.py). The API is
 // unchanged by the frontend migration (Issue #289).
 
-export type TabKey = "morning" | "manga" | "waiting" | "ops";
+export type TabKey = "morning" | "manga" | "waiting" | "ops" | "apps";
 
 export const TAB_LABELS: Record<TabKey, string> = {
   morning: "今日",
   manga: "本棚",
   waiting: "要対応",
   ops: "状態",
+  apps: "アプリ",
 };
 
 export interface StatusItem {
