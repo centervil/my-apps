@@ -163,7 +163,8 @@ object CommandRouter {
             // 時間が取れない場合は、短い命令形のときだけローカルエラー。
             // 長い文や感想・質問はタイマー命令と決めつけず判定側へ回す。
             val isShortCommand = compact.length <= 14 &&
-                (TIMER_COMMAND_WORDS.any { compact.contains(it) } || compact == "タイマー")
+                (TIMER_COMMAND_WORDS.any { compact.contains(it) } || compact == "タイマー" ||
+                    Regex("[0-9]+(?:時間|分|秒|時)").containsMatchIn(compact))
             if (!isShortCommand) {
                 return RouteDecision.AskBackend(text)
             }
@@ -176,7 +177,8 @@ object CommandRouter {
             val time = JapaneseTimeParser.parseAlarmTime(text)
             if (time == null) {
                 val isShortCommand = compact.length <= 14 &&
-                    (ALARM_COMMAND_WORDS.any { compact.contains(it) } || compact == "アラーム")
+                    (ALARM_COMMAND_WORDS.any { compact.contains(it) } || compact == "アラーム" ||
+                        Regex("[0-9]+(?:時間|分|秒|時)").containsMatchIn(compact))
                 if (!isShortCommand) {
                     return RouteDecision.AskBackend(text)
                 }
