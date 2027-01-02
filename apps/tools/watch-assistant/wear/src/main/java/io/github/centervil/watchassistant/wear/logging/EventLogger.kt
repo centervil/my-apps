@@ -2,7 +2,7 @@ package io.github.centervil.watchassistant.wear.logging
 
 import android.content.Context
 import android.util.Log
-import io.github.centervil.watchassistant.core.AssistantEvents
+import io.github.centervil.watchassistant.core.UpdateLogForwardPolicy
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -50,7 +50,12 @@ class EventLogger(context: Context) {
             }
         }
         try {
-            if (event == AssistantEvents.TIMER_SET || event == AssistantEvents.TIMER_FALLBACK || event == AssistantEvents.TIMER_FIRED || event == AssistantEvents.LISTEN_ERROR) {
+            // Update events are forwarded as they happen so the
+            // install failure reason is observable from the phone
+            // instead of only in this watch-local log (#298).
+            if (UpdateLogForwardPolicy.isUpdateEvent(event)) {
+                LogUploader.uploadUpdateLogs(appContext)
+            } else if (UpdateLogForwardPolicy.shouldUpload(event)) {
                 LogUploader.uploadRecentLogs(appContext)
             }
         } catch (_: Throwable) {

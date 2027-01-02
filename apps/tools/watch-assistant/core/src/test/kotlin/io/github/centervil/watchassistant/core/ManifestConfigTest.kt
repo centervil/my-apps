@@ -171,13 +171,25 @@ class ManifestConfigTest {
     @Test
     fun installConfirmationUsesNotificationNotBackgroundStart() {
         // #298: background startActivity for the install confirm screen
-        // is silently blocked; both receivers must notify instead.
+        // is silently blocked. The confirm activity may only be
+        // started directly while the app is in the foreground (the
+        // user just invoked it); otherwise both receivers must notify.
         for (side in listOf("phone", "wear")) {
             val receiver = rootFile(
                 "$side/src/main/java/io/github/centervil/watchassistant/$side/update/UpdateInstallReceiver.kt",
             ).readText()
             assertTrue(receiver.contains("notifyInstallConfirm"))
-            assertFalse(receiver.contains("startActivity"))
+            assertTrue(receiver.contains("isAppForeground(context) &&"))
+            // The direct start is guarded by the foreground check and
+            // falls back to the notification when it does not run.
+            assertTrue(
+                receiver.indexOf("isAppForeground") <
+                    receiver.indexOf("startActivity"),
+            )
+            // Install outcomes must be logged with status name/code so
+            // the failure reason is observable (#298 v0.7.5).
+            assertTrue(receiver.contains("InstallResultPolicy.statusName"))
+            assertTrue(receiver.contains("\"sessionId\""))
         }
         // Both MainActivities must request POST_NOTIFICATIONS, or update
         // notifications are silently dropped on Android 13+ (#298).

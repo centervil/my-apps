@@ -83,6 +83,21 @@ enum class UpdateCheckOutcome {
 }
 
 object UpdatePolicy {
+    /**
+     * Triggers that mean the user explicitly invoked the app just now
+     * (long-press, launcher, or the watch asking the phone). These
+     * bypass the throttle: a manual launch is the user asking to
+     * check now. "relaunch" is onNewIntent for an already-running
+     * activity, which is exactly what a long-press produces when the
+     * app is still alive; treating it as non-manual throttled the
+     * v0.7.5 relay so the update never started (#298). Background
+     * triggers (service, periodic_worker, version_report, boot) stay
+     * throttled.
+     */
+    private val MANUAL_TRIGGERS = setOf("launch", "relaunch", "manual", "watch_request")
+
+    fun isManualTrigger(trigger: String): Boolean = trigger in MANUAL_TRIGGERS
+
     fun shouldCheck(
         nowMillis: Long,
         lastSuccessMillis: Long,

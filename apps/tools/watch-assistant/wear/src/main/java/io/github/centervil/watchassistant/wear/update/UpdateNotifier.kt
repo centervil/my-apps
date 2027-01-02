@@ -22,7 +22,7 @@ import io.github.centervil.watchassistant.wear.logging.EventLogger
  * because notify() would otherwise fail without any trace (#298).
  */
 object UpdateNotifier {
-    private const val CHANNEL_ID = "assistant_updates"
+    private const val CHANNEL_ID = "assistant_update_action"
     private const val PERMISSION_NOTIFICATION_ID = 3002
     private const val CONFIRM_NOTIFICATION_ID = 3003
     private const val FAILED_NOTIFICATION_ID = 3004
@@ -58,6 +58,7 @@ object UpdateNotifier {
         title = "更新の確認が必要です",
         text = "タップしてインストールを確認してください",
         tapIntent = confirmIntent,
+        ongoing = true,
     )
 
     fun notifyInstallFailed(context: Context, logger: EventLogger): Boolean {
@@ -74,6 +75,15 @@ object UpdateNotifier {
             text = "タップして更新状態を確認してください",
             tapIntent = intent,
         )
+    }
+
+    fun cancelConfirmNotification(context: Context) {
+        try {
+            val manager =
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(CONFIRM_NOTIFICATION_ID)
+        } catch (_: Throwable) {
+        }
     }
 
     fun cancelInstallNotifications(context: Context) {
@@ -95,6 +105,7 @@ object UpdateNotifier {
         title: String,
         text: String,
         tapIntent: Intent,
+        ongoing: Boolean = false,
     ): Boolean {
         val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
@@ -111,10 +122,35 @@ object UpdateNotifier {
         return try {
             val manager =
                 context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            var channelImportance = NotificationManager.IMPORTANCE_DEFAULT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Action-required notifications (confirm / permission
+                // / failed) get their own high-importance channel.
+                // The previous default channel could sit at
+                // importance NONE (observed on the phone via dumpsys),
+                // making the install confirmation invisible while
+                // notify() still reported success (#298).
                 manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "更新", NotificationManager.IMPORTANCE_DEFAULT),
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        "更新の確認",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ),
                 )
+                channelImportance =
+                    manager.getNotificationChannel(CHANNEL_ID)?.importance
+                        ?: NotificationManager.IMPORTANCE_NONE
+                if (channelImportance == NotificationManager.IMPORTANCE_NONE) {
+                    logger.log(
+                        AssistantEvents.UPDATE_NOTIFICATION,
+                        meta = mapOf(
+                            "kind" to kind,
+                            "result" to "channel_blocked",
+                            "channelImportance" to channelImportance.toString(),
+                        ),
+                    )
+                    return false
+                }
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
@@ -127,12 +163,19 @@ object UpdateNotifier {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
                 .build()
             manager.notify(notificationId, notification)
             logger.log(
                 AssistantEvents.UPDATE_NOTIFICATION,
-                meta = mapOf("kind" to kind, "result" to "shown"),
+                meta = mapOf(
+                    "kind" to kind,
+                    "result" to "shown",
+                    "channelImportance" to channelImportance.toString(),
+                ),
             )
             true
         } catch (t: Throwable) {
