@@ -20,6 +20,7 @@
   </div>
   <div id="status-line">
     <span id="relay-status" class="chip">接続確認中…</span>
+    <span id="ps3-status" class="chip chip-muted" hidden></span>
     <span id="epg-freshness" class="chip chip-muted">番組表: 読込中…</span>
     <span id="next-recording" class="chip chip-muted" hidden></span>
   </div>
@@ -57,17 +58,18 @@
       <div id="epg-scroll">
         <div id="epg-grid"></div>
       </div>
-      <p id="epg-empty" class="empty" hidden>表示できる番組がありません。番組表の更新をお待ちください。</p>
+      <p id="epg-empty" class="empty" hidden>表示できる番組がありません。<br>番組表の更新をお待ちください。</p>
     </section>
 
     <section id="tab-reservations" class="tab-content" hidden>
       <h2 class="list-title">予約一覧</h2>
       <div id="reservations-list" class="card-list"></div>
-      <p id="reservations-empty" class="empty" hidden>予約はまだありません。番組表から予約できます。</p>
+      <p id="reservations-empty" class="empty" hidden>予約はまだありません。<br>番組表から予約できます。</p>
     </section>
 
     <section id="tab-recordings" class="tab-content" hidden>
-      <h2 class="list-title">録画一覧<span class="list-sub">外付けHDD</span></h2>
+      <h2 class="list-title">録画一覧</h2>
+      <p class="list-sub">保存先: 外付けHDD</p>
       <div id="recordings-list" class="card-list"></div>
       <p id="recordings-empty" class="empty" hidden>録画はまだありません。</p>
     </section>

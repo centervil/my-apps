@@ -61,9 +61,9 @@ VALID_MODES = ("3倍", "DR")
 STATUS_TEXT = {
     "accepted": "受付しました",
     "arming": "タイマーをセット中です",
-    "armed": "タイマーセット完了（録画予約確定）",
-    "failed": "タイマーセット失敗",
-    "accepted_unarmed": "受付のみ（タイマー未セット：中継に届いていません）",
+    "armed": "タイマーをセットしました",
+    "failed": "タイマーをセットできませんでした",
+    "accepted_unarmed": "受付のみ",
 }
 
 # ARIB STD-B24 additional symbols arrive from the torne EPG as Unicode

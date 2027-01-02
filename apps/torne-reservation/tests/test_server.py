@@ -70,8 +70,10 @@ class PublicStateTest(unittest.TestCase):
     def test_reservation_without_relay_is_unarmed_not_success(self):
         item = self.state.create_reservation("google:sub1", "c1", "3倍")
         self.assertEqual(item["status"], "accepted_unarmed")
-        self.assertIn("タイマー未セット",
-                      server.STATUS_TEXT[item["status"]])
+        # Status and reason are separate categories (uiux display rule):
+        # the status line says only the state, the reason line says why.
+        self.assertEqual(server.STATUS_TEXT[item["status"]], "受付のみ")
+        self.assertIn("タイマーは未セット", item["error"])
         # Queue persists across instances.
         again = server.PublicState(self.data_dir, self.config)
         self.assertEqual(len(again.queue()), 1)

@@ -274,3 +274,12 @@ main {
 #toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 30; background: #12351f; border: 1px solid var(--ok); color: #d3f8df; padding: 14px 24px; border-radius: 999px; font-weight: 700; box-shadow: 0 12px 32px rgba(0,0,0,.5); max-width: 92vw; text-align: center; }
 #toast[hidden] { display: none; }
 @media (max-width: 640px) { #next-recording { display: none; } }
+
+/* One category per line (uiux-agent.md display rule). */
+.chip-line { display: block; }
+#next-recording { white-space: normal; text-align: left; }
+#banner, #toast, #login-message, .error { white-space: pre-line; }
+.list-sub { display: block; margin: 0 20px 4px; }
+.card .c-meta { display: block; }
+.card .c-meta-label { font-size: 0.82rem; }
+.card .status { display: block; margin-top: 4px; }

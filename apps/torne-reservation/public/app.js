@@ -64,7 +64,7 @@ async function refreshState() {
   try {
     res = await fetch("/api/state", { headers: authHeaders() });
   } catch (e) {
-    showBanner("サーバーに接続できません。表示は前回の内容です。");
+    showBanner("サーバーに接続できません。\n表示は前回の内容です。");
     return false;
   }
   if (res.status === 401) { showLogin(); return false; }
@@ -132,7 +132,7 @@ async function showLogin() {
         if (res.ok) { loginShown = false; refreshState(); }
         else {
           document.getElementById("login-message").textContent =
-            "このアカウントでは利用できません。登録済みの家族のアカウントでお試しください。";
+            "このアカウントでは利用できません。\n登録済みの家族のアカウントでお試しください。";
         }
       },
     });
@@ -398,6 +398,12 @@ function onEpgScroll() {
 }
 
 /* ---------- lists ---------- */
+function metaLine(label, value) {
+  const line = el("span", null, "c-meta");
+  line.appendChild(el("span", label + ": ", "c-meta-label"));
+  line.appendChild(el("span", value));
+  return line;
+}
 function renderCards(listId, emptyId, items, build) {
   const list = document.getElementById(listId);
   list.replaceChildren();
@@ -407,15 +413,23 @@ function renderCards(listId, emptyId, items, build) {
 function render() {
   const s = currentState;
   const relayEl = document.getElementById("relay-status");
+  const ps3El = document.getElementById("ps3-status");
   if (s.relay_connected) {
-    relayEl.textContent = "自宅と接続中" +
-      (s.ps3_power === "on" ? "（PS3起動中）" : "");
+    relayEl.textContent = "自宅と接続中";
     relayEl.className = "chip chip-on";
+    const ps3Text = { on: "PS3: 起動中", off: "PS3: 停止中",
+      starting: "PS3: 起動しています", turning_off: "PS3: 終了しています" };
+    if (ps3Text[s.ps3_power]) {
+      ps3El.textContent = ps3Text[s.ps3_power];
+      ps3El.hidden = false;
+    } else ps3El.hidden = true;
     showBanner("");
   } else {
     relayEl.textContent = "自宅に接続できません";
     relayEl.className = "chip chip-off";
-    showBanner("自宅の中継に届いていません。予約は受付のみで、" +
+    ps3El.hidden = true;
+    showBanner("自宅の中継に届いていません。\n" +
+      "予約は受付のみです。\n" +
       "タイマーはまだセットされていません。");
   }
   const freshEl = document.getElementById("epg-freshness");
@@ -429,8 +443,9 @@ function render() {
     .filter((r) => r.status !== "failed" && new Date(r.start_at) > new Date())
     .sort((a, b) => new Date(a.start_at) - new Date(b.start_at))[0];
   if (upcoming) {
-    nextEl.textContent = "次回録画: " + fmtDayTime(upcoming.start_at) +
-      " " + upcoming.title;
+    nextEl.replaceChildren(
+      el("span", "次回録画: " + fmtDayTime(upcoming.start_at), "chip-line"),
+      el("span", upcoming.title, "chip-line"));
     nextEl.hidden = false;
   } else nextEl.hidden = true;
   renderEpg(s);
@@ -438,21 +453,22 @@ function render() {
     s.reservations || [], (r) => {
       const card = el("div", null, "card");
       card.appendChild(el("span", r.title, "c-title"));
-      card.appendChild(el("span",
-        r.channel + "　" + fmtDayTime(r.start_at) + "〜" +
-        fmtTime(new Date(r.end_at)) + "　" + r.mode, "c-meta"));
-      card.appendChild(el("span",
-        r.status_text + (r.error ? "：" + r.error : ""),
+      card.appendChild(metaLine("チャンネル", r.channel));
+      card.appendChild(metaLine("日時",
+        fmtDayTime(r.start_at) + "〜" + fmtTime(new Date(r.end_at))));
+      card.appendChild(metaLine("録画モード", r.mode));
+      card.appendChild(el("span", r.status_text,
         "status status-" + r.status));
+      if (r.error) card.appendChild(metaLine("理由", r.error));
       return card;
     });
   renderCards("recordings-list", "recordings-empty",
     s.recordings || [], (rec) => {
       const card = el("div", null, "card");
       card.appendChild(el("span", rec.title, "c-title"));
-      card.appendChild(el("span",
-        rec.channel + "　" + fmtDayTime(rec.recorded_at) + "　" + rec.mode,
-        "c-meta"));
+      card.appendChild(metaLine("チャンネル", rec.channel));
+      card.appendChild(metaLine("録画日時", fmtDayTime(rec.recorded_at)));
+      card.appendChild(metaLine("録画モード", rec.mode));
       return card;
     });
 }
@@ -510,7 +526,7 @@ async function submitReservation() {
     });
   } catch (e) {
     confirmEl.disabled = false;
-    errorEl.textContent = "送信できませんでした。接続を確認してください。";
+    errorEl.textContent = "送信できませんでした。\n接続を確認してください。";
     errorEl.hidden = false;
     return;
   }
@@ -541,8 +557,8 @@ async function submitReservation() {
     render();
   }
   switchTab("reservations");
-  showToast("「" + reservation.title + "」の予約を受け付けました（" +
-    reservation.status_text + "）");
+  showToast("「" + reservation.title + "」の予約を受け付けました\n" +
+    "状態: " + reservation.status_text);
   await refreshState();
   refreshNow();
 }
