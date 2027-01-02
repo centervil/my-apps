@@ -71,9 +71,31 @@ async function refreshState() {
   document.getElementById("login").hidden = true;
   document.getElementById("app-main").hidden = false;
   document.body.classList.add("logged-in");
-  currentState = await res.json();
-  render();
+  const nextState = await res.json();
+  const unchanged = currentState &&
+    JSON.stringify(currentState) === JSON.stringify(nextState);
+  currentState = nextState;
+  if (!unchanged) renderPreservingFocus();
   return true;
+}
+
+// Re-rendering rebuilds the DOM; keep Fire TV / keyboard focus and scroll
+// position so automatic refresh never steals the user's place.
+function renderPreservingFocus() {
+  const active = document.activeElement;
+  const label = active && active.getAttribute
+    ? active.getAttribute("aria-label") : null;
+  const id = active && active.id ? active.id : null;
+  const scrollX = window.scrollX, scrollY = window.scrollY;
+  render();
+  window.scrollTo(scrollX, scrollY);
+  if (active && active !== document.body &&
+      !document.contains(active)) {
+    const target = (id && document.getElementById(id)) ||
+      (label && document.querySelector(
+        '[aria-label="' + label.replace(/"/g, "") + '"]'));
+    if (target) target.focus({ preventScroll: true });
+  }
 }
 
 let loginShown = false;
@@ -409,6 +431,7 @@ async function submitReservation() {
   showToast("「" + reservation.title + "」の予約を受け付けました（" +
     reservation.status_text + "）");
   await refreshState();
+  refreshNow();
 }
 
 async function openSession() {
@@ -461,7 +484,6 @@ document.addEventListener("keydown", (event) => {
 document.querySelectorAll(".tab-btn[data-tab]").forEach((button) => {
   button.addEventListener("click", () => switchTab(button.dataset.tab));
 });
-document.getElementById("refresh-btn").addEventListener("click", refreshState);
 document.getElementById("modal-cancel").addEventListener("click", closeModal);
 document.getElementById("modal-confirm").addEventListener(
   "click", submitReservation);
@@ -487,10 +509,40 @@ if ("serviceWorker" in navigator) {
 }
 refreshState();
 openSession();
-let pollDelay = 5000;
-async function pollLoop() {
-  const ok = await refreshState();
-  pollDelay = ok ? 5000 : Math.min(60000, pollDelay * 2);
-  setTimeout(pollLoop, pollDelay);
+
+// Automatic refresh: no manual button. While a reservation is moving
+// (accepted / arming) poll fast so the transition to "タイマーを
+// セット完了" is visible; otherwise poll slowly. The server throttles
+// relay sync (15s idle / 1s pending) and serves cache, so polling never
+// wakes the PS3 or torne by itself. Pause while hidden; refresh at
+// once when the tab becomes visible, gains focus, or reconnects.
+const POLL_PENDING_MS = 3000;
+const POLL_IDLE_MS = 20000;
+let pollTimer = null;
+let pollBackoff = POLL_IDLE_MS;
+function hasPendingReservation() {
+  return !!(currentState && (currentState.reservations || []).some(
+    (r) => r.status === "accepted" || r.status === "arming"));
 }
-setTimeout(pollLoop, pollDelay);
+function schedulePoll(delay) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollLoop, delay);
+}
+async function pollLoop() {
+  if (document.hidden) { schedulePoll(POLL_IDLE_MS); return; }
+  const ok = await refreshState();
+  if (ok) {
+    pollBackoff = POLL_IDLE_MS;
+    schedulePoll(hasPendingReservation() ? POLL_PENDING_MS : POLL_IDLE_MS);
+  } else {
+    pollBackoff = Math.min(60000, pollBackoff * 2);
+    schedulePoll(pollBackoff);
+  }
+}
+function refreshNow() {
+  if (!document.hidden) schedulePoll(0);
+}
+document.addEventListener("visibilitychange", refreshNow);
+window.addEventListener("focus", refreshNow);
+window.addEventListener("online", refreshNow);
+schedulePoll(POLL_PENDING_MS);
