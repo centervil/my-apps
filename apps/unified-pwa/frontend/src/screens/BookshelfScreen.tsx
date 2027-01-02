@@ -286,7 +286,9 @@ export default function BookshelfScreen({
           <Typography variant="body2" sx={{ mb: 1 }}>
             {pendingRead.series}はどこまで読みましたか
           </Typography>
-          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+          {/* gap方式で折り返す。Stackのspacing（margin方式）は
+              折り返し時に行が重なるため使わない。 */}
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
             {pendingRead.episodes.map(({ episode, url }) => (
               <Button key={episode} size="small" variant="contained"
                       disabled={rangeSending}
@@ -298,7 +300,7 @@ export default function BookshelfScreen({
                     onClick={() => { setPendingRead(null); savePendingRead(null); }}>
               読んでない
             </Button>
-          </Stack>
+          </Box>
         </Alert>
       )}
       <ToggleButtonGroup
@@ -434,7 +436,7 @@ export default function BookshelfScreen({
                   </Box>
                 )}
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Stack direction="row" spacing={0.75}
+                  <Stack direction="row" spacing={0.75} useFlexGap
                          sx={{ flexWrap: "wrap", alignItems: "center" }}>
                     <Typography variant="body1" sx={{ fontWeight: 600 }}>
                       {group.series}
@@ -490,7 +492,7 @@ export default function BookshelfScreen({
                     {isOpen ? "未読話を閉じる" : `未読${group.unread.length}話を表示`}
                   </Button>
                   {isOpen && group.unread.map((item) => (
-                    <Stack key={item.id} direction="row" spacing={1}
+                    <Stack key={item.id} direction="row" spacing={1} useFlexGap
                            sx={{ mt: 0.25, flexWrap: "wrap", alignItems: "center" }}
                            data-screen-title={item.title || item.id}>
                       <Typography variant="body2">
