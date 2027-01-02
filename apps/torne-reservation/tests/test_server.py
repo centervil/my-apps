@@ -109,7 +109,7 @@ class RelayCoreTest(unittest.TestCase):
             "epg": [self.program], "recordings": [],
             "epg_updated_at": server.now_iso(),
         })
-        self.core = relay_module.RelayCore(self.data_dir, self.adapter)
+        self.core = relay_module.RelayCore(self.data_dir, self.adapter, auto_start_worker=False)
         self.core.refresh_snapshot()
 
     def tearDown(self):
@@ -121,7 +121,9 @@ class RelayCoreTest(unittest.TestCase):
     def test_accept_and_process_arms_timer_in_order(self):
         job = self.core.accept("req-1", "c1", "3倍", "google:sub1")
         self.assertEqual(job["status"], "accepted")
-        # Idempotent re-dispatch returns the same job.
+        # Idempotent re-dispatch returns the same job. The worker is not
+        # auto-started in this test, so the status stays accepted until
+        # process_one is called explicitly below.
         self.assertEqual(self.core.accept("req-1", "c1", "3倍", "x")["status"],
                          "accepted")
         self.core.process_one(self.core.jobs()[0])
