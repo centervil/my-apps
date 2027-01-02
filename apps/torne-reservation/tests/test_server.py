@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -588,6 +589,40 @@ class FetchSnapshotSchemaTest(unittest.TestCase):
                                        else relay_module.JST).isoformat())
         self.assertEqual(len(snapshot["recordings"]), 1)
         self.assertEqual(snapshot["recordings"][0]["mode"], "3倍")
+
+
+class UiRegressionTest(unittest.TestCase):
+    """Static guards for QA blockers on the torne-reservation UI."""
+
+    PUBLIC = Path(__file__).resolve().parents[1] / "public"
+
+    def read(self, name):
+        return (self.PUBLIC / name).read_text(encoding="utf-8")
+
+    def test_mobile_keeps_epg_freshness_visible(self):
+        css = self.read("style.css")
+        self.assertNotRegex(css, r"#epg-freshness\s*\{[^}]*display\s*:\s*none")
+        html = self.read("index.html")
+        self.assertIn('id="epg-freshness"', html)
+
+    def test_reservation_success_shows_feedback_and_transitions(self):
+        html = self.read("index.html")
+        self.assertRegex(html, r'id="toast"[^>]*role="status"')
+        js = self.read("app.js")
+        match = re.search(
+            r"async function submitReservation\(\) \{(.*?)\n\}", js, re.S)
+        self.assertIsNotNone(match)
+        body = match.group(1)
+        self.assertIn("予約を受け付けました", body)
+        self.assertIn('switchTab("reservations")', body)
+        self.assertIn("currentState.reservations =", body)
+        self.assertIn("render();", body)
+        self.assertIn("showToast(", body)
+        self.assertIn("await refreshState()", body)
+        for marker in ('switchTab("reservations")', "currentState.reservations =",
+                       "showToast("):
+            self.assertLess(body.index(marker),
+                            body.index("await refreshState()"))
 
 
 if __name__ == "__main__":
