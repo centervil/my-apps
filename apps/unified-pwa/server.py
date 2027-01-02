@@ -806,6 +806,8 @@ class Config:
     manga_cards_path: Path = APP_DIR / "data" / "manga-cards.json"
     manga_read_log_path: Path = APP_DIR / "data" / "manga-read-log.jsonl"
     manga_read_state_path: Path = APP_DIR / "data" / "manga-read-state.json"
+    manga_new_check_path: Path = APP_DIR / "data" / "manga-new-check.json"
+    manga_check_interval_seconds: float = 1800.0
     screen_state_path: Path = APP_DIR / "data" / "screen-state.json"
     health_path: Path = APP_DIR / "data" / "health.json"
     classifier_audit_path: Path = APP_DIR / "data" / "classifier-audit.jsonl"
@@ -906,6 +908,10 @@ def load_config(env: dict[str, str] | None = None, app_dir: Path | None = None) 
             "WATCH_ASSISTANT_VERSIONS_PATH",
             evidence_dir / "watch-assistant-versions.json",
         ),
+        manga_new_check_path=path_value(
+            "MANGA_NEW_CHECK_PATH", evidence_dir / "manga-new-check.json"),
+        manga_check_interval_seconds=_float_value(
+            values.get("MANGA_CHECK_INTERVAL_SECONDS"), 1800.0),
         manga_read_state_path=path_value(
             "MANGA_READ_STATE_PATH", evidence_dir / "manga-read-state.json"
         ),
@@ -1933,7 +1939,7 @@ def _source_freshness(path: Path, stamp: str | None = None) -> dict[str, Any]:
 # position URL empty and never breaks /api/state.
 _MAGAPOKE_RSS_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MAGAPOKE_RSS_LOCK = threading.Lock()
-_MAGAPOKE_RSS_TTL_SECONDS = 6 * 3600
+_MAGAPOKE_RSS_TTL_SECONDS = 3600
 _MAGAPOKE_RSS_FAIL_TTL_SECONDS = 600
 _MAGAPOKE_AVAIL_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
@@ -2155,6 +2161,133 @@ def _magapoke_availability(fav: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+
+# --- New-episode check -----------------------------------------------------
+# Read positions are managed at home now; the remaining question is
+# whether a new readable episode has appeared (2027-01-02). The server
+# re-checks availability on its own interval (no agent run budget, no
+# need to open the app), diffs the readable-unread set against a
+# persisted snapshot, and stamps first-seen times so the shelf can mark
+# genuinely new episodes. Unchanged means silent: no new stamps, no
+# noise. Keys carry the site so other manga sites slot in the same way;
+# series without a checker (non-Magapoke for now) are simply skipped.
+
+MANGA_NEW_WINDOW_HOURS = 48
+
+
+def _manga_episode_key(site: str, series: str, episode: str) -> str:
+    return f"{site or ''}\x1f{series}\x1f{episode}"
+
+
+def load_new_check(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
+    if not isinstance(raw, dict):
+        return {"checked_at": None, "seen": {}}
+    seen = raw.get("seen")
+    return {
+        "checked_at": raw.get("checked_at"),
+        "seen": seen if isinstance(seen, dict) else {},
+    }
+
+
+def _readable_unread_keys(state: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Readable unread episodes in a built state, keyed for diffing."""
+    out: dict[str, dict[str, str]] = {}
+    for card in state.get("manga") or []:
+        if card.get("checked") or not card.get("series") or not card.get("episode"):
+            continue
+        key = _manga_episode_key(
+            card.get("app") or "", card["series"], card["episode"])
+        out[key] = {"series": card["series"], "episode": card["episode"]}
+    return out
+
+
+def run_new_episode_check(
+    config: Config, *, now: datetime | None = None,
+    force_refresh: bool = True,
+) -> dict[str, Any]:
+    """Refresh availability, diff readable unread, persist first-seen.
+
+    Returns {checked_at, new: [{series, episode}], unread_count}.
+    The first ever check seeds the snapshot without marking anything
+    new, so enabling this never floods the shelf with 新着.
+    """
+    stamp = (now or datetime.now(JST)).isoformat(timespec="seconds")
+    if force_refresh:
+        with _MAGAPOKE_RSS_LOCK:
+            _MAGAPOKE_RSS_CACHE.clear()
+            _MAGAPOKE_AVAIL_CACHE.clear()
+    state = build_state(config)
+    current = _readable_unread_keys(state)
+    with _file_lock(config.manga_new_check_path):
+        snapshot = load_new_check(config.manga_new_check_path)
+        seen: dict[str, str] = dict(snapshot["seen"])
+        seeding = snapshot["checked_at"] is None
+        new_items = []
+        for key, item in current.items():
+            if key not in seen:
+                # Seeded entries are backdated past the new window so
+                # enabling the check never marks the existing shelf new.
+                seen[key] = (
+                    (now or datetime.now(JST))
+                    - timedelta(hours=MANGA_NEW_WINDOW_HOURS + 1)
+                ).isoformat(timespec="seconds") if seeding else stamp
+                if not seeding:
+                    new_items.append(item)
+        # Drop episodes no longer readable-unread (read, removed,
+        # position moved past): the snapshot stays the current set,
+        # so a re-appearing episode counts as new again.
+        seen = {k: v for k, v in seen.items() if k in current}
+        _atomic_write_text(
+            config.manga_new_check_path,
+            json.dumps({"checked_at": stamp, "seen": seen},
+                       ensure_ascii=False, indent=1) + "\n")
+    return {"checked_at": stamp, "new": new_items,
+            "unread_count": len(current)}
+
+
+def _annotate_new_episodes(
+    config: Config, manga: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Stamp is_new/new_since on cards from the check snapshot."""
+    snapshot = load_new_check(config.manga_new_check_path)
+    seen = snapshot["seen"]
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        hours=MANGA_NEW_WINDOW_HOURS)
+    new_count = 0
+    for card in manga:
+        key = _manga_episode_key(
+            card.get("app") or "", card.get("series") or "",
+            card.get("episode") or "")
+        first_seen = seen.get(key)
+        parsed = _parse_stamp(first_seen)
+        is_new = bool(
+            first_seen and not card.get("checked") and parsed
+            and parsed.astimezone(timezone.utc) >= cutoff)
+        card["is_new"] = is_new
+        card["new_since"] = first_seen if is_new else None
+        new_count += 1 if is_new else 0
+    return {"checked_at": snapshot["checked_at"], "new_count": new_count}
+
+
+def start_new_episode_checker(config: Config) -> threading.Thread:
+    """Background periodic check; failures never take the server down."""
+    def loop() -> None:
+        while True:
+            try:
+                run_new_episode_check(config)
+            except Exception:  # noqa: BLE001 - best effort background work
+                pass
+            time.sleep(max(60.0, config.manga_check_interval_seconds))
+    thread = threading.Thread(
+        target=loop, name="manga-new-episode-check", daemon=True)
+    thread.start()
+    return thread
+
+
 def build_state(config: Config) -> dict[str, Any]:
     warnings: list[str] = []
     checks = load_checks(config.checks_path)
@@ -2234,6 +2367,7 @@ def build_state(config: Config) -> dict[str, Any]:
                 "read_source": None,
             })
             existing_cards.add((fav["series"], item["label"]))
+    manga_check = _annotate_new_episodes(config, manga)
     health = _load_health(config.health_path)
     warnings.extend(health["anomalies"].values())
     return {
@@ -2242,9 +2376,11 @@ def build_state(config: Config) -> dict[str, Any]:
         "sources": {
             "waiting": _source_freshness(config.waiting_path),
             "status": _source_freshness(config.status_path, status_generated_at),
-            "manga": _source_freshness(config.manga_cards_path, manga_stamp)
-            if manga_stamp or config.manga_cards_path.is_file()
-            else _source_freshness(config.manga_path),
+            # 本棚の鮮度は新しい未読チェックの時刻。カード追加日だと
+            # チェックが回っていても古く見える。
+            "manga": _source_freshness(
+                config.manga_new_check_path,
+                manga_check["checked_at"] or manga_stamp),
             "checks": _source_freshness(config.checks_path),
         },
         "waiting": waiting,
@@ -2252,6 +2388,7 @@ def build_state(config: Config) -> dict[str, Any]:
         "ops": ops,
         "manga": manga,
         "manga_read": manga_read,
+        "manga_check": manga_check,
         "counts": {
             "waiting": sum(1 for item in waiting if not item["checked"]),
             "approval": len(overnight["approval"]),
@@ -4735,6 +4872,7 @@ def main() -> None:
     config = load_config()
     _acquire_instance_lock(config)
     server = UnifiedServer((config.host, config.port), config)
+    start_new_episode_checker(config)
     host, port = server.server_address[:2]
     print(f"unified-pwa listening on http://{host}:{port}", flush=True)
     try:
