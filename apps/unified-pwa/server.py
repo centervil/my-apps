@@ -1035,7 +1035,7 @@ def _derive_waiting(
     checks: dict[str, dict[str, bool]],
     warnings: list[str],
 ) -> list[dict[str, Any]]:
-    raw = _read_json_file(config.waiting_path, warnings, "waiting.json")
+    raw = _read_json_file(config.waiting_path, warnings, "対応待ち")
     if raw is None:
         return []
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
@@ -1088,7 +1088,7 @@ def _derive_status(
     config: Config,
     warnings: list[str],
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], str | None]:
-    raw = _read_json_file(config.status_path, warnings, "status.json")
+    raw = _read_json_file(config.status_path, warnings, "運用状況")
     empty = {"done": [], "failed": [], "approval": []}
     if raw is None:
         return empty, [], None
@@ -1211,13 +1211,13 @@ def _derive_manga(
     # (daily rental routine, agents) live server-side in manga-cards.json so
     # every device sees the same shelf. Server cards win on id collision.
     by_id: dict[str, dict[str, Any]] = {}
-    seed = _read_json_file(config.manga_path, warnings, "manga.json")
+    seed = _read_json_file(config.manga_path, warnings, "本棚")
     for entry in _manga_items_from(seed):
         card = _manga_card(entry, checks)
         if card:
             by_id[card["id"]] = card
     if config.manga_cards_path.is_file():
-        extra = _read_json_file(config.manga_cards_path, warnings, "manga-cards.json")
+        extra = _read_json_file(config.manga_cards_path, warnings, "本棚カード")
         for entry in _manga_items_from(extra):
             card = _manga_card(entry, checks)
             if card:
