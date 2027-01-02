@@ -346,5 +346,114 @@ class OidcVerifyTest(unittest.TestCase):
                                          nonce="wrong")
 
 
+class SshTransportTest(unittest.TestCase):
+    """PS3_TRANSPORT=ssh runs curl on a jump host; binaries ride stdin/stdout."""
+
+    def make_adapter(self, runner, extra_env=None):
+        env = {"PS3_HOST": "ps3.example", "PS3_TRANSPORT": "ssh",
+               "PS3_SSH_TARGET": "user@jump.example", "PS3_SSH_PORT": "8022",
+               "PS3_SSH_CURL": "/opt/bin/curl"}
+        env.update(extra_env or {})
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return relay_module.RealPS3Adapter(env, work_dir=Path(tmp.name),
+                                           runner=runner)
+
+    def test_http_get_quotes_dollar_path_and_parses_code(self):
+        calls = []
+
+        def runner(argv, input=None, capture_output=False, timeout=None):
+            calls.append((argv, input))
+            import subprocess
+            return subprocess.CompletedProcess(argv, 0, b"ok\n__HTTP__200", b"")
+
+        adapter = self.make_adapter(runner)
+        self.assertEqual(adapter._http_get("/xmb.ps3$exit"), 200)
+        argv, _ = calls[0]
+        self.assertEqual(argv[0], "ssh")
+        self.assertIn("user@jump.example", argv)
+        self.assertIn("8022", argv)
+        # The $ in the path must reach the jump host shell quoted, not expanded.
+        self.assertIn("'http://ps3.example/xmb.ps3$exit'", argv[-1])
+        self.assertTrue(argv[-1].startswith("/opt/bin/curl "))
+
+    def test_download_and_upload_carry_binary_and_verify_hash(self):
+        import subprocess
+        payload = bytes(range(256)) * 64
+        state = {"stored": b""}
+
+        def runner(argv, input=None, capture_output=False, timeout=None):
+            if " -T - " in argv[-1]:
+                state["stored"] = input
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return subprocess.CompletedProcess(argv, 0, state["stored"], b"")
+
+        adapter = self.make_adapter(runner)
+        adapter._upload("/dev_hdd0/x/PvrContent.db", payload)
+        self.assertEqual(state["stored"], payload)
+        self.assertEqual(adapter._download("/dev_hdd0/x/PvrContent.db"), payload)
+
+    def test_upload_hash_mismatch_raises(self):
+        import subprocess
+
+        def runner(argv, input=None, capture_output=False, timeout=None):
+            return subprocess.CompletedProcess(argv, 0, b"different", b"")
+
+        adapter = self.make_adapter(runner)
+        with self.assertRaises(relay_module.RelayError):
+            adapter._upload("/dev_hdd0/x/pvr_reserve_list.reg", b"data")
+
+    def test_curl_failure_raises_relay_error(self):
+        import subprocess
+
+        def runner(argv, input=None, capture_output=False, timeout=None):
+            return subprocess.CompletedProcess(argv, 7, b"", b"curl: (7) fail")
+
+        adapter = self.make_adapter(runner)
+        with self.assertRaises(relay_module.RelayError):
+            adapter._download("/dev_hdd0/x/PvrContent.db")
+
+    def test_ftp_credentials_only_when_configured(self):
+        import subprocess
+        seen = []
+
+        def runner(argv, input=None, capture_output=False, timeout=None):
+            seen.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        self.make_adapter(runner)._download("/x")
+        self.assertNotIn("--user", seen[-1])  # anonymous is the proven route
+        self.make_adapter(
+            runner, {"PS3_FTP_USER": "u", "PS3_FTP_PASSWORD": "p"}
+        )._download("/x")
+        self.assertIn("--user u:p", seen[-1])
+
+    def test_env_file_friendly_wake_and_pad_spelling(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        adapter = relay_module.RealPS3Adapter(
+            {"PS3_WAKE_COMMAND": "/opt/wake.sh",
+             "PS3_TORNE_PAD_SEQUENCE": "left,circle+hold"},
+            work_dir=Path(tmp.name))
+        self.assertEqual(adapter.wake_command, ["/opt/wake.sh"])
+        self.assertEqual(adapter.pad_sequence, ["left", "circle|hold"])
+        adapter = relay_module.RealPS3Adapter(
+            {"PS3_WAKE_COMMAND": '["/opt/wake.sh", "--fast"]'},
+            work_dir=Path(tmp.name))
+        self.assertEqual(adapter.wake_command, ["/opt/wake.sh", "--fast"])
+
+    def test_transport_validation_and_direct_default(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        direct = relay_module.RealPS3Adapter({}, work_dir=Path(tmp.name))
+        self.assertEqual(direct.transport, "direct")
+        with self.assertRaises(ValueError):
+            relay_module.RealPS3Adapter({"PS3_TRANSPORT": "ssh"},
+                                        work_dir=Path(tmp.name))
+        with self.assertRaises(ValueError):
+            relay_module.RealPS3Adapter({"PS3_TRANSPORT": "carrier-pigeon"},
+                                        work_dir=Path(tmp.name))
+
+
 if __name__ == "__main__":
     unittest.main()

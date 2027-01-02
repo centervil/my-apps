@@ -29,6 +29,9 @@ tailnet funnelポリシー、TH80 Wi-Fi接続）が揃ってから行う。
 中継側（TH80）: `RELAY_SHARED_SECRET`（同値）、`RELAY_BIND_HOST`（tailnet
 アドレス）、`PS3_HOST`、`PS3_FTP_USER`、`PS3_FTP_PASSWORD`、
 `PS3_WAKE_COMMAND`（Bluetooth偽装起動ヘルパーのJSON配列）。
+TH80がPS3のLANへ未接続の間は `PS3_TRANSPORT=ssh`＋`PS3_SSH_TARGET` 等で
+踏み台経由にする（詳細は `TH80_RELAY.md`）。Wi-Fi接続後は
+`PS3_TRANSPORT=direct` に戻す。
 
 秘密は認証情報台帳へ登録し、年1回＋侵害疑い時にローテーションする。
 共有秘密は公開層と中継の両方を同時に替える。
