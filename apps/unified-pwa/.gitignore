@@ -25,3 +25,4 @@ data/manga-read-state.json
 data/manga-cards.json
 data/classifier-audit.jsonl
 data/manga-new-check.json
+data/watch-assistant-versions.json
