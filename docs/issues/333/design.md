@@ -61,3 +61,17 @@ Fire TV配置）が揃ってから `DEPLOY.md` の手順で公開する。
   タイマー等）を排除し、「準備できています」「準備しています…」
   「いまは使えません」「予約できました」のように利用者にとっての
   意味で書く。本体の電源ボタンで再起動が必要な場合の案内だけは残す。
+
+## ログイン前画面とCSP（2027-01-03）
+
+- GISはログインボタン用CSSをインライン`<style>`で注入し、nonceは
+  `gsi/client`の`<script>`タグから複写する。CSPの`style-src`にnonceが
+  無いとブラウザが遮断し、スタイル無しのGロゴ画像がログインカード
+  いっぱいに拡大表示される（実測）。応答ごとのnonceをscriptタグと
+  `style-src`/`style-src-elem`に入れる。`'unsafe-inline'`はstyle要素には
+  使わない。
+- GISはボタン幅とロゴのclip-pathをインラインstyle属性で設定する。
+  属性はnonceで賄えないため`style-src-attr 'unsafe-inline'`だけ許可する。
+  script-srcは厳格なまま。
+- ボタン領域は固定44px・overflow hidden。再発しても拡大しない。
+- ボタン描画失敗時は理由を表示し、無言の空白にしない。
