@@ -3,7 +3,6 @@ import Alert from "@mui/material/Alert";
 import Badge from "@mui/material/Badge";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import Chip from "@mui/material/Chip";
 import Snackbar from "@mui/material/Snackbar";
 import Stack from "@mui/material/Stack";
 import Tab from "@mui/material/Tab";
@@ -172,7 +171,6 @@ export default function App() {
     void flushOutbox();
   };
 
-  const approval = data?.overnight.approval.length ?? 0;
   const waitingPending = data?.waiting.filter((item) => !item.checked).length ?? 0;
   const mangaPending = data?.manga.filter((item) => !item.checked).length ?? 0;
   const badges: Partial<Record<TabKey, number>> = {
@@ -221,44 +219,8 @@ export default function App() {
     return { label, ageLabel, stamp, stale: age >= staleAfter };
   })();
 
-  const statusStrip = (
-    <Stack
-      direction="row"
-      spacing={1}
-      useFlexGap
-      sx={{
-        flexWrap: "wrap",
-        alignItems: "center",
-        px: 2,
-        py: 1.5,
-        bgcolor: "primary.main",
-        color: "primary.contrastText",
-        borderBottom: 1,
-        borderColor: "divider",
-      }}
-      role="status"
-      aria-label="状態ストリップ"
-    >
-      {data && (
-        <>
-          <Chip label={`承諾待ち ${approval} 件`} size="small" sx={pillSx} />
-          <Chip label={`要対応 ${waitingPending} 件`} size="small" sx={pillSx} />
-        </>
-      )}
-      {data && data.overnight.failed.length > 0 && (
-        <Chip
-          label={`止まっているもの ${data.overnight.failed.length} 件`}
-          size="small"
-          color="warning"
-          sx={{ fontWeight: 700 }}
-        />
-      )}
-    </Stack>
-  );
-
   const chat = (
     <>
-      {statusStrip}
       {narrow && (
         <Button
           variant="outlined"
@@ -300,7 +262,7 @@ export default function App() {
           mx: "auto",
           px: { xs: 2, md: 5 },
           pt: 2.5,
-          pb: { xs: "180px", md: 5 },
+          pb: { xs: "120px", md: 5 },
         }}
       >
         <Stack
@@ -461,8 +423,3 @@ export default function App() {
   );
 }
 
-const pillSx = {
-  bgcolor: "rgba(255,255,255,0.85)",
-  color: "#001a41",
-  fontWeight: 700,
-};

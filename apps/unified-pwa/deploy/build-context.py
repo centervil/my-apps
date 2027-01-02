@@ -27,7 +27,7 @@ APP_DESCRIPTION = """# このアプリについて（統合アプリPWA、my-app
 - リポジトリは my-apps、アプリ本体は apps/unified-pwa/（server.py＝Python標準ライブラリのみ、
   public/index.html＝単一ファイルUI、tests/＝unittest）。
 - 画面は4つ：朝の俯瞰（夜中の進捗→今日の判断）／今日読むもの／判断・対応待ち／運用状況。
-  サイドバーは常時表示（状態ストリップ＋会話）。スマホは同機能・レイアウト違い。
+  サイドバーは常時表示（会話）。スマホは同機能・レイアウト違い。
 - データの正本はアプリの外：対応待ち台帳（waiting.json）、my-life projects/dashboard/status.json、
   マンガの data/manga.json。このアプリは表示とチェックと会話だけを持ち、新しい正本を作らない。
 - 修正指示を受けたら：apps/unified-pwa を直接編集し、テスト
